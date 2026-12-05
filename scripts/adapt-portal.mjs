@@ -42,6 +42,8 @@ for (const [overlayFile, target] of [
   ['desktop-boot-splash.tsx', 'src/components/layout/desktop-boot-splash.tsx'],
   ['desktop-design-system.css', 'src/app/desktop-design-system.css'],
   ['desktop-preferences-panel.tsx', 'src/components/settings/cloud-preferences-panel.tsx'],
+  ['desktop-idle-settings.tsx', 'src/components/settings/workspace-idle-settings.tsx'],
+  ['desktop-language-switcher.tsx', 'src/components/settings/language-switcher.tsx'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
 ]) {
   await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
@@ -141,21 +143,32 @@ if (!schedule.includes(bridgeImport)) {
 }
 await writeFile(schedulePath, schedule);
 
-// 4. Patch public/shared/error-notices.js: suppress unsolicited network/sync/auth popups in Desktop local-first mode
+// 4. Patch public/shared/error-notices.js: STRICT CRASH-ONLY allowlist in Desktop mode + Crash Feedback link
 const errorNoticesPath = join(portal, 'public/shared/error-notices.js');
 let errorNotices = await readFile(errorNoticesPath, 'utf8');
-const desktopNoticeMarker = '/* JACKYUN_DESKTOP_OFFLINE_QUIET */';
-if (!errorNotices.includes(desktopNoticeMarker)) {
+const crashOnlyMarker = '/* JACKYUN_DESKTOP_CRASH_ONLY_V2 */';
+if (!errorNotices.includes(crashOnlyMarker)) {
   const reportAnchor = '    if(input.silent===true || isMuted(code,now))return;';
-  if (!errorNotices.includes(reportAnchor)) {
-    throw new Error('The upstream error-notices.js changed; review offline quiet overlay.');
-  }
-  const quietBlock = `${desktopNoticeMarker}
+  const oldQuietBlockRegex = /\/\* JACKYUN_DESKTOP_OFFLINE_QUIET \*\/[\s\S]*?if\(input\.silent===true \|\| isMuted\(code,now\)\)return;/;
+  const crashAllowBlock = `${crashOnlyMarker}
     const isDesktopLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-    const suppressedDesktopCodes = new Set(['JY-1001','JY-1003','JY-2001','JY-2002','JY-2004','JY-2101','JY-2102','JY-4002']);
-    if (isDesktopLocal && (suppressedDesktopCodes.has(code) || ['Network','XHR','Sync','ResourceError'].includes(input.tag))) return;
+    const desktopCrashAllowlist = new Set(['JY-4001','JY-4003','JY-3101']);
+    const desktopCrashTags = new Set(['GlobalError','UnhandledRejection','ErrorBoundary']);
+    if (isDesktopLocal && !(desktopCrashAllowlist.has(code) && (desktopCrashTags.has(input.tag) || code === 'JY-4001' || code === 'JY-3101'))) return;
     ${reportAnchor}`;
-  errorNotices = errorNotices.replace(reportAnchor, quietBlock);
+  if (oldQuietBlockRegex.test(errorNotices)) {
+    errorNotices = errorNotices.replace(oldQuietBlockRegex, crashAllowBlock);
+  } else if (errorNotices.includes(reportAnchor)) {
+    errorNotices = errorNotices.replace(reportAnchor, crashAllowBlock);
+  } else {
+    throw new Error('The upstream error-notices.js changed; review crash-only allowlist overlay.');
+  }
+
+  const docsAnchor = "const docs=document.createElement('a');docs.href='/docs/errors.html#'+notice.code;docs.target='_blank';docs.rel='noopener';docs.textContent='错误码说明';actions.appendChild(docs);";
+  if (errorNotices.includes(docsAnchor)) {
+    const feedbackInject = `${docsAnchor}const fb=document.createElement('a');fb.href='/settings?section=advanced&crash='+encodeURIComponent(notice.code);fb.textContent='反馈崩溃';actions.appendChild(fb);`;
+    errorNotices = errorNotices.replace(docsAnchor, feedbackInject);
+  }
   await writeFile(errorNoticesPath, errorNotices);
 }
 
