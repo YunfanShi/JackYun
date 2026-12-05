@@ -1,9 +1,11 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
+const { existsSync, readdirSync } = require('node:fs');
 const { mkdir, rm, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
-const { compareSemver, DESKTOP_CORE_VERSION } = require('./package-store.cjs');
+const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./package-store.cjs');
 
 const DEFAULT_REPO = 'YunfanShi/JackYun';
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -141,9 +143,62 @@ async function downloadAndVerifyAsset({ url, expectedSha256, destDir, filename, 
   }
 }
 
+async function downloadAndInstallRemotePackage({
+  url,
+  expectedSha256,
+  store,
+  dataDir,
+  desktopVersion = DESKTOP_CORE_VERSION,
+  trustedPublicKeys = {},
+  fetchImpl = globalThis.fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+}) {
+  const stageRoot = join(resolve(dataDir), '.remote-stage', randomUUID());
+  const extractDir = join(stageRoot, 'extracted');
+  await mkdir(extractDir, { recursive: true });
+  try {
+    const dl = await downloadAndVerifyAsset({
+      url,
+      expectedSha256,
+      destDir: stageRoot,
+      filename: 'remote-package.tar.gz',
+      fetchImpl,
+      timeoutMs,
+    });
+    const listing = execFileSync('tar', ['-tzf', dl.filePath], { encoding: 'utf8' });
+    const entries = listing.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (entries.length === 0) throw new Error('远程压缩包为空');
+    for (const entry of entries) {
+      if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
+        throw new Error(`远程压缩包包含非法路径：${entry}`);
+      }
+    }
+    execFileSync('tar', ['-xzf', dl.filePath, '-C', extractDir]);
+
+    let packageRoot = extractDir;
+    if (!existsSync(join(packageRoot, 'manifest.json'))) {
+      const top = readdirSync(extractDir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.'));
+      if (top.length === 1 && existsSync(join(extractDir, top[0].name, 'manifest.json'))) {
+        packageRoot = join(extractDir, top[0].name);
+      } else {
+        throw new Error('远程压缩包中未找到有效的 manifest.json');
+      }
+    }
+
+    return await installPackage(store, packageRoot, {
+      desktopVersion,
+      trustedPublicKeys,
+      requireSignature: true,
+    });
+  } finally {
+    await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 module.exports = {
   DEFAULT_REPO,
   normalizeTagVersion,
   checkGitHubRelease,
   downloadAndVerifyAsset,
+  downloadAndInstallRemotePackage,
 };

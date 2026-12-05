@@ -21,7 +21,7 @@ const version = JSON.parse(await readFile(join(root, 'website-version.json'), 'u
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid pinned website version');
 const panel = (await readFile(join(root, 'overlays/desktop-platform-panel.tsx'), 'utf8')).replace('__WEBSITE_VERSION__', version);
 await writeFile(join(portal, 'src/components/settings/desktop-platform-panel.tsx'), panel);
-for (const [source, target] of [
+for (const [overlayFile, target] of [
   ['desktop-sql-panel.tsx', 'src/components/settings/desktop-sql-panel.tsx'],
   ['desktop-lan-panel.tsx', 'src/components/settings/desktop-lan-panel.tsx'],
   ['desktop-packages-panel.tsx', 'src/components/settings/desktop-packages-panel.tsx'],
@@ -29,19 +29,39 @@ for (const [source, target] of [
   ['desktop-workspace-panel.tsx', 'src/components/settings/desktop-workspace-panel.tsx'],
   ['desktop-cue-image-backup.tsx', 'src/components/settings/desktop-cue-image-backup.tsx'],
   ['desktop-cue-images.tsx', 'src/components/modules/schedule/desktop-cue-images.tsx'],
+  ['desktop-schedule-sql-bridge.ts', 'src/components/modules/schedule/desktop-schedule-sql-bridge.ts'],
 ]) {
-  await writeFile(join(portal, target), await readFile(join(root, 'overlays', source)));
+  await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
 }
 const schedulePath = join(portal, 'src/components/modules/schedule/schedule-control.tsx');
 let schedule = await readFile(schedulePath, 'utf8');
 const cueImport = "import DesktopCueImages from './desktop-cue-images';";
 if (!schedule.includes(cueImport)) {
-  const importAnchor = "import MobileCueCard from './mobile-cue-card';";
+  const importAnchorSchedule = "import MobileCueCard from './mobile-cue-card';";
   const cueAnchor = '          <div className={`${styles.touchStudyOnly} md:hidden`}><MobileCueCard cue={current}';
-  if (schedule.split(importAnchor).length !== 2 || schedule.split(cueAnchor).length !== 2) throw new Error('The upstream CUE study layout changed; review the image overlay.');
-  schedule = schedule.replace(importAnchor, `${importAnchor}\n${cueImport}`).replace(cueAnchor, `          {process.env.NEXT_PUBLIC_JACKYUN_DESKTOP === '1' && <DesktopCueImages key={current.id} cueId={current.id} />}\n${cueAnchor}`);
-  await writeFile(schedulePath, schedule);
+  if (schedule.split(importAnchorSchedule).length !== 2 || schedule.split(cueAnchor).length !== 2) {
+    throw new Error('The upstream CUE study layout changed; review the image overlay.');
+  }
+  schedule = schedule
+    .replace(importAnchorSchedule, `${importAnchorSchedule}\n${cueImport}`)
+    .replace(cueAnchor, `          {process.env.NEXT_PUBLIC_JACKYUN_DESKTOP === '1' && <DesktopCueImages key={current.id} cueId={current.id} />}\n${cueAnchor}`);
 }
+const bridgeImport = "import { useDesktopScheduleSqlBridge } from './desktop-schedule-sql-bridge';";
+if (!schedule.includes(bridgeImport)) {
+  const hookAnchor = "    if (!ready || scheduleCommitRef.current) return;";
+  const effectStart = "  useEffect(() => {\n    // Explicit completion advances the writer before its result reaches React.";
+  if (schedule.split(cueImport).length !== 2 || schedule.split(effectStart).length !== 2 || !schedule.includes(hookAnchor)) {
+    throw new Error('The upstream schedule persistence effect changed; review the SQLite bridge overlay.');
+  }
+  schedule = schedule
+    .replace(cueImport, `${cueImport}\n${bridgeImport}`)
+    .replace(
+      effectStart,
+      `  useDesktopScheduleSqlBridge({ ready, state, setState, scheduleBaseRef, setPersistenceError });\n${effectStart}`,
+    );
+}
+await writeFile(schedulePath, schedule);
+
 const configPath = join(portal, 'next.config.ts');
 let config = await readFile(configPath, 'utf8');
 const tracing = '  outputFileTracingRoot: process.cwd(), // JackYun desktop overlay';
@@ -51,4 +71,4 @@ if (!config.includes(tracing)) {
   config = config.replace(anchor, `${anchor}\n${tracing}`);
   await writeFile(configPath, config);
 }
-console.log('Desktop settings overlay applied.');
+console.log('Desktop settings & SQLite schedule bridge overlay applied.');

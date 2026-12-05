@@ -131,6 +131,48 @@ test('Phase 3: remote updater handles offline errors, separates core vs portal u
     });
     assert.equal(okDownload.sha256, goodHash);
     assert.equal(okDownload.bytes, payload.length);
+
+    // 4. End-to-end remote tar.gz download -> SHA-256 verify -> safe extract -> mandatory Ed25519 verify -> install
+    const { execFileSync } = await import('node:child_process');
+    const { downloadAndInstallRemotePackage } = require('../src/remote-updater.cjs');
+    const remoteSrc = join(destDir, 'remote-src');
+    const remotePkg = join(destDir, 'remote-pkg');
+    const store = join(destDir, 'store');
+    await mkdir(remoteSrc, { recursive: true });
+    await writeFile(join(remoteSrc, 'index.html'), '<h1>Remote Signed</h1>');
+    await createPackageFromDir(remoteSrc, remotePkg, {
+      id: 'remote-mod',
+      name: '远程签名模块',
+      version: '1.0.0',
+      kind: 'module',
+      entry: 'index.html',
+      capabilities: ['ui'],
+      ui: { title: '远程签名模块', entry: 'index.html' },
+      minDesktopVersion: '0.1.0',
+    });
+    const { publicKey, privateKey } = generateSigningKeyPair();
+    const manifestPath = join(remotePkg, 'manifest.json');
+    const signed = signManifest(JSON.parse(await readFile(manifestPath, 'utf8')), privateKey, 'official-1');
+    await writeFile(manifestPath, JSON.stringify(signed, null, 2));
+    const tarballPath = join(destDir, 'remote-mod-1.0.0.tar.gz');
+    execFileSync('tar', ['-czf', tarballPath, '-C', destDir, 'remote-pkg']);
+    const tarBytes = await readFile(tarballPath);
+    const tarHash = createHash('sha256').update(tarBytes).digest('hex');
+
+    const installed = await downloadAndInstallRemotePackage({
+      url: 'https://updates.example.test/v0.2.0/remote-mod-1.0.0.tar.gz',
+      expectedSha256: tarHash,
+      store,
+      dataDir: destDir,
+      trustedPublicKeys: { 'official-1': publicKey },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async arrayBuffer() { return tarBytes.buffer.slice(tarBytes.byteOffset, tarBytes.byteOffset + tarBytes.byteLength); },
+      }),
+    });
+    assert.equal(installed.id, 'remote-mod');
+    assert.equal(installed.trust, 'verified');
   } finally {
     await rm(destDir, { recursive: true, force: true });
   }

@@ -11,7 +11,7 @@ const {
   setPackageEnabled,
   uninstallPackage,
 } = require('./package-store.cjs');
-const { checkGitHubRelease } = require('./remote-updater.cjs');
+const { checkGitHubRelease, downloadAndInstallRemotePackage } = require('./remote-updater.cjs');
 
 const MAX_REQUEST = 64 * 1024;
 
@@ -166,6 +166,21 @@ function handlePackages(request, response) {
               desktopVersion,
               portalVersion: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
             });
+            break;
+          }
+          case 'install-remote': {
+            const installed = await downloadAndInstallRemotePackage({
+              url: body.url,
+              expectedSha256: body.expectedSha256,
+              store,
+              dataDir,
+              desktopVersion,
+              trustedPublicKeys: security.trustedPublicKeys,
+            });
+            result = {
+              ...installed,
+              restartRequired: installed.id === 'jackyun-portal',
+            };
             break;
           }
           case 'install': {

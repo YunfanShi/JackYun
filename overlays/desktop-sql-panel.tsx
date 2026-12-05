@@ -86,12 +86,25 @@ export default function DesktopSqlPanel() {
     setMessage('');
     try {
       const nextMode = stats.primarySource === 'sqlite-primary' ? 'browser' : 'sqlite-primary';
+      if (nextMode === 'browser') {
+        // Safe rollback: export latest SQLite state back to browser workspaceStorage and verify before switching flag
+        const latestRaw = await callSql<string | null>({ action: 'export-json' });
+        if (latestRaw) {
+          const ctx = await captureRepositoryContext();
+          workspaceStorage.setItem('jackyun_schedule_control_v1', latestRaw);
+          await flushLocalWrites();
+          ctx.assertCurrent();
+          if (workspaceStorage.getItem('jackyun_schedule_control_v1') !== latestRaw) {
+            throw new Error('导回浏览器存储校验不一致，已取消切回以保护 SQLite 中的最新修改。');
+          }
+        }
+      }
       await callSql({ action: 'set-primary', mode: nextMode });
       await refresh();
       setMessage(
         nextMode === 'sqlite-primary'
-          ? '已将 CUE 与复习记录切换为 SQLite 主数据源（可随时切回浏览器存储）。'
-          : '已切回浏览器主存储模式（SQLite 副本继续保留）。',
+          ? '已将 CUE 与复习记录切换为 SQLite 主数据源（/schedule 页面现直接由 SQLite 加载与保存）。'
+          : '已安全导回 SQLite 最新数据到浏览器存储并完成核对，现已切回浏览器主存储模式。',
       );
     } catch (err) {
       setMessage(err instanceof Error ? err.message : '切换数据源失败');

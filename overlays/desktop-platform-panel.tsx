@@ -21,7 +21,7 @@ export default function DesktopPlatformPanel() {
   if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return null;
 
   return (
-    <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 shadow-sm sm:p-6">
+    <section className="rounded-3xl border border-[var(--card-border)]/80 bg-[color-mix(in_srgb,var(--card)_78%,transparent)] p-5 shadow-lg backdrop-blur-2xl transition-colors sm:p-6">
       {/* Sleek Hero Header */}
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--card-border)] pb-4">
         <div>
