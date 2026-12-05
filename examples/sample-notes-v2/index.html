@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>桌面随手记 v1.1.0</title>
+  <script src="/__desktop/v1/sdk.js"></script>
   <style>
     :root { color-scheme: light dark; }
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
@@ -19,10 +20,10 @@
 </head>
 <body>
   <div class="header">
-    <strong>桌面随手记（示例扩展模块 · 搜索增强版）</strong>
+    <strong>桌面随手记（沙箱扩展模块 · 搜索增强版）</strong>
     <span class="badge">v1.1.0</span>
   </div>
-  <p class="meta">升级自 v1.0.0：保留原有独立 SQLite 笔记，新增实时关键字搜索。</p>
+  <p class="meta">升级自 v1.0.0：保留独立 SQLite 笔记，新增实时关键字搜索，全程运行在空源沙箱中。</p>
   <div class="row">
     <input id="noteInput" placeholder="输入一条离线笔记..." />
     <button id="addBtn" type="button">保存</button>
@@ -33,19 +34,12 @@
   <p id="status" class="meta"></p>
   <ul id="list"></ul>
   <script>
-    const API = '/__desktop/v1/modules/sample-notes/storage';
+    const sdk = window.JackYunDesktop;
     const input = document.getElementById('noteInput');
     const filterInput = document.getElementById('filterInput');
     const listEl = document.getElementById('list');
     const statusEl = document.getElementById('status');
     let cache = [];
-
-    async function callStorage(body) {
-      const res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '存储请求失败');
-      return data.result;
-    }
 
     function render() {
       const q = filterInput.value.trim().toLowerCase();
@@ -59,17 +53,17 @@
         del.type = 'button';
         del.textContent = '删除';
         del.onclick = async () => {
-          await callStorage({ action: 'remove', key: item.key });
+          await sdk.storage.remove(item.key);
           await refresh();
         };
         li.append(text, del);
         listEl.appendChild(li);
       }
-      statusEl.textContent = `显示 ${filtered.length} / 共 ${cache.length} 条模块笔记`;
+      statusEl.textContent = '显示 ' + filtered.length + ' / 共 ' + cache.length + ' 条模块笔记';
     }
 
     async function refresh() {
-      cache = await callStorage({ action: 'list' });
+      cache = await sdk.storage.list();
       render();
     }
 
@@ -78,7 +72,7 @@
       const text = input.value.trim();
       if (!text) return;
       try {
-        await callStorage({ action: 'set', key: 'note-' + Date.now(), value: text });
+        await sdk.storage.set('note-' + Date.now(), text);
         input.value = '';
         await refresh();
       } catch (err) {

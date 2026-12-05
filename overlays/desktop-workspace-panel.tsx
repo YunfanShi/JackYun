@@ -157,7 +157,7 @@ export default function DesktopWorkspacePanel() {
     <div className="mt-4 rounded-xl border border-[var(--card-border)] p-4">
       <h3 className="font-semibold">学习数据库快照与一体化备份</h3>
       <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-        将学习数据和 CUE 索引保存到本地 SQLite，并支持一体化备份与导入前预览；AI 的 JSON 导入导出流程不受影响。
+        一体化备份包含：CUE 图片库、最新学习快照、SQL 索引库（learning.sqlite）与模块隔离数据；<strong>暂不包含</strong>浏览器界面偏好、旧版 HTML 独立存储、云端待同步队列及已安装软件包程序文件。AI 的 JSON 导入导出流程不受影响。
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" disabled={busy} onClick={() => void save()} className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm">

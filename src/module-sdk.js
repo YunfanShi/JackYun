@@ -1,61 +1,78 @@
 (function () {
   'use strict';
 
-  function detectModuleId() {
-    var match = window.location.pathname.match(/^\/__desktop\/v1\/modules\/([a-z][a-z0-9-]{0,63})\//);
-    return match ? match[1] : null;
-  }
+  var pending = Object.create(null);
+  var seq = 0;
 
-  async function postJson(url, body) {
-    var res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+  window.addEventListener('message', function (event) {
+    var msg = event && event.data;
+    if (!msg || msg.type !== 'jackyun-sdk-res' || typeof msg.requestId !== 'string') return;
+    var entry = pending[msg.requestId];
+    if (!entry) return;
+    delete pending[msg.requestId];
+    if (msg.ok) entry.resolve(msg.result);
+    else entry.reject(new Error(msg.error || 'Desktop SDK request failed'));
+  });
+
+  function callHost(channel, body) {
+    return new Promise(function (resolve, reject) {
+      var requestId = 'req-' + (++seq) + '-' + Date.now();
+      var timer = setTimeout(function () {
+        if (pending[requestId]) {
+          delete pending[requestId];
+          reject(new Error('Desktop SDK request timed out'));
+        }
+      }, 15000);
+      pending[requestId] = {
+        resolve: function (value) {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: function (err) {
+          clearTimeout(timer);
+          reject(err);
+        },
+      };
+      window.parent.postMessage(
+        {
+          type: 'jackyun-sdk-req',
+          requestId: requestId,
+          channel: channel,
+          body: body || {},
+        },
+        '*',
+      );
     });
-    var data = await res.json();
-    if (!res.ok) throw new Error((data && data.error) || 'Desktop SDK request failed');
-    return data.result;
   }
-
-  var moduleId = detectModuleId();
 
   window.JackYunDesktop = Object.freeze({
-    sdkVersion: '1.0.0',
-    moduleId: moduleId,
+    sdkVersion: '1.1.0',
+    sandboxed: true,
     storage: Object.freeze({
       list: function () {
-        if (!moduleId) return Promise.reject(new Error('Unknown module context'));
-        return postJson('/__desktop/v1/modules/' + moduleId + '/storage', { action: 'list' });
+        return callHost('storage', { action: 'list' });
       },
       get: function (key) {
-        if (!moduleId) return Promise.reject(new Error('Unknown module context'));
-        return postJson('/__desktop/v1/modules/' + moduleId + '/storage', { action: 'get', key: key });
+        return callHost('storage', { action: 'get', key: key });
       },
       set: function (key, value) {
-        if (!moduleId) return Promise.reject(new Error('Unknown module context'));
-        return postJson('/__desktop/v1/modules/' + moduleId + '/storage', { action: 'set', key: key, value: value });
+        return callHost('storage', { action: 'set', key: key, value: value });
       },
       remove: function (key) {
-        if (!moduleId) return Promise.reject(new Error('Unknown module context'));
-        return postJson('/__desktop/v1/modules/' + moduleId + '/storage', { action: 'remove', key: key });
+        return callHost('storage', { action: 'remove', key: key });
       },
     }),
     cues: Object.freeze({
       search: function (params) {
-        if (!moduleId) return Promise.reject(new Error('Unknown module context'));
-        return postJson('/__desktop/v1/modules/' + moduleId + '/cues', Object.assign({ action: 'query' }, params || {}));
+        return callHost('cues', Object.assign({ action: 'query' }, params || {}));
       },
       stats: function () {
-        if (!moduleId) return Promise.reject(new Error('Unknown module context'));
-        return postJson('/__desktop/v1/modules/' + moduleId + '/cues', { action: 'stats' });
+        return callHost('cues', { action: 'stats' });
       },
     }),
     system: Object.freeze({
-      health: async function () {
-        var res = await fetch('/__desktop/v1/health');
-        var data = await res.json();
-        if (!res.ok) throw new Error((data && data.error) || 'Health check failed');
-        return data.result;
+      health: function () {
+        return callHost('health', {});
       },
     }),
   });

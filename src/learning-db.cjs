@@ -5,8 +5,9 @@ const { createHash } = require('node:crypto');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const CURRENT_SCHEMA_VERSION = 1;
+const CURRENT_SCHEMA_VERSION = 2;
 const MAX_RAW_BYTES = 16 * 1024 * 1024;
+const MAX_SYNC_BACKUPS = 5;
 const dbCache = new Map();
 
 function openLearningDb(dataDir) {
@@ -76,6 +77,30 @@ function openLearningDb(dataDir) {
     }
   }
 
+  if (currentVersion < 2) {
+    db.exec('BEGIN');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS learning_sync_backups (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source_hash TEXT NOT NULL,
+          cue_count INTEGER NOT NULL,
+          raw_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+        2,
+        'add_sync_backups_table',
+        new Date().toISOString(),
+      );
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   const recordAuditStmt = db.prepare('INSERT INTO audit_log (event_type, detail, created_at) VALUES (?, ?, ?)');
   const getStateStmt = db.prepare('SELECT schema_version, source_hash, raw_json, updated_at FROM learning_state WHERE id = 1');
   const upsertStateStmt = db.prepare(`
@@ -87,17 +112,12 @@ function openLearningDb(dataDir) {
       raw_json = excluded.raw_json,
       updated_at = excluded.updated_at
   `);
+  const insertBackupStmt = db.prepare(
+    'INSERT INTO learning_sync_backups (source_hash, cue_count, raw_json, created_at) VALUES (?, ?, ?, ?)',
+  );
   const insertCueStmt = db.prepare(`
     INSERT INTO cues (id, subject_name, unit, prompt, answer, status, payload_json, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      subject_name = excluded.subject_name,
-      unit = excluded.unit,
-      prompt = excluded.prompt,
-      answer = excluded.answer,
-      status = excluded.status,
-      payload_json = excluded.payload_json,
-      updated_at = excluded.updated_at
   `);
   const insertSubjectStmt = db.prepare(`
     INSERT INTO subjects (name, cue_count, updated_at)
@@ -109,7 +129,7 @@ function openLearningDb(dataDir) {
     recordAuditStmt.run(String(eventType), String(detail), new Date().toISOString());
   }
 
-  function syncFromWorkspaceJson(rawJson) {
+  function validateWorkspacePayload(rawJson) {
     if (typeof rawJson !== 'string' || !rawJson.trim()) throw new Error('学习数据不能为空');
     if (Buffer.byteLength(rawJson, 'utf8') > MAX_RAW_BYTES) throw new Error('学习数据超过 16 MB 限制');
     let parsed;
@@ -121,18 +141,61 @@ function openLearningDb(dataDir) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('学习数据根对象格式无效');
     }
-    const cues = Array.isArray(parsed.cues) ? parsed.cues : [];
+    if (!Array.isArray(parsed.cues)) {
+      throw new Error('学习数据缺少有效的 cues 数组，已中止同步以保护现有 SQL 索引');
+    }
+    const seenIds = new Set();
+    for (let i = 0; i < parsed.cues.length; i += 1) {
+      const item = parsed.cues[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`第 ${i + 1} 条 CUE 数据格式无效，已中止同步以保护现有 SQL 索引`);
+      }
+      if (typeof item.id !== 'string' || !item.id.trim()) {
+        throw new Error(`第 ${i + 1} 条 CUE 缺少有效的字符串 id，已中止同步以保护现有 SQL 索引`);
+      }
+      const trimmedId = item.id.trim();
+      if (seenIds.has(trimmedId)) {
+        throw new Error(`检测到重复的 CUE ID (${trimmedId})，已中止同步以保护现有 SQL 索引`);
+      }
+      seenIds.add(trimmedId);
+      if (item.prompt !== undefined && typeof item.prompt !== 'string') {
+        throw new Error(`CUE (${trimmedId}) 的 prompt 字段类型无效`);
+      }
+      if (item.subjectName !== undefined && typeof item.subjectName !== 'string') {
+        throw new Error(`CUE (${trimmedId}) 的 subjectName 字段类型无效`);
+      }
+    }
+    return parsed;
+  }
+
+  function syncFromWorkspaceJson(rawJson, options = {}) {
+    const parsed = validateWorkspacePayload(rawJson);
+    const existingRow = db.prepare('SELECT COUNT(*) AS cnt FROM cues').get();
+    const existingCount = Number(existingRow ? existingRow.cnt : 0);
+    if (existingCount > 0 && parsed.cues.length === 0 && !options.allowEmpty) {
+      throw new Error(`拒绝用空列表覆盖已有 ${existingCount} 条 SQL CUE 索引；如需清空请显式确认`);
+    }
+
+    const cues = parsed.cues;
     const hash = createHash('sha256').update(rawJson).digest('hex');
     const now = new Date().toISOString();
     const subjectCounts = new Map();
+    const prevState = getStateStmt.get();
 
     db.exec('BEGIN');
     try {
+      if (prevState && prevState.source_hash !== hash) {
+        insertBackupStmt.run(prevState.source_hash, existingCount, prevState.raw_json, now);
+        db.exec(`
+          DELETE FROM learning_sync_backups
+          WHERE id NOT IN (SELECT id FROM learning_sync_backups ORDER BY id DESC LIMIT ${MAX_SYNC_BACKUPS});
+        `);
+      }
+
       db.exec('DELETE FROM cues; DELETE FROM subjects;');
       for (let i = 0; i < cues.length; i += 1) {
         const cue = cues[i];
-        if (!cue || typeof cue !== 'object') continue;
-        const id = typeof cue.id === 'string' && cue.id.trim() ? cue.id.trim() : `cue-${i + 1}`;
+        const id = cue.id.trim();
         const subjectName = typeof cue.subjectName === 'string' ? cue.subjectName.trim() : '';
         const unit = typeof cue.unit === 'string' ? cue.unit.trim() : String(cue.unit || '');
         const prompt = typeof cue.prompt === 'string' ? cue.prompt : '';
@@ -143,6 +206,12 @@ function openLearningDb(dataDir) {
         const bucket = subjectName || '未分类';
         subjectCounts.set(bucket, (subjectCounts.get(bucket) || 0) + 1);
       }
+
+      const verifiedCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cues').get().cnt);
+      if (verifiedCount !== cues.length) {
+        throw new Error(`同步后数量校验失败：预期 ${cues.length} 条，实际 ${verifiedCount} 条`);
+      }
+
       for (const [name, count] of subjectCounts.entries()) {
         insertSubjectStmt.run(name, count, now);
       }
@@ -160,6 +229,18 @@ function openLearningDb(dataDir) {
       sourceHash: hash,
       updatedAt: now,
     };
+  }
+
+  function listSyncBackups() {
+    return db
+      .prepare('SELECT id, source_hash, cue_count, created_at FROM learning_sync_backups ORDER BY id DESC')
+      .all()
+      .map((row) => ({
+        id: Number(row.id),
+        sourceHash: row.source_hash,
+        cueCount: Number(row.cue_count),
+        createdAt: row.created_at,
+      }));
   }
 
   function exportWorkspaceJson() {
@@ -240,6 +321,7 @@ function openLearningDb(dataDir) {
       integrityOk,
       totalCues: Number(totalRow ? totalRow.cnt : 0),
       subjects,
+      backupCount: listSyncBackups().length,
       lastSyncedAt: state ? state.updated_at : null,
       recentAudits,
     };
@@ -251,7 +333,9 @@ function openLearningDb(dataDir) {
   }
 
   const api = {
+    validateWorkspacePayload,
     syncFromWorkspaceJson,
+    listSyncBackups,
     exportWorkspaceJson,
     queryCues,
     getStats,

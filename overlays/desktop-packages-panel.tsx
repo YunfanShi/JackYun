@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 type InstalledPackage = {
   id: string;
@@ -9,6 +9,8 @@ type InstalledPackage = {
   active: string;
   previous: string | null;
   enabled: boolean;
+  trust?: 'verified' | 'signed' | 'unsigned-dev';
+  signerKeyId?: string | null;
   entry: string | null;
   capabilities?: string[];
   permissions?: string[];
@@ -21,7 +23,18 @@ type PackageOverview = {
   desktopVersion: string;
   portalSource: string;
   rollbackNotice: string;
+  securityPolicy?: {
+    requireSignature: boolean;
+    trustedKeyIds: string[];
+  };
   packages: InstalledPackage[];
+};
+
+type ActiveModuleState = {
+  id: string;
+  name: string;
+  version: string;
+  srcDoc: string;
 };
 
 async function callPackages<T>(body: object): Promise<T> {
@@ -37,13 +50,25 @@ async function callPackages<T>(body: object): Promise<T> {
   return data.result;
 }
 
+function buildSandboxedSrcDoc(rawHtml: string, sdkScript: string): string {
+  const cleaned = rawHtml.replace(/<script\s+src=["']\/__desktop\/v1\/sdk\.js["']\s*><\/script>/gi, '');
+  const cspMeta =
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:;">';
+  const injected = `${cspMeta}<script>${sdkScript.replace(/<\/script>/gi, '<\\/script>')}</script>`;
+  if (/<head[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<head([^>]*)>/i, `<head$1>${injected}`);
+  }
+  return `<!doctype html><html><head>${injected}</head><body>${cleaned}</body></html>`;
+}
+
 export default function DesktopPackagesPanel() {
   const [overview, setOverview] = useState<PackageOverview | null>(null);
   const [sourcePath, setSourcePath] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
-  const [activeModule, setActiveModule] = useState<{ id: string; name: string; version: string; mountUrl: string } | null>(null);
+  const [activeModule, setActiveModule] = useState<ActiveModuleState | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const refresh = useCallback(async () => {
     const data = await callPackages<PackageOverview>({ action: 'list' });
@@ -51,9 +76,7 @@ export default function DesktopPackagesPanel() {
     setActiveModule((current) => {
       if (!current) return null;
       const matched = data.packages.find((pkg) => pkg.id === current.id && pkg.enabled && pkg.mountUrl);
-      return matched && matched.mountUrl
-        ? { id: matched.id, name: matched.name, version: matched.active, mountUrl: matched.mountUrl }
-        : null;
+      return matched ? current : null;
     });
   }, []);
 
@@ -62,6 +85,106 @@ export default function DesktopPackagesPanel() {
       setMessage(error instanceof Error ? error.message : '读取软件包信息失败');
     });
   }, [refresh]);
+
+  // Strict postMessage capability bridge for the opaque-origin (no allow-same-origin) module iframe
+  useEffect(() => {
+    if (!activeModule) return undefined;
+    const currentModuleId = activeModule.id;
+    const onMessage = (event: MessageEvent) => {
+      const targetWindow = iframeRef.current?.contentWindow;
+      if (!targetWindow || event.source !== targetWindow) return;
+      const msg = event.data as { type?: string; requestId?: string; channel?: string; body?: object } | null;
+      if (!msg || msg.type !== 'jackyun-sdk-req' || typeof msg.requestId !== 'string') return;
+
+      void (async () => {
+        try {
+          let response: Response;
+          if (msg.channel === 'storage') {
+            response = await fetch(`/__desktop/v1/modules/${currentModuleId}/storage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(msg.body || {}),
+            });
+          } else if (msg.channel === 'cues') {
+            response = await fetch(`/__desktop/v1/modules/${currentModuleId}/cues`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(msg.body || {}),
+            });
+          } else if (msg.channel === 'health') {
+            response = await fetch('/__desktop/v1/health');
+          } else {
+            targetWindow.postMessage(
+              { type: 'jackyun-sdk-res', requestId: msg.requestId, ok: false, error: '未授权的扩展能力通道' },
+              '*',
+            );
+            return;
+          }
+          const payload = (await response.json()) as { result?: unknown; error?: string };
+          targetWindow.postMessage(
+            {
+              type: 'jackyun-sdk-res',
+              requestId: msg.requestId,
+              ok: response.ok,
+              result: payload.result,
+              error: payload.error,
+            },
+            '*',
+          );
+        } catch (err) {
+          targetWindow.postMessage(
+            {
+              type: 'jackyun-sdk-res',
+              requestId: msg.requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : '扩展请求失败',
+            },
+            '*',
+          );
+        }
+      })();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [activeModule]);
+
+  async function openSandboxedModule(pkg: InstalledPackage) {
+    if (!pkg.mountUrl) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const [htmlRes, sdkRes] = await Promise.all([fetch(pkg.mountUrl), fetch('/__desktop/v1/sdk.js')]);
+      if (!htmlRes.ok) throw new Error('无法加载模块界面资源');
+      if (!sdkRes.ok) throw new Error('无法加载桌面扩展 SDK');
+      const [rawHtml, sdkScript] = await Promise.all([htmlRes.text(), sdkRes.text()]);
+      setActiveModule({
+        id: pkg.id,
+        name: pkg.name,
+        version: pkg.active,
+        srcDoc: buildSandboxedSrcDoc(rawHtml, sdkScript),
+      });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '打开模块失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleSignaturePolicy() {
+    if (!overview?.securityPolicy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const next = !overview.securityPolicy.requireSignature;
+      await callPackages({ action: 'set-security-policy', requireSignature: next });
+      await refresh();
+      setMessage(next ? '已开启严格签名模式：未通过 Ed25519 验签的软件包将被拒绝安装。' : '已切换为开发预览模式：允许安装本地未签名包。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '更新安全策略失败');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleInstall() {
     if (!sourcePath.trim()) {
@@ -161,9 +284,9 @@ export default function DesktopPackagesPanel() {
 
   return (
     <div className="mt-4 rounded-xl border border-[var(--card-border)] p-4">
-      <h3 className="font-semibold">软件安装、独立更新与模块扩展</h3>
+      <h3 className="font-semibold">软件安装、独立更新与沙箱扩展</h3>
       <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-        支持从受信任本地目录安装网页主包与功能模块。网页主包支持无感热重启与故障自动回退；功能模块拥有独立挂载入口与隔离 SQLite 存储。
+        支持本地安装网页主包与功能模块。扩展模块运行在独立空源沙箱（禁用 allow-same-origin），仅通过受权 SDK 通道访问声明的能力。
       </p>
 
       {overview && (
@@ -176,6 +299,22 @@ export default function DesktopPackagesPanel() {
             <dt>桌面核心版本</dt>
             <dd>v{overview.desktopVersion}</dd>
           </div>
+          {overview.securityPolicy && (
+            <div className="flex items-center justify-between gap-4">
+              <dt>Ed25519 签名策略（可信公钥 {overview.securityPolicy.trustedKeyIds.length} 个）</dt>
+              <dd className="flex items-center gap-2">
+                <span>{overview.securityPolicy.requireSignature ? '严格验签' : '开发模式（允许未签名）'}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleToggleSignaturePolicy()}
+                  className="rounded border border-[var(--card-border)] px-2 py-0.5 text-xs"
+                >
+                  {overview.securityPolicy.requireSignature ? '切回开发模式' : '开启严格验签'}
+                </button>
+              </dd>
+            </div>
+          )}
         </dl>
       )}
 
@@ -239,7 +378,9 @@ export default function DesktopPackagesPanel() {
                 )}
                 <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
                   {pkg.kind === 'portal' ? '网页主包' : '功能模块'} · {pkg.enabled ? '已启用' : '已停用'}
+                  {pkg.trust === 'verified' ? ` · 已验签(${pkg.signerKeyId || 'trusted'})` : ' · 开发未签名'}
                   {pkg.capabilities && pkg.capabilities.length > 0 ? ` · 能力: ${pkg.capabilities.join('/')}` : ''}
+                  {pkg.permissions && pkg.permissions.length > 0 ? ` · 权限: ${pkg.permissions.join(',')}` : ''}
                   {pkg.previous ? ` · 可回退至 v${pkg.previous}` : ''}
                 </div>
               </div>
@@ -248,14 +389,7 @@ export default function DesktopPackagesPanel() {
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() =>
-                      setActiveModule({
-                        id: pkg.id,
-                        name: pkg.name,
-                        version: pkg.active,
-                        mountUrl: pkg.mountUrl!,
-                      })
-                    }
+                    onClick={() => void openSandboxedModule(pkg)}
                     className="rounded-lg bg-[#4285F4] px-2.5 py-1 text-white"
                   >
                     打开模块
@@ -299,7 +433,7 @@ export default function DesktopPackagesPanel() {
         <div className="mt-4 rounded-xl border border-[var(--card-border)] p-3">
           <div className="flex items-center justify-between gap-2 pb-2">
             <span className="text-sm font-medium text-[var(--foreground)]">
-              运行中模块：{activeModule.name} (v{activeModule.version})
+              运行中沙箱模块：{activeModule.name} (v{activeModule.version})
             </span>
             <button
               type="button"
@@ -310,10 +444,11 @@ export default function DesktopPackagesPanel() {
             </button>
           </div>
           <iframe
+            ref={iframeRef}
             key={`${activeModule.id}-${activeModule.version}`}
             title={activeModule.name}
-            src={activeModule.mountUrl}
-            sandbox="allow-scripts allow-same-origin allow-forms"
+            srcDoc={activeModule.srcDoc}
+            sandbox="allow-scripts allow-forms"
             className="h-80 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)]"
           />
         </div>

@@ -8,6 +8,7 @@ import { createPackageFromDir, installPackage, listPackages } from '../src/packa
 
 const require = createRequire(import.meta.url);
 const { generateSigningKeyPair, signManifest, verifyManifestSignature } = require('../src/package-signing.cjs');
+const { loadSecurityConfig } = require('../src/package-api.cjs');
 
 test('Ed25519 signing verifies valid packages and rejects unsigned or tampered packages in strict mode', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jackyun-signing-'));

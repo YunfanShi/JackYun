@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const { openCueImages } = require('./cue-image-store.cjs');
 const { openWorkspace } = require('./workspace-store.cjs');
+const { openLearningDb } = require('./learning-db.cjs');
 const { openModuleKv } = require('./module-runtime.cjs');
 
 const BACKUP_FORMAT = 'jackyun-desktop-backup-v1';
@@ -36,15 +37,18 @@ function collectModuleData(dataDir) {
 function exportUnifiedBackup(dataDir) {
   const cueStore = openCueImages(dataDir);
   const workspaceStore = openWorkspace(dataDir);
+  const learningDb = openLearningDb(dataDir);
   const cueBackup = cueStore.backup();
   const snapshots = workspaceStore.list();
   const latestSnapshotRaw = snapshots.length ? workspaceStore.read(snapshots[0].id) : null;
+  const learningDbRaw = learningDb.exportWorkspaceJson();
   const moduleData = collectModuleData(dataDir);
   return {
     format: BACKUP_FORMAT,
     createdAt: new Date().toISOString(),
     cueImages: cueBackup,
     learningSnapshotRaw: latestSnapshotRaw,
+    learningDbRaw,
     moduleData,
   };
 }
@@ -53,13 +57,13 @@ function normalizeArchive(archive) {
   if (!archive || typeof archive !== 'object') {
     throw new Error('备份文件格式无效');
   }
-  // Support both unified backup format and legacy cue-image-only backup or raw learning JSON!
   if (archive.format === BACKUP_FORMAT) {
     return {
       sourceKind: 'unified',
       createdAt: archive.createdAt || null,
       cueImages: archive.cueImages && Array.isArray(archive.cueImages.images) ? archive.cueImages : null,
       learningSnapshotRaw: typeof archive.learningSnapshotRaw === 'string' ? archive.learningSnapshotRaw : null,
+      learningDbRaw: typeof archive.learningDbRaw === 'string' ? archive.learningDbRaw : null,
       moduleData: archive.moduleData && typeof archive.moduleData === 'object' ? archive.moduleData : {},
     };
   }
@@ -69,15 +73,18 @@ function normalizeArchive(archive) {
       createdAt: archive.exportedAt || null,
       cueImages: archive,
       learningSnapshotRaw: null,
+      learningDbRaw: null,
       moduleData: {},
     };
   }
   if (Array.isArray(archive.cues)) {
+    const raw = JSON.stringify(archive);
     return {
       sourceKind: 'learning-json',
       createdAt: null,
       cueImages: null,
-      learningSnapshotRaw: JSON.stringify(archive),
+      learningSnapshotRaw: raw,
+      learningDbRaw: raw,
       moduleData: {},
     };
   }
@@ -100,6 +107,7 @@ function previewUnifiedImport(dataDir, archive) {
     }
   }
   let snapshotCueCount = 0;
+  let learningDbCueCount = 0;
   const warnings = [];
   if (normalized.learningSnapshotRaw) {
     try {
@@ -107,6 +115,15 @@ function previewUnifiedImport(dataDir, archive) {
       snapshotCueCount = Array.isArray(parsed.cues) ? parsed.cues.length : 0;
     } catch {
       warnings.push('学习数据快照 JSON 无法解析，将在导入时跳过。');
+    }
+  }
+  if (normalized.learningDbRaw) {
+    try {
+      const parsed = JSON.parse(normalized.learningDbRaw);
+      if (Array.isArray(parsed.cues)) learningDbCueCount = parsed.cues.length;
+      else warnings.push('SQL 索引数据缺少有效 cues 数组，将在导入时跳过。');
+    } catch {
+      warnings.push('SQL 索引数据 JSON 无法解析，将在导入时跳过。');
     }
   }
   const moduleSummary = Object.entries(normalized.moduleData).map(([id, items]) => ({
@@ -122,6 +139,8 @@ function previewUnifiedImport(dataDir, archive) {
     duplicateCueImages,
     hasLearningSnapshot: Boolean(normalized.learningSnapshotRaw),
     snapshotCueCount,
+    hasLearningDb: Boolean(normalized.learningDbRaw),
+    learningDbCueCount,
     moduleSummary,
     warnings,
   };
@@ -131,6 +150,33 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
   const normalized = normalizeArchive(archive);
   const cueStore = openCueImages(dataDir);
   const workspaceStore = openWorkspace(dataDir);
+  const learningDb = openLearningDb(dataDir);
+
+  // Pre-flight validation BEFORE mutating any database so failed imports never leave half-restored state
+  const sqlSource = normalized.learningDbRaw || normalized.learningSnapshotRaw;
+  if (sqlSource) {
+    learningDb.validateWorkspacePayload(sqlSource);
+  }
+  if (normalized.cueImages) {
+    if (!Array.isArray(normalized.cueImages.images)) {
+      throw new Error('备份中的图片列表格式无效');
+    }
+    for (const img of normalized.cueImages.images) {
+      if (!img || typeof img !== 'object' || typeof img.cueId !== 'string' || typeof img.dataUrl !== 'string') {
+        throw new Error('备份中包含损坏的图片记录，已中止导入');
+      }
+    }
+  }
+  for (const [moduleId, items] of Object.entries(normalized.moduleData)) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(moduleId) || !Array.isArray(items)) {
+      throw new Error(`备份中的模块数据 (${moduleId}) 格式无效，已中止导入`);
+    }
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || typeof item.key !== 'string' || !item.key) {
+        throw new Error(`备份中的模块 (${moduleId}) 记录损坏，已中止导入`);
+      }
+    }
+  }
 
   // Safety guard: before importing, save a non-destructive snapshot of current local learning data if provided
   let safetySnapshotId = null;
@@ -153,15 +199,17 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
     importedSnapshot = workspaceStore.save(normalized.learningSnapshotRaw);
   }
 
+  let restoredLearningDb = null;
+  if (sqlSource) {
+    restoredLearningDb = learningDb.syncFromWorkspaceJson(sqlSource);
+  }
+
   let restoredModuleKeys = 0;
   for (const [moduleId, items] of Object.entries(normalized.moduleData)) {
-    if (!/^[a-z][a-z0-9-]{0,63}$/.test(moduleId) || !Array.isArray(items)) continue;
     const kv = openModuleKv(dataDir, moduleId);
     for (const item of items) {
-      if (item && typeof item.key === 'string') {
-        kv.set(item.key, item.value);
-        restoredModuleKeys += 1;
-      }
+      kv.set(item.key, item.value);
+      restoredModuleKeys += 1;
     }
   }
 
@@ -170,6 +218,7 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
     safetySnapshotId,
     restoredImages,
     importedSnapshot,
+    restoredLearningDb,
     restoredModuleKeys,
   };
 }

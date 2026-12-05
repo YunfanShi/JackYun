@@ -8,11 +8,11 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { CURRENT_SCHEMA_VERSION, openLearningDb } = require('../src/learning-db.cjs');
 
-test('learning.sqlite migrates cleanly, passes integrity check, indexes CUEs, and preserves AI JSON round-trip', async () => {
+test('learning.sqlite validates schema, rejects missing/duplicate/corrupted cues, keeps pre-sync backups, and preserves AI JSON', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'jackyun-learning-db-'));
   try {
     const db = openLearningDb(dataDir);
-    const sample = {
+    const sample1 = {
       schemaVersion: 1,
       extraAiField: 'preserve-me',
       cues: [
@@ -21,24 +21,45 @@ test('learning.sqlite migrates cleanly, passes integrity check, indexes CUEs, an
         { id: 'c3', subjectName: 'Computer Science', unit: 'Unit 2', prompt: 'What is SQLite WAL?', answer: 'Write-Ahead Logging', status: 'active' },
       ],
     };
-    const raw = JSON.stringify(sample);
-    const synced = db.syncFromWorkspaceJson(raw);
-    assert.equal(synced.cueCount, 3);
-    assert.equal(synced.subjectCount, 2);
+    const raw1 = JSON.stringify(sample1);
+    const synced1 = db.syncFromWorkspaceJson(raw1);
+    assert.equal(synced1.cueCount, 3);
+    assert.equal(synced1.subjectCount, 2);
+
+    // Reject missing cues array, non-array cues, missing id, duplicate id, invalid field type, and accidental empty wipe
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1, cues: 'not-an-array' })), /缺少有效的 cues 数组/);
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1 })), /缺少有效的 cues 数组/);
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1, cues: ['bad-item'] })), /格式无效/);
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1, cues: [{ prompt: 'no id' }] })), /缺少有效的字符串 id/);
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1, cues: [{ id: 'dup', prompt: 'A' }, { id: 'dup', prompt: 'B' }] })), /重复的 CUE ID/);
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1, cues: [{ id: 'x1', prompt: 12345 }] })), /prompt 字段类型无效/);
+    assert.throws(() => db.syncFromWorkspaceJson(JSON.stringify({ schemaVersion: 1, cues: [] })), /拒绝用空列表覆盖/);
+
+    // Existing 3 cues must remain completely intact
+    assert.equal(db.getStats().totalCues, 3);
+
+    // Syncing a valid new version saves a recoverable pre-sync backup
+    const raw2 = JSON.stringify({
+      schemaVersion: 1,
+      cues: [...sample1.cues, { id: 'c4', subjectName: 'Math', unit: 'Calculus', prompt: 'Chain rule', answer: "f'(g(x))g'(x)", status: 'active' }],
+    });
+    const synced2 = db.syncFromWorkspaceJson(raw2);
+    assert.equal(synced2.cueCount, 4);
+    const backups = db.listSyncBackups();
+    assert.equal(backups.length, 1);
+    assert.equal(backups[0].cueCount, 3);
 
     const stats = db.getStats();
     assert.equal(stats.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.equal(stats.integrityOk, true);
-    assert.equal(stats.totalCues, 3);
-    assert.equal(stats.subjects[0].subject, 'Computer Science');
-    assert.equal(stats.subjects[0].count, 2);
-    assert.ok(stats.recentAudits.length >= 1);
+    assert.equal(stats.totalCues, 4);
+    assert.equal(stats.backupCount, 1);
 
     const search = db.queryCues({ subject: 'Computer Science', query: 'WAL' });
     assert.equal(search.total, 1);
     assert.equal(search.items[0].id, 'c3');
 
-    assert.equal(db.exportWorkspaceJson(), raw);
+    assert.equal(db.exportWorkspaceJson(), raw2);
     db.close();
   } finally {
     await rm(dataDir, { recursive: true, force: true });

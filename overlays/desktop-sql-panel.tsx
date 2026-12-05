@@ -87,9 +87,9 @@ export default function DesktopSqlPanel() {
 
   return (
     <div className="mt-4 rounded-xl border border-[var(--card-border)] p-4">
-      <h3 className="font-semibold">本地 SQL 数据引擎（learning.sqlite）</h3>
+      <h3 className="font-semibold">本地 SQL 索引库（learning.sqlite）</h3>
       <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-        将学习数据同步到规范化 SQLite 表（含 Schema 迁移、完整性检查与审计记录），支持按学科与关键字即时检索，同时完整保留 AI JSON 格式。
+        将当前浏览器学习数据同步到规范化 SQLite 索引库（含 Schema 迁移、完整性检查与防清空保护），支持按学科与关键字即时检索；当前浏览器存储仍为页面主存储，AI JSON 导入导出不变。
       </p>
 
       {stats && (

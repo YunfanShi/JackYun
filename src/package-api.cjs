@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const { join } = require('node:path');
 const {
   DESKTOP_CORE_VERSION,
@@ -22,10 +23,56 @@ function send(response, status, data) {
   response.end(body);
 }
 
-function getStoreDir() {
+function getDataDir() {
   const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR;
   if (!dataDir) throw new Error('桌面数据目录未初始化');
-  return join(dataDir, 'packages');
+  return dataDir;
+}
+
+function getStoreDir() {
+  return join(getDataDir(), 'packages');
+}
+
+function loadSecurityConfig(dataDir) {
+  const secDir = join(dataDir, 'security');
+  let trustedPublicKeys = {};
+  try {
+    const raw = fs.readFileSync(join(secDir, 'trusted-keys.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      trustedPublicKeys = parsed;
+    }
+  } catch {
+    // No trusted keys configured yet
+  }
+  let policy = {};
+  try {
+    const raw = fs.readFileSync(join(secDir, 'policy.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') policy = parsed;
+  } catch {
+    // Default policy
+  }
+  const hasTrustedKeys = Object.keys(trustedPublicKeys).length > 0;
+  const envStrict = process.env.JACKYUN_REQUIRE_SIGNATURE === '1';
+  const requireSignature =
+    typeof policy.requireSignature === 'boolean'
+      ? policy.requireSignature
+      : envStrict || hasTrustedKeys;
+  return {
+    trustedPublicKeys,
+    trustedKeyIds: Object.keys(trustedPublicKeys),
+    requireSignature,
+  };
+}
+
+function saveSecurityPolicy(dataDir, requireSignature) {
+  const secDir = join(dataDir, 'security');
+  fs.mkdirSync(secDir, { recursive: true });
+  fs.writeFileSync(
+    join(secDir, 'policy.json'),
+    JSON.stringify({ requireSignature: Boolean(requireSignature), updatedAt: new Date().toISOString() }, null, 2),
+  );
 }
 
 function handlePackages(request, response) {
@@ -52,8 +99,10 @@ function handlePackages(request, response) {
     void (async () => {
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const dataDir = getDataDir();
         const store = getStoreDir();
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const security = loadSecurityConfig(dataDir);
         let result;
         switch (body.action) {
           case 'list': {
@@ -62,7 +111,20 @@ function handlePackages(request, response) {
               desktopVersion,
               portalSource: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
               rollbackNotice: process.env.JACKYUN_PORTAL_ROLLBACK_NOTICE || '',
+              securityPolicy: {
+                requireSignature: security.requireSignature,
+                trustedKeyIds: security.trustedKeyIds,
+              },
               packages,
+            };
+            break;
+          }
+          case 'set-security-policy': {
+            saveSecurityPolicy(dataDir, Boolean(body.requireSignature));
+            const updated = loadSecurityConfig(dataDir);
+            result = {
+              requireSignature: updated.requireSignature,
+              trustedKeyIds: updated.trustedKeyIds,
             };
             break;
           }
@@ -70,7 +132,11 @@ function handlePackages(request, response) {
             if (typeof body.sourcePath !== 'string' || !body.sourcePath.trim()) {
               throw new Error('请填写本地软件包目录路径');
             }
-            const installed = await installPackage(store, body.sourcePath.trim(), { desktopVersion });
+            const installed = await installPackage(store, body.sourcePath.trim(), {
+              desktopVersion,
+              trustedPublicKeys: security.trustedPublicKeys,
+              requireSignature: security.requireSignature,
+            });
             result = {
               ...installed,
               restartRequired: installed.id === 'jackyun-portal',
@@ -119,4 +185,4 @@ function handlePackages(request, response) {
   });
 }
 
-module.exports = { handlePackages };
+module.exports = { loadSecurityConfig, handlePackages };
