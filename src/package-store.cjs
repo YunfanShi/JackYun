@@ -9,6 +9,8 @@ const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const validVersion = /^\d+\.\d+\.\d+$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
+const validCapabilities = new Set(['portal', 'ui', 'storage']);
+const validPermissions = new Set(['module-storage', 'read-diagnostics']);
 
 function compareSemver(a, b) {
   const pa = a.split('.').map(Number);
@@ -43,6 +45,9 @@ function validateManifest(manifest, options = {}) {
   if (manifest.name !== undefined && (typeof manifest.name !== 'string' || !manifest.name.trim() || manifest.name.length > 100)) {
     throw new Error('Invalid package name');
   }
+  if (manifest.description !== undefined && (typeof manifest.description !== 'string' || manifest.description.length > 300)) {
+    throw new Error('Invalid package description');
+  }
   const kind = manifest.kind === undefined ? 'module' : manifest.kind;
   if (!validKinds.has(kind)) throw new Error('Invalid package kind');
   if (manifest.minDesktopVersion !== undefined) {
@@ -57,6 +62,16 @@ function validateManifest(manifest, options = {}) {
       throw new Error(`Incompatible package: requires desktop <= ${manifest.maxDesktopVersion}, current is ${desktopVersion}`);
     }
   }
+  if (manifest.capabilities !== undefined) {
+    if (!Array.isArray(manifest.capabilities) || manifest.capabilities.some((cap) => !validCapabilities.has(cap))) {
+      throw new Error('Invalid package capabilities');
+    }
+  }
+  if (manifest.permissions !== undefined) {
+    if (!Array.isArray(manifest.permissions) || manifest.permissions.some((perm) => !validPermissions.has(perm))) {
+      throw new Error('Invalid package permissions');
+    }
+  }
   for (const [filePath, hash] of Object.entries(manifest.files)) {
     if (!isSafeRelativePath(filePath) || !validHash.test(hash)) {
       throw new Error('Invalid package file');
@@ -68,6 +83,19 @@ function validateManifest(manifest, options = {}) {
     }
   } else if (kind === 'portal') {
     throw new Error('Portal package requires an entry file');
+  }
+  if (manifest.ui !== undefined) {
+    if (
+      !manifest.ui ||
+      typeof manifest.ui !== 'object' ||
+      typeof manifest.ui.title !== 'string' ||
+      !manifest.ui.title.trim() ||
+      manifest.ui.title.length > 80 ||
+      !isSafeRelativePath(manifest.ui.entry) ||
+      !Object.prototype.hasOwnProperty.call(manifest.files, manifest.ui.entry)
+    ) {
+      throw new Error('Invalid package ui configuration');
+    }
   }
 }
 
@@ -152,11 +180,15 @@ async function installPackage(store, source, options = {}) {
     return {
       id: manifest.id,
       name: manifest.name || manifest.id,
+      description: manifest.description || '',
       kind: manifest.kind || 'module',
       version: manifest.version,
       previous,
       enabled,
       entry: manifest.entry || null,
+      capabilities: manifest.capabilities || [],
+      permissions: manifest.permissions || [],
+      ui: manifest.ui || null,
     };
   } finally {
     await rm(stage, { recursive: true, force: true });
@@ -265,14 +297,26 @@ async function listPackages(store) {
       .map((v) => v.name)
       .sort(compareSemver)
       .reverse();
+    const enabled = typeof state.enabled === 'boolean' ? state.enabled : true;
+    const capabilities = Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+    const ui = manifest.ui && typeof manifest.ui === 'object' ? manifest.ui : null;
+    const mountUrl =
+      (manifest.kind || 'module') === 'module' && enabled && ui && capabilities.includes('ui')
+        ? `/__desktop/v1/modules/${id}/${ui.entry}`
+        : null;
     items.push({
       id,
       name: manifest.name || id,
+      description: manifest.description || '',
       kind: manifest.kind || 'module',
       active: state.active,
       previous: validVersion.test(state.previous || '') ? state.previous : null,
-      enabled: typeof state.enabled === 'boolean' ? state.enabled : true,
+      enabled,
       entry: manifest.entry || null,
+      capabilities,
+      permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
+      ui,
+      mountUrl,
       minDesktopVersion: manifest.minDesktopVersion || null,
       maxDesktopVersion: manifest.maxDesktopVersion || null,
       versions,
@@ -281,6 +325,31 @@ async function listPackages(store) {
   }
   items.sort((a, b) => (a.id === 'jackyun-portal' ? -1 : b.id === 'jackyun-portal' ? 1 : a.id.localeCompare(b.id)));
   return items;
+}
+
+async function resolveActiveModule(store, id, options = {}) {
+  if (!validId.test(id)) return null;
+  const root = resolve(store);
+  let state;
+  try {
+    state = await readState(root, id);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!state || !validVersion.test(state.active || '')) return null;
+  const enabled = typeof state.enabled === 'boolean' ? state.enabled : true;
+  if (!enabled) return null;
+  const dir = join(root, id, 'versions', state.active);
+  const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+  validateManifest(manifest, options);
+  if (manifest.id !== id || manifest.version !== state.active) return null;
+  return {
+    id,
+    version: state.active,
+    dir,
+    manifest,
+  };
 }
 
 async function resolveActivePortal(store, options = {}) {
@@ -350,9 +419,13 @@ async function createPackageFromDir(sourceDir, outDir, meta) {
     format: 1,
     id: meta.id,
     name: meta.name || meta.id,
+    ...(meta.description ? { description: meta.description } : {}),
     version: meta.version,
     kind: meta.kind || 'module',
     ...(meta.entry ? { entry: meta.entry } : {}),
+    ...(meta.capabilities ? { capabilities: meta.capabilities } : {}),
+    ...(meta.permissions ? { permissions: meta.permissions } : {}),
+    ...(meta.ui ? { ui: meta.ui } : {}),
     ...(meta.minDesktopVersion ? { minDesktopVersion: meta.minDesktopVersion } : {}),
     ...(meta.maxDesktopVersion ? { maxDesktopVersion: meta.maxDesktopVersion } : {}),
     files,
@@ -371,6 +444,7 @@ module.exports = {
   setPackageEnabled,
   uninstallPackage,
   listPackages,
+  resolveActiveModule,
   resolveActivePortal,
   createPackageFromDir,
 };

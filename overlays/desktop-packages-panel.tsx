@@ -4,11 +4,15 @@ import { useCallback, useEffect, useState } from 'react';
 type InstalledPackage = {
   id: string;
   name: string;
+  description?: string;
   kind: 'portal' | 'module';
   active: string;
   previous: string | null;
   enabled: boolean;
   entry: string | null;
+  capabilities?: string[];
+  permissions?: string[];
+  mountUrl?: string | null;
   minDesktopVersion: string | null;
   versions: string[];
 };
@@ -21,7 +25,7 @@ type PackageOverview = {
 };
 
 async function callPackages<T>(body: object): Promise<T> {
-  const response = await fetch('/__desktop/packages', {
+  const response = await fetch('/__desktop/v1/packages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -39,10 +43,18 @@ export default function DesktopPackagesPanel() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
+  const [activeModule, setActiveModule] = useState<{ id: string; name: string; version: string; mountUrl: string } | null>(null);
 
   const refresh = useCallback(async () => {
     const data = await callPackages<PackageOverview>({ action: 'list' });
     setOverview(data);
+    setActiveModule((current) => {
+      if (!current) return null;
+      const matched = data.packages.find((pkg) => pkg.id === current.id && pkg.enabled && pkg.mountUrl);
+      return matched && matched.mountUrl
+        ? { id: matched.id, name: matched.name, version: matched.active, mountUrl: matched.mountUrl }
+        : null;
+    });
   }, []);
 
   useEffect(() => {
@@ -71,7 +83,7 @@ export default function DesktopPackagesPanel() {
         setRestartPending(true);
         setMessage(`已安装网页更新包 ${res.id} v${res.version}，点击“重启网页服务”生效（桌面窗口保持运行，用户数据不受影响）。`);
       } else {
-        setMessage(`已安装本地软件包 ${res.id} v${res.version}${res.previous ? `（原版本 v${res.previous} 已保留）` : ''}。`);
+        setMessage(`已安装本地模块 ${res.id} v${res.version}${res.previous ? `（原版本 v${res.previous} 已保留）` : ''}。`);
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '安装失败');
@@ -149,9 +161,9 @@ export default function DesktopPackagesPanel() {
 
   return (
     <div className="mt-4 rounded-xl border border-[var(--card-border)] p-4">
-      <h3 className="font-semibold">软件安装与独立更新</h3>
+      <h3 className="font-semibold">软件安装、独立更新与模块扩展</h3>
       <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-        支持从受信任的本地目录安装、更新、回退与卸载软件包；网页更新包可独立切换并自动保留上一版本，不影响本地用户数据。
+        支持从受信任本地目录安装网页主包与功能模块。网页主包支持无感热重启与故障自动回退；功能模块拥有独立挂载入口与隔离 SQLite 存储。
       </p>
 
       {overview && (
@@ -222,12 +234,33 @@ export default function DesktopPackagesPanel() {
                 <div className="font-medium text-[var(--foreground)]">
                   {pkg.name} <span className="text-xs text-[var(--muted-foreground)]">({pkg.id} · v{pkg.active})</span>
                 </div>
-                <div className="text-xs text-[var(--muted-foreground)]">
+                {pkg.description && (
+                  <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{pkg.description}</p>
+                )}
+                <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
                   {pkg.kind === 'portal' ? '网页主包' : '功能模块'} · {pkg.enabled ? '已启用' : '已停用'}
+                  {pkg.capabilities && pkg.capabilities.length > 0 ? ` · 能力: ${pkg.capabilities.join('/')}` : ''}
                   {pkg.previous ? ` · 可回退至 v${pkg.previous}` : ''}
                 </div>
               </div>
               <div className="flex flex-wrap gap-2 text-xs">
+                {pkg.mountUrl && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setActiveModule({
+                        id: pkg.id,
+                        name: pkg.name,
+                        version: pkg.active,
+                        mountUrl: pkg.mountUrl!,
+                      })
+                    }
+                    className="rounded-lg bg-[#4285F4] px-2.5 py-1 text-white"
+                  >
+                    打开模块
+                  </button>
+                )}
                 {pkg.id !== 'jackyun-portal' && (
                   <button
                     type="button"
@@ -260,6 +293,30 @@ export default function DesktopPackagesPanel() {
             </li>
           ))}
         </ul>
+      )}
+
+      {activeModule && (
+        <div className="mt-4 rounded-xl border border-[var(--card-border)] p-3">
+          <div className="flex items-center justify-between gap-2 pb-2">
+            <span className="text-sm font-medium text-[var(--foreground)]">
+              运行中模块：{activeModule.name} (v{activeModule.version})
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveModule(null)}
+              className="rounded-lg border border-[var(--card-border)] px-2.5 py-1 text-xs"
+            >
+              关闭模块窗口
+            </button>
+          </div>
+          <iframe
+            key={`${activeModule.id}-${activeModule.version}`}
+            title={activeModule.name}
+            src={activeModule.mountUrl}
+            sandbox="allow-scripts allow-same-origin allow-forms"
+            className="h-80 w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)]"
+          />
+        </div>
       )}
     </div>
   );

@@ -9,6 +9,7 @@ export const {
   setPackageEnabled,
   uninstallPackage,
   listPackages,
+  resolveActiveModule,
   resolveActivePortal,
   createPackageFromDir,
 } = pkg;

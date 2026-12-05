@@ -1,17 +1,22 @@
 use std::{
-    fs::File,
-    io::{BufRead, BufReader, Read},
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{mpsc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const PORT: u16 = 45817;
 const DESKTOP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CRASH_RESTARTS: usize = 3;
 
 struct Portal(Mutex<Option<Child>>);
 impl Drop for Portal {
@@ -30,6 +35,26 @@ struct PortalLaunch {
     entry: PathBuf,
     source: String,
     rollback_notice: String,
+}
+
+fn log_line(data_dir: &Path, level: &str, message: &str) {
+    let log_dir = data_dir.join("logs");
+    if fs::create_dir_all(&log_dir).is_err() {
+        return;
+    }
+    let log_file = log_dir.join("desktop.log");
+    if let Ok(meta) = fs::metadata(&log_file) {
+        if meta.len() >= MAX_LOG_BYTES {
+            let _ = fs::rename(&log_file, log_dir.join("desktop.log.1"));
+        }
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_file) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{ts}] [{level}] {message}");
+    }
 }
 
 fn extract_json_string(raw: &str, key: &str) -> Option<String> {
@@ -107,6 +132,7 @@ fn rollback_portal(
     bundled_dir: &Path,
     failed_source: &str,
 ) -> PortalLaunch {
+    log_line(data_dir, "WARN", &format!("Rolling back portal after failure: {failed_source}"));
     let _ = Command::new(runtime)
         .arg(control)
         .arg("rollback")
@@ -114,7 +140,7 @@ fn rollback_portal(
         .env("JACKYUN_DESKTOP_VERSION", DESKTOP_VERSION)
         .output();
     let mut next = resolve_portal(runtime, control, data_dir, bundled_dir);
-    next.rollback_notice = format!("更新包 {failed_source} 启动失败，已自动回退到可用版本。");
+    next.rollback_notice = format!("更新包 {failed_source} 启动或运行异常，已自动回退到可用版本。");
     next
 }
 
@@ -126,6 +152,7 @@ fn spawn_and_wait(
     data_dir: &Path,
     restart_tx: mpsc::Sender<()>,
 ) -> Result<Child, String> {
+    log_line(data_dir, "INFO", &format!("Starting portal ({})", launch.source));
     let mut child = Command::new(runtime)
         .arg("--require")
         .arg(guard)
@@ -144,19 +171,33 @@ fn spawn_and_wait(
         .env("NEXT_PUBLIC_SUPABASE_ANON_KEY", "desktop-preview")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("Failed to spawn portal: {err}"))?;
 
     let stdout = child.stdout.take().ok_or("Cannot read portal startup status")?;
+    if let Some(stderr) = child.stderr.take() {
+        let log_dir_clone = data_dir.to_path_buf();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    log_line(&log_dir_clone, "PORTAL_ERR", &line);
+                }
+            }
+        });
+    }
+
     let (ready_tx, ready_rx) = mpsc::channel();
+    let log_dir_stdout = data_dir.to_path_buf();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             match line {
                 Ok(line) if line == "JACKYUN_DESKTOP_READY" => {
+                    log_line(&log_dir_stdout, "INFO", "Portal reported JACKYUN_DESKTOP_READY");
                     let _ = ready_tx.send(());
                 }
                 Ok(line) if line == "JACKYUN_DESKTOP_RESTART_PORTAL" => {
+                    log_line(&log_dir_stdout, "INFO", "Portal requested hot restart");
                     let _ = restart_tx.send(());
                 }
                 Ok(_) => (),
@@ -171,11 +212,14 @@ fn spawn_and_wait(
             return Ok(child);
         }
         if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
-            return Err(format!("Portal exited during startup: {status}"));
+            let msg = format!("Portal exited during startup: {status}");
+            log_line(data_dir, "ERROR", &msg);
+            return Err(msg);
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            log_line(data_dir, "ERROR", "Portal startup timed out");
             return Err("Portal startup timed out".to_string());
         }
         thread::sleep(Duration::from_millis(100));
@@ -223,29 +267,74 @@ fn start_portal_with_fallback(
     }
 }
 
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn show_diagnostic_window(app: &tauri::App, title: &str, detail: &str, data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let log_path = data_dir.join("logs").join("desktop.log");
+    let html = format!(
+        "<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>{}</title>\
+        <body style='font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:680px;margin:48px auto;padding:0 24px;line-height:1.6;color:#171717'>\
+        <h2>{}</h2><p>JackYun Desktop 未能正常启动本地网页服务。</p>\
+        <pre style='background:#f3f4f6;padding:16px;border-radius:10px;white-space:pre-wrap'>{}</pre>\
+        <p style='font-size:13px;color:#525252'>数据目录：{}</p>\
+        <p style='font-size:13px;color:#525252'>日志文件：{}</p>\
+        <p style='font-size:13px;color:#525252'>如果提示端口 {} 被占用，请先关闭已运行的 JackYun Desktop 实例后重新打开。</p></body></html>",
+        escape_html(title),
+        escape_html(title),
+        escape_html(detail),
+        escape_html(&data_dir.display().to_string()),
+        escape_html(&log_path.display().to_string()),
+        PORT
+    );
+    let encoded: String = html
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let url = format!("data:text/html;charset=utf-8,{encoded}");
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+        .title("JackYun Desktop · 启动诊断")
+        .inner_size(760.0, 520.0)
+        .build()?;
+    Ok(())
+}
+
 fn main() {
+    let shutting_down = Arc::new(AtomicBool::new(false));
+    let shutting_down_setup = Arc::clone(&shutting_down);
+
     let app = tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
+            let data_dir = app.path().app_data_dir()?;
+            fs::create_dir_all(&data_dir)?;
+            log_line(&data_dir, "INFO", &format!("JackYun Desktop v{DESKTOP_VERSION} starting"));
+
             let address = format!("127.0.0.1:{PORT}");
-            let listener = TcpListener::bind(&address)
-                .map_err(|_| format!("Local port {PORT} is already in use."))?;
-            drop(listener);
+            if TcpListener::bind(&address).is_err() {
+                let err = format!("本地端口 {PORT} 已被占用，无法启动 JackYun 本地服务。");
+                log_line(&data_dir, "ERROR", &err);
+                show_diagnostic_window(app, "启动受阻：本地端口被占用", &err, &data_dir)?;
+                return Ok(());
+            }
 
             let mut random = [0u8; 32];
             File::open("/dev/urandom")?.read_exact(&mut random)?;
             let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
 
             let resources = app.path().resource_dir()?.join("resources");
-            let data_dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&data_dir)?;
-
             let bundled_dir = resources.join("portal");
             let guard = bundled_dir.join("desktop-guard.cjs");
             let control = bundled_dir.join("portal-control.cjs");
             let runtime = resources.join("runtime").join("node");
 
             let (restart_tx, restart_rx) = mpsc::channel::<()>();
-            let child = start_portal_with_fallback(
+            let child = match start_portal_with_fallback(
                 &runtime,
                 &guard,
                 &control,
@@ -253,27 +342,91 @@ fn main() {
                 &secret,
                 &data_dir,
                 restart_tx.clone(),
-            )?;
+            ) {
+                Ok(child) => child,
+                Err(err) => {
+                    log_line(&data_dir, "ERROR", &format!("Fatal portal startup failure: {err}"));
+                    show_diagnostic_window(app, "启动失败：本地服务异常", &err, &data_dir)?;
+                    return Ok(());
+                }
+            };
 
             app.manage(Portal(Mutex::new(Some(child))));
 
             let url = format!("http://{address}/__desktop_bootstrap?token={secret}");
+            let nav_log_dir = data_dir.clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("JackYun Desktop")
                 .inner_size(1280.0, 850.0)
-                .on_navigation(|url| {
-                    url.scheme() == "http"
+                .on_navigation(move |url| {
+                    if url.scheme() == "http"
                         && url.host_str() == Some("127.0.0.1")
                         && url.port() == Some(PORT)
+                    {
+                        return true;
+                    }
+                    if url.scheme() == "https" {
+                        log_line(&nav_log_dir, "INFO", &format!("Opening external link in system browser: {}", url.as_str()));
+                        let _ = Command::new("open").arg(url.as_str()).spawn();
+                    }
+                    false
                 })
                 .build()?;
 
+            // Supervisor thread: handles both explicit hot-restart requests and unexpected runtime crash recovery.
             let handle = app.handle().clone();
             let supervisor_secret = secret.clone();
             let supervisor_address = address.clone();
+            let supervisor_shutdown = Arc::clone(&shutting_down_setup);
+            let supervisor_data_dir = data_dir.clone();
             thread::spawn(move || {
-                while restart_rx.recv().is_ok() {
-                    if let Some(portal) = handle.try_state::<Portal>() {
+                let mut recent_crashes: Vec<Instant> = Vec::new();
+                loop {
+                    if supervisor_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let explicit_restart = match restart_rx.recv_timeout(Duration::from_secs(2)) {
+                        Ok(()) => true,
+                        Err(mpsc::RecvTimeoutError::Timeout) => false,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+
+                    if supervisor_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+
+                    let mut crashed = false;
+                    if !explicit_restart {
+                        if let Some(portal) = handle.try_state::<Portal>() {
+                            if let Ok(mut guard_child) = portal.0.lock() {
+                                if let Some(child_ref) = guard_child.as_mut() {
+                                    if let Ok(Some(status)) = child_ref.try_wait() {
+                                        log_line(
+                                            &supervisor_data_dir,
+                                            "ERROR",
+                                            &format!("Portal crashed unexpectedly: {status}"),
+                                        );
+                                        *guard_child = None;
+                                        crashed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !crashed {
+                            continue;
+                        }
+                        let now = Instant::now();
+                        recent_crashes.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+                        recent_crashes.push(now);
+                        if recent_crashes.len() > MAX_CRASH_RESTARTS {
+                            log_line(
+                                &supervisor_data_dir,
+                                "ERROR",
+                                "Too many crashes within 60s; stopping auto-recovery.",
+                            );
+                            break;
+                        }
+                    } else if let Some(portal) = handle.try_state::<Portal>() {
                         if let Ok(mut guard_child) = portal.0.lock() {
                             if let Some(mut old_child) = guard_child.take() {
                                 let _ = old_child.kill();
@@ -281,23 +434,33 @@ fn main() {
                             }
                         }
                     }
+
                     wait_port_free(&supervisor_address);
-                    if let Ok(new_child) = start_portal_with_fallback(
+                    match start_portal_with_fallback(
                         &runtime,
                         &guard,
                         &control,
                         &bundled_dir,
                         &supervisor_secret,
-                        &data_dir,
+                        &supervisor_data_dir,
                         restart_tx.clone(),
                     ) {
-                        if let Some(portal) = handle.try_state::<Portal>() {
-                            if let Ok(mut guard_child) = portal.0.lock() {
-                                *guard_child = Some(new_child);
+                        Ok(new_child) => {
+                            if let Some(portal) = handle.try_state::<Portal>() {
+                                if let Ok(mut guard_child) = portal.0.lock() {
+                                    *guard_child = Some(new_child);
+                                }
+                            }
+                            if let Some(window) = handle.get_webview_window("main") {
+                                let _ = window.eval("window.location.reload()");
                             }
                         }
-                        if let Some(window) = handle.get_webview_window("main") {
-                            let _ = window.eval("window.location.reload()");
+                        Err(err) => {
+                            log_line(
+                                &supervisor_data_dir,
+                                "ERROR",
+                                &format!("Portal restart/recovery failed: {err}"),
+                            );
                         }
                     }
                 }
@@ -308,8 +471,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Failed to start JackYun Desktop");
 
-    app.run(|handle, event| {
+    app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
+            shutting_down.store(true, Ordering::SeqCst);
             if let Some(portal) = handle.try_state::<Portal>() {
                 if let Ok(mut guard) = portal.0.lock() {
                     if let Some(mut child) = guard.take() {

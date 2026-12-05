@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>桌面随手记 v1.1.0</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid #4285f4; color: #4285f4; }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; }
+    input { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid #8884; background: transparent; color: inherit; }
+    button { padding: 8px 12px; border-radius: 8px; border: 1px solid #8884; background: transparent; color: inherit; cursor: pointer; }
+    ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #8883; border-radius: 10px; }
+    .meta { font-size: 12px; opacity: 0.65; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <strong>桌面随手记（示例扩展模块 · 搜索增强版）</strong>
+    <span class="badge">v1.1.0</span>
+  </div>
+  <p class="meta">升级自 v1.0.0：保留原有独立 SQLite 笔记，新增实时关键字搜索。</p>
+  <div class="row">
+    <input id="noteInput" placeholder="输入一条离线笔记..." />
+    <button id="addBtn" type="button">保存</button>
+  </div>
+  <div class="row">
+    <input id="filterInput" placeholder="搜索笔记关键字..." />
+  </div>
+  <p id="status" class="meta"></p>
+  <ul id="list"></ul>
+  <script>
+    const API = '/__desktop/v1/modules/sample-notes/storage';
+    const input = document.getElementById('noteInput');
+    const filterInput = document.getElementById('filterInput');
+    const listEl = document.getElementById('list');
+    const statusEl = document.getElementById('status');
+    let cache = [];
+
+    async function callStorage(body) {
+      const res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '存储请求失败');
+      return data.result;
+    }
+
+    function render() {
+      const q = filterInput.value.trim().toLowerCase();
+      const filtered = q ? cache.filter((item) => String(item.value).toLowerCase().includes(q)) : cache;
+      listEl.innerHTML = '';
+      for (const item of filtered) {
+        const li = document.createElement('li');
+        const text = document.createElement('span');
+        text.textContent = typeof item.value === 'string' ? item.value : JSON.stringify(item.value);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '删除';
+        del.onclick = async () => {
+          await callStorage({ action: 'remove', key: item.key });
+          await refresh();
+        };
+        li.append(text, del);
+        listEl.appendChild(li);
+      }
+      statusEl.textContent = `显示 ${filtered.length} / 共 ${cache.length} 条模块笔记`;
+    }
+
+    async function refresh() {
+      cache = await callStorage({ action: 'list' });
+      render();
+    }
+
+    filterInput.oninput = render;
+    document.getElementById('addBtn').onclick = async () => {
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        await callStorage({ action: 'set', key: 'note-' + Date.now(), value: text });
+        input.value = '';
+        await refresh();
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+    };
+
+    refresh().catch((err) => { statusEl.textContent = err.message; });
+  </script>
+</body>
+</html>

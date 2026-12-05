@@ -1,0 +1,34 @@
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createPackageFromDir, DESKTOP_CORE_VERSION } from '../src/package-store.mjs';
+
+const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const outRoot = resolve(process.env.JACKYUN_PACKAGE_OUT || join(desktop, 'dist-packages'));
+
+const v1 = await createPackageFromDir(join(desktop, 'examples/sample-notes-v1'), join(outRoot, 'sample-notes-1.0.0'), {
+  id: 'sample-notes',
+  name: '桌面随手记',
+  description: '用于验证桌面模块挂载、独立 SQLite 存储、升级与回退的示例扩展。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage'],
+  permissions: ['module-storage'],
+  ui: { title: '桌面随手记', entry: 'index.html' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
+const v2 = await createPackageFromDir(join(desktop, 'examples/sample-notes-v2'), join(outRoot, 'sample-notes-1.1.0'), {
+  id: 'sample-notes',
+  name: '桌面随手记',
+  description: '新增笔记关键字搜索，保留 v1.0.0 独立 SQLite 数据。',
+  version: '1.1.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage'],
+  permissions: ['module-storage'],
+  ui: { title: '桌面随手记', entry: 'index.html' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
+console.log(`Packed sample modules:\n- ${v1.outDir}\n- ${v2.outDir}`);

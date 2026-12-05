@@ -32,6 +32,9 @@ for (const file of [
   'package-store.cjs',
   'package-api.cjs',
   'portal-control.cjs',
+  'module-runtime.cjs',
+  'system-api.cjs',
+  'unified-backup.cjs',
 ]) {
   await cp(join(desktop, 'src', file), join(resources, 'portal', file));
 }
