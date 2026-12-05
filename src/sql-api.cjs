@@ -43,7 +43,28 @@ function handleSqlApi(request, response) {
       let result;
       switch (body.action) {
         case 'sync':
-          result = db.syncFromWorkspaceJson(body.raw);
+          result = db.syncFromWorkspaceJson(body.raw, { allowEmpty: Boolean(body.allowEmpty) });
+          break;
+        case 'migrate':
+          result = db.migrateFromBrowserJson(body.raw, { allowEmpty: Boolean(body.allowEmpty) });
+          break;
+        case 'set-primary':
+          result = db.setPrimarySource(body.mode);
+          break;
+        case 'migration-status':
+          result = db.getMigrationStatus();
+          break;
+        case 'cue-create':
+          result = db.createCue(body.cue);
+          break;
+        case 'cue-update':
+          result = db.updateCue(body.id, body.patch);
+          break;
+        case 'cue-review':
+          result = db.recordCueReview(body.review);
+          break;
+        case 'cue-reviews-list':
+          result = db.listCueReviews(body.cueId, body.limit);
           break;
         case 'query':
           result = db.queryCues({
