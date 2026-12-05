@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LocalDrop 校园免发现快传</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: #09090b; color: #f4f4f5;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      padding: 18px; border-radius: 16px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .muted { font-size: 12px; color: #8b8b94; line-height: 1.5; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 11px;
+      background: #18181b; border: 1px solid rgba(255,255,255,0.08); color: #a1a1aa;
+    }
+    .badge.on { color: #34d399; border-color: rgba(52,211,153,0.35); background: rgba(16,185,129,0.08); }
+    button {
+      border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
+      padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+      background: #1c1c21; color: #f4f4f5;
+    }
+    button.primary { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+    input {
+      background: #18181b; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;
+      padding: 8px 12px; color: #f4f4f5; font-size: 13px; outline: none; flex: 1; min-width: 180px;
+    }
+    .iface-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 12px; }
+    .iface {
+      padding: 12px; border-radius: 12px;
+      background: #16161a; border: 1px solid rgba(255,255,255,0.06);
+    }
+    .pin { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 22px; font-weight: 700; letter-spacing: 0.14em; }
+    .drop-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 14px; border-radius: 12px; margin-top: 8px;
+      background: #16161a; border: 1px solid rgba(255,255,255,0.06);
+    }
+    .tip {
+      padding: 10px 14px; border-radius: 12px; font-size: 12px; color: #a1a1aa;
+      background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.12);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card row">
+      <div>
+        <div style="font-size:15px;font-weight:600;">LocalDrop · 校园网免发现跨设备快传</div>
+        <div class="muted">替代 LocalSend 的零 mDNS 方案：手机直接打开本机 IP + 6 位配对码即可互传照片、PDF 与文字。</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="stateBadge" class="badge">未启动</span>
+        <button id="toggleBtn" class="primary" type="button">开启快传服务</button>
+      </div>
+    </div>
+
+    <div class="tip">
+      校园网禁用了设备发现（mDNS）？直接用下方 IP 在手机浏览器打开即可；若校园网开启了客户端隔离（AP 隔离），只需打开手机个人热点或 USB 共享网络，选择 <strong>USB / 热点直连</strong> 地址即可高速互传。
+    </div>
+
+    <div id="connCard" class="card" style="display:none">
+      <div class="row">
+        <div>
+          <div class="muted">6 位一次性配对码</div>
+          <div id="pinText" class="pin">------</div>
+        </div>
+        <div class="muted" id="peerText">在线终端：0 台</div>
+      </div>
+      <div id="ifaceList" class="iface-list"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:14px;font-weight:600;margin-bottom:10px;">发送到手机 / 其他设备</div>
+      <div class="row">
+        <input id="fileInput" type="file" />
+        <button id="uploadBtn" class="primary" type="button">上传文件到传输队列</button>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <input id="textInput" placeholder="输入一段链接、公式或笔记，秒传到手机…" />
+        <button id="textBtn" type="button">发送文字</button>
+        <button id="refreshBtn" type="button">刷新列表</button>
+      </div>
+      <div id="statusMsg" class="muted" style="margin-top:8px;"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:14px;font-weight:600;">传输队列（双向实时同步）</div>
+      <div id="dropList" style="margin-top:8px;"></div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var badge = document.getElementById('stateBadge');
+      var toggleBtn = document.getElementById('toggleBtn');
+      var connCard = document.getElementById('connCard');
+      var pinText = document.getElementById('pinText');
+      var peerText = document.getElementById('peerText');
+      var ifaceList = document.getElementById('ifaceList');
+      var dropList = document.getElementById('dropList');
+      var statusMsg = document.getElementById('statusMsg');
+      var running = false;
+
+      function fmtSize(n) {
+        if (!n) return '';
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / (1024 * 1024)).toFixed(2) + ' MB';
+      }
+
+      function render(st) {
+        running = Boolean(st && st.running);
+        badge.className = running ? 'badge on' : 'badge';
+        badge.textContent = running ? ('运行中 :' + st.port) : '未启动';
+        toggleBtn.textContent = running ? '关闭服务' : '开启快传服务';
+        connCard.style.display = running ? 'block' : 'none';
+        if (running) {
+          pinText.textContent = st.pin || '------';
+          peerText.textContent = '在线终端：' + (st.peerCount || 0) + ' 台';
+          ifaceList.innerHTML = '';
+          (st.interfaces || []).forEach(function (item) {
+            var directUrl = item.url + '/?pin=' + encodeURIComponent(st.pin || '');
+            var div = document.createElement('div');
+            div.className = 'iface';
+            div.innerHTML = '<div style="font-size:11px;color:#8b8b94;">' + item.hint + ' (' + item.name + ')</div>'
+              + '<div style="font-size:13px;font-weight:600;margin:4px 0;word-break:break-all;">' + item.url + '</div>';
+            var copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.textContent = '复制直连链接';
+            copyBtn.onclick = function () {
+              navigator.clipboard && navigator.clipboard.writeText(directUrl);
+              statusMsg.textContent = '已复制直连链接（含配对码）：' + directUrl;
+            };
+            div.appendChild(copyBtn);
+            ifaceList.appendChild(div);
+          });
+        }
+
+        dropList.innerHTML = '';
+        var drops = (st && Array.isArray(st.drops)) ? st.drops : [];
+        if (!drops.length) {
+          dropList.innerHTML = '<div class="muted">暂无传输记录。</div>';
+          return;
+        }
+        drops.forEach(function (d) {
+          var row = document.createElement('div');
+          row.className = 'drop-item';
+          var left = document.createElement('div');
+          left.style.minWidth = '0';
+          left.style.flex = '1';
+          var title = document.createElement('div');
+          title.style.fontSize = '13px';
+          title.style.fontWeight = '500';
+          title.textContent = d.kind === 'text' ? d.text : d.name;
+          var sub = document.createElement('div');
+          sub.className = 'muted';
+          sub.textContent = (d.kind === 'text' ? '文本片段' : fmtSize(d.size)) + ' · 来自 ' + (d.from || '设备');
+          left.appendChild(title);
+          left.appendChild(sub);
+          row.appendChild(left);
+
+          var actions = document.createElement('div');
+          actions.style.display = 'flex';
+          actions.style.gap = '6px';
+          if (d.kind === 'text') {
+            var copy = document.createElement('button');
+            copy.type = 'button';
+            copy.textContent = '复制';
+            copy.onclick = function () {
+              navigator.clipboard && navigator.clipboard.writeText(d.text || '');
+              statusMsg.textContent = '已复制到剪贴板';
+            };
+            actions.appendChild(copy);
+          }
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = '移除';
+          del.onclick = function () {
+            window.JackYunDesktop.lan.deleteFile(d.id).then(refresh);
+          };
+          actions.appendChild(del);
+          row.appendChild(actions);
+          dropList.appendChild(row);
+        });
+      }
+
+      function refresh() {
+        window.JackYunDesktop.lan.status().then(render).catch(function (e) {
+          statusMsg.textContent = e.message;
+        });
+      }
+
+      toggleBtn.onclick = function () {
+        var req = running ? window.JackYunDesktop.lan.stop() : window.JackYunDesktop.lan.start();
+        req.then(render).catch(function (e) { statusMsg.textContent = e.message; });
+      };
+
+      document.getElementById('textBtn').onclick = function () {
+        var el = document.getElementById('textInput');
+        var txt = el.value.trim();
+        if (!txt) return;
+        window.JackYunDesktop.lan.sendText(txt, 'Mac').then(function () {
+          el.value = '';
+          statusMsg.textContent = '已发送到传输队列';
+          refresh();
+        }).catch(function (e) { statusMsg.textContent = e.message; });
+      };
+
+      document.getElementById('uploadBtn').onclick = function () {
+        var input = document.getElementById('fileInput');
+        var file = input.files && input.files[0];
+        if (!file) return;
+        if (file.size > 10 * 1024 * 1024) {
+          statusMsg.textContent = '单文件桌面直传暂限 10 MB 以内（手机端支持 25 MB）';
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var b64 = String(reader.result || '').split(',')[1] || '';
+          window.JackYunDesktop.lan.uploadFile(file.name, file.type || 'application/octet-stream', b64, 'Mac')
+            .then(function () {
+              input.value = '';
+              statusMsg.textContent = '已上传：' + file.name;
+              refresh();
+            })
+            .catch(function (e) { statusMsg.textContent = e.message; });
+        };
+        reader.readAsDataURL(file);
+      };
+
+      document.getElementById('refreshBtn').onclick = refresh;
+      refresh();
+      setInterval(refresh, 4000);
+    })();
+  </script>
+</body>
+</html>

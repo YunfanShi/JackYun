@@ -216,13 +216,19 @@ function handleModuleLan(request, response, moduleId, dataDir) {
     return sendJson(response, 400, { error: '请求格式无效' });
   }
   let bytes = 0;
+  let tooLarge = false;
   const chunks = [];
   request.on('data', (chunk) => {
     bytes += chunk.length;
-    if (bytes <= 64 * 1024) chunks.push(chunk);
+    if (bytes > 16 * 1024 * 1024) {
+      tooLarge = true;
+      chunks.length = 0;
+      return;
+    }
+    if (!tooLarge) chunks.push(chunk);
   });
   request.on('end', () => {
-    if (bytes > 64 * 1024) return sendJson(response, 413, { error: '局域网请求过大' });
+    if (tooLarge) return sendJson(response, 413, { error: '局域网请求过大' });
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
@@ -235,6 +241,25 @@ function handleModuleLan(request, response, moduleId, dataDir) {
         }
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         if (body.action === 'status') return sendJson(response, 200, { result: defaultLanHub.snapshot() });
+        if (body.action === 'start') return sendJson(response, 200, { result: await defaultLanHub.start(body.port) });
+        if (body.action === 'stop') return sendJson(response, 200, { result: await defaultLanHub.stop() });
+        if (body.action === 'files-list') return sendJson(response, 200, { result: { drops: defaultLanHub.listDrops() } });
+        if (body.action === 'files-text') {
+          return sendJson(response, 200, { result: defaultLanHub.addTextDrop(body.text, body.from || 'Mac') });
+        }
+        if (body.action === 'files-upload') {
+          const buf = Buffer.from(String(body.base64 || ''), 'base64');
+          const item = defaultLanHub.saveDropFile({
+            name: body.name || 'file.bin',
+            mime: body.mime || 'application/octet-stream',
+            buffer: buf,
+            from: body.from || 'Mac',
+          });
+          return sendJson(response, 200, { result: item });
+        }
+        if (body.action === 'files-delete') {
+          return sendJson(response, 200, { result: { deleted: defaultLanHub.deleteDrop(body.id) } });
+        }
         if (body.action === 'broadcast') {
           const channel = typeof body.channel === 'string' ? body.channel : `plugin:${moduleId}`;
           const event = defaultLanHub.broadcast(channel, body.payload);

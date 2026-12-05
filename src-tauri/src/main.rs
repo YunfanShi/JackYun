@@ -357,7 +357,9 @@ fn main() {
             let nav_log_dir = data_dir.clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("JackYun Desktop")
-                .inner_size(1280.0, 850.0)
+                .inner_size(1360.0, 880.0)
+                .min_inner_size(1040.0, 680.0)
+                .center()
                 .on_navigation(move |url| {
                     if url.scheme() == "http"
                         && url.host_str() == Some("127.0.0.1")

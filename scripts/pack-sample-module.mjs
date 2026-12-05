@@ -123,6 +123,19 @@ const cueExplorer = await createPackageFromDir(join(desktop, 'examples/cue-explo
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 
+const lanFileDrop = await createPackageFromDir(join(desktop, 'examples/lan-file-drop'), join(outRoot, 'lan-file-drop-1.0.0'), {
+  id: 'lan-file-drop',
+  name: 'LocalDrop 校园免发现快传',
+  description: '替代 LocalSend。不依赖 mDNS 发现，校园网直连 IP 或热点/USB 共享即可与手机互传文件、图片和文本。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage'],
+  permissions: ['module-storage', 'lan-sync'],
+  ui: { title: 'LocalDrop 快传', entry: 'index.html', surface: 'workspace', icon: 'swap_horiz', category: 'lan' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
 const lanMusic = await createPackageFromDir(join(desktop, 'examples/lan-music-sync'), join(outRoot, 'lan-music-sync-1.0.0'), {
   id: 'lan-music-sync',
   name: '局域网同步音乐室',

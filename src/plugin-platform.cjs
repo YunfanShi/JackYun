@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { mkdir, readdir, readFile, rm, stat, writeFile } = require('node:fs/promises');
+const { mkdir, readdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const {
   createPackageFromDir,
@@ -11,18 +11,21 @@ const {
 } = require('./package-store.cjs');
 
 const VALID_ID = /^[a-z][a-z0-9-]{1,48}$/;
-const VALID_PERMISSIONS = new Set(['module-storage', 'read-cues', 'lan-sync']);
+const VALID_PERMISSIONS = new Set([
+  'module-storage',
+  'read-cues',
+  'lan-sync',
+  'power-control',
+  'local-llm',
+  'native-backend',
+]);
 
 function candidateCatalogDirs() {
   const dirs = [];
   if (process.env.JACKYUN_PLUGIN_CATALOG_DIR) {
     dirs.push(resolve(process.env.JACKYUN_PLUGIN_CATALOG_DIR));
   }
-  // When running inside bundled JackYun Desktop.app:
-  // __dirname is .../Contents/Resources/resources/portal
-  // bundled plugins live at .../Contents/Resources/resources/plugins
   dirs.push(resolve(__dirname, '..', 'plugins'));
-  // When running in dev/repo layout:
   dirs.push(resolve(__dirname, '..', 'dist-packages'));
   dirs.push(resolve(process.cwd(), 'dist-packages'));
   return [...new Set(dirs)];
@@ -47,7 +50,6 @@ async function discoverCatalog(store) {
         const raw = await readFile(join(pkgDir, 'manifest.json'), 'utf8');
         const manifest = JSON.parse(raw);
         if (!manifest || manifest.kind === 'portal' || !manifest.id || !manifest.version) continue;
-        // Prefer highest version if multiple versions exist in catalog (e.g. sample-notes 1.0.0 & 1.1.0)
         const existing = bestById.get(manifest.id);
         if (existing && existing.version >= manifest.version) continue;
         const activePkg = installedMap.get(manifest.id);
@@ -59,6 +61,7 @@ async function discoverCatalog(store) {
           capabilities: manifest.capabilities || [],
           permissions: manifest.permissions || [],
           ui: manifest.ui || null,
+          backend: manifest.backend || null,
           sourcePath: pkgDir,
           installed: Boolean(activePkg),
           installedVersion: activePkg?.version || null,
@@ -85,24 +88,47 @@ async function createAndInstallPlugin({ store, dataDir, desktopVersion, security
     ? String(input.version).trim()
     : '1.0.0';
   const surface = input?.surface === 'widget' ? 'widget' : 'workspace';
-  const icon = String(input?.icon || (surface === 'widget' ? '🧩' : '🛠️')).trim().slice(0, 8);
+  const icon = String(input?.icon || (surface === 'widget' ? 'timer' : 'extension')).trim().slice(0, 24);
   const accent = /^#[0-9a-fA-F]{6}$/.test(String(input?.accent || '')) ? input.accent : '#4285F4';
   const category = String(input?.category || 'custom').trim().slice(0, 24);
   const permissions = Array.isArray(input?.permissions)
-    ? input.permissions.filter((p) => VALID_PERMISSIONS.has(p))
+    ? [...new Set(input.permissions.filter((p) => VALID_PERMISSIONS.has(p)))]
     : ['module-storage'];
   const html = String(input?.html || '').trim();
   if (!html || html.length > 350_000) {
-    throw new Error('插件代码不能为空且不能超过 350KB');
+    throw new Error('插件前端代码不能为空且不能超过 350KB');
+  }
+
+  const backendRuntime = input?.backend?.runtime;
+  const backendCode = typeof input?.backend?.code === 'string' ? input.backend.code.trim() : '';
+  const hasBackend = (backendRuntime === 'python3' || backendRuntime === 'node') && backendCode.length > 0;
+  if (hasBackend && backendCode.length > 350_000) {
+    throw new Error('插件后端代码不能超过 350KB');
   }
 
   const capabilities = surface === 'widget' ? ['ui', 'storage', 'widget'] : ['ui', 'storage'];
+  let backendMeta = undefined;
+  if (hasBackend) {
+    capabilities.push('backend');
+    if (!permissions.includes('native-backend')) permissions.push('native-backend');
+    const entry = backendRuntime === 'python3' ? 'backend/server.py' : 'backend/server.js';
+    backendMeta = {
+      runtime: backendRuntime,
+      entry,
+      healthPath: '/health',
+    };
+  }
+
   const workRoot = join(dataDir, 'creator-staging', `${id}-${randomUUID()}`);
   const srcDir = join(workRoot, 'src');
   const pkgDir = join(workRoot, 'pkg');
   await mkdir(srcDir, { recursive: true });
   try {
     await writeFile(join(srcDir, 'index.html'), html, 'utf8');
+    if (hasBackend && backendMeta) {
+      await mkdir(join(srcDir, 'backend'), { recursive: true });
+      await writeFile(join(srcDir, backendMeta.entry), backendCode, 'utf8');
+    }
     await createPackageFromDir(srcDir, pkgDir, {
       id,
       name,
@@ -120,9 +146,9 @@ async function createAndInstallPlugin({ store, dataDir, desktopVersion, security
         accent,
         category,
       },
+      ...(backendMeta ? { backend: backendMeta } : {}),
       minDesktopVersion: desktopVersion || DESKTOP_CORE_VERSION,
     });
-    // Creator Mode plugins are explicitly authored by the local user on this machine
     const installed = await installPackage(store, pkgDir, {
       desktopVersion: desktopVersion || DESKTOP_CORE_VERSION,
       trustedPublicKeys: security?.trustedPublicKeys || {},

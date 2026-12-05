@@ -75,6 +75,24 @@
       status: function () {
         return callHost('lan', { action: 'status' });
       },
+      start: function (port) {
+        return callHost('lan', { action: 'start', port: port });
+      },
+      stop: function () {
+        return callHost('lan', { action: 'stop' });
+      },
+      files: function () {
+        return callHost('lan', { action: 'files-list' });
+      },
+      sendText: function (text, from) {
+        return callHost('lan', { action: 'files-text', text: text, from: from || 'Mac' });
+      },
+      uploadFile: function (name, mime, base64, from) {
+        return callHost('lan', { action: 'files-upload', name: name, mime: mime, base64: base64, from: from || 'Mac' }, 30000);
+      },
+      deleteFile: function (id) {
+        return callHost('lan', { action: 'files-delete', id: id });
+      },
       broadcast: function (channel, payload) {
         return callHost('lan', { action: 'broadcast', channel: channel, payload: payload });
       },

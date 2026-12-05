@@ -1,12 +1,12 @@
-/* JackYun Desktop — Unified Obsidian & Alabaster Design Language + Fluid Motion */
+/* JackYun Desktop — Commercial Obsidian & Alabaster Design System */
 
 :root[data-theme="dark"] {
   --background: #09090b;
   --foreground: #f4f4f5;
   --card: #111113;
-  --card-border: rgba(255, 255, 255, 0.08);
+  --card-border: rgba(255, 255, 255, 0.085);
   --sidebar-bg: #0c0c0e;
-  --sidebar-border: rgba(255, 255, 255, 0.07);
+  --sidebar-border: rgba(255, 255, 255, 0.075);
   --muted-foreground: #8b8b94;
   --brand: #f4f4f5;
   --brand-strong: #ffffff;
@@ -17,7 +17,7 @@
   --background: #101013;
   --foreground: #f4f4f5;
   --card: #17171b;
-  --card-border: rgba(255, 255, 255, 0.09);
+  --card-border: rgba(255, 255, 255, 0.095);
   --sidebar-bg: #131317;
   --sidebar-border: rgba(255, 255, 255, 0.08);
   --muted-foreground: #9696a0;
@@ -27,13 +27,13 @@
 }
 
 :root[data-theme="light"] {
-  --background: #fafafa;
+  --background: #f7f7f9;
   --foreground: #09090b;
   --card: #ffffff;
-  --card-border: rgba(9, 9, 11, 0.09);
-  --sidebar-bg: #f4f4f5;
-  --sidebar-border: rgba(9, 9, 11, 0.07);
-  --muted-foreground: #71717a;
+  --card-border: rgba(9, 9, 11, 0.085);
+  --sidebar-bg: #f1f1f4;
+  --sidebar-border: rgba(9, 9, 11, 0.075);
+  --muted-foreground: #686872;
   --brand: #18181b;
   --brand-strong: #09090b;
   --accent: #18181b;
@@ -48,7 +48,7 @@ body {
 
 /* Frosted glass Topbar & obsidian Sidebar */
 [data-portal-shell] header {
-  background: color-mix(in srgb, var(--background) 82%, transparent) !important;
+  background: color-mix(in srgb, var(--background) 84%, transparent) !important;
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   border-bottom: 1px solid var(--sidebar-border) !important;
@@ -83,36 +83,81 @@ body {
   font-weight: 600 !important;
 }
 
-/* Generous horizontal width & refined card elevation with specular top-edge highlight */
+/* Spacious, anti-squish main canvas */
 [data-portal-main] {
-  padding-left: clamp(1.25rem, 2.5vw, 2.25rem) !important;
-  padding-right: clamp(1.25rem, 2.5vw, 2.25rem) !important;
+  min-width: 0 !important;
+  padding-left: clamp(1.25rem, 2.6vw, 2.5rem) !important;
+  padding-right: clamp(1.25rem, 2.6vw, 2.5rem) !important;
 }
 
-[data-portal-main] > .page-enter {
-  max-width: 1440px !important;
+[data-portal-main] > .page-enter,
+[data-portal-main] > div {
+  max-width: 1480px !important;
+  width: 100%;
+  min-width: 0;
 }
 
-@media (min-width: 1024px) {
+/* Fix Settings inner two-column squishing on medium windows:
+   Below 1280px, stack nav cleanly above content so cards always have full width;
+   At >= 1280px, use a crisp 196px rail + spacious fluid main panel. */
+@media (max-width: 1279px) {
   [data-portal-main] > .page-enter > .grid {
-    grid-template-columns: 216px minmax(0, 1fr) !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 1.25rem !important;
+  }
+  [data-portal-main] > .page-enter > .grid > aside {
+    position: static !important;
+    max-height: none !important;
+  }
+  [data-portal-main] > .page-enter > .grid > aside nav {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.375rem !important;
+    margin-top: 0.75rem !important;
+  }
+  [data-portal-main] > .page-enter > .grid > aside nav > button {
+    width: auto !important;
+    padding: 0.45rem 0.75rem !important;
+    font-size: 12.5px !important;
+  }
+  [data-portal-main] > .page-enter > .grid > aside select {
+    display: none !important;
+  }
+}
+
+@media (min-width: 1280px) {
+  [data-portal-main] > .page-enter > .grid {
+    grid-template-columns: 196px minmax(0, 1fr) !important;
     gap: 1.5rem !important;
   }
 }
 
-/* Specular hairline elevation + fluid entrance on all desktop cards */
+/* Prevent horizontal squishing inside flex/grid rows & action toolbars */
+[data-portal-main] main,
+[data-portal-main] section,
+[data-portal-main] article {
+  min-width: 0;
+}
+
 [data-portal-main] section.rounded-2xl,
 [data-portal-main] article.rounded-2xl {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 8px 28px rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 24px rgba(0, 0, 0, 0.08);
   transition: border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
               transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
               box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
-  animation: jyCardReveal 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: jyCardReveal 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+:root[data-theme="dark"] [data-portal-main] section.rounded-2xl,
+:root[data-theme="dark"] [data-portal-main] article.rounded-2xl,
+:root[data-theme="gray"] [data-portal-main] section.rounded-2xl,
+:root[data-theme="gray"] [data-portal-main] article.rounded-2xl {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 10px 30px rgba(0, 0, 0, 0.24);
 }
 
 [data-portal-main] article.rounded-2xl:hover {
   transform: translateY(-2px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px rgba(0, 0, 0, 0.16);
 }
 
 /* Harmonize Settings nav active item & smooth micro-motion */
