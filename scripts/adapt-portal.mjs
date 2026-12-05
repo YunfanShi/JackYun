@@ -44,6 +44,7 @@ for (const [overlayFile, target] of [
   ['desktop-preferences-panel.tsx', 'src/components/settings/cloud-preferences-panel.tsx'],
   ['desktop-idle-settings.tsx', 'src/components/settings/workspace-idle-settings.tsx'],
   ['desktop-language-switcher.tsx', 'src/components/settings/language-switcher.tsx'],
+  ['desktop-dashboard.tsx', 'src/app/(portal)/dashboard/page.tsx'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
 ]) {
   await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
