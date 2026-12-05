@@ -45,9 +45,25 @@ for (const [overlayFile, target] of [
   ['desktop-idle-settings.tsx', 'src/components/settings/workspace-idle-settings.tsx'],
   ['desktop-language-switcher.tsx', 'src/components/settings/language-switcher.tsx'],
   ['desktop-dashboard.tsx', 'src/app/(portal)/dashboard/page.tsx'],
+  ['desktop-supabase-server.ts', 'src/lib/supabase/server.ts'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
 ]) {
   await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
+}
+
+// 2a. Bypass cloud auth in src/proxy.ts when running in Desktop offline mode (eliminates all 登录状态异常 / 认证服务不可用 errors)
+const proxyPath = join(portal, 'src/proxy.ts');
+let proxySrc = await readFile(proxyPath, 'utf8');
+const proxyDesktopMarker = '/* JACKYUN_DESKTOP_PROXY_OFFLINE */';
+if (!proxySrc.includes(proxyDesktopMarker)) {
+  const proxyAnchor = 'export async function proxy(request: NextRequest) {';
+  if (proxySrc.includes(proxyAnchor)) {
+    proxySrc = proxySrc.replace(
+      proxyAnchor,
+      `${proxyAnchor}\n  ${proxyDesktopMarker}\n  if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP === '1' && (!process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL.includes('offline.invalid'))) {\n    return NextResponse.next();\n  }`,
+    );
+    await writeFile(proxyPath, proxySrc);
+  }
 }
 
 // 2b. Inject unified Obsidian design system CSS & JackYun Logo Boot Splash into RootLayout
@@ -249,12 +265,12 @@ if (!topbar.includes(topbarMarker)) {
           <Button
             type="button"
             variant="ghost"
-            className="hidden h-9 items-center gap-1.5 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 text-xs font-semibold text-[var(--foreground)] hover:border-[#4285F4]/50 sm:inline-flex"
-            title="打开 JackYun 开放能力启动器 (⌘⇧P)"
+            className="hidden h-9 items-center gap-1.5 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 text-xs font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/25 sm:inline-flex"
+            title="打开插件启动器 (⌘⇧P)"
             onClick={() => window.dispatchEvent(new Event(OPEN_PLUGIN_LAUNCHER_EVENT))}
           >
-            <span aria-hidden="true" className="material-icons-round text-base text-[#4285F4]">extension</span>
-            <span>开放平台</span>
+            <span aria-hidden="true" className="material-icons-round text-base text-[var(--foreground)]">extension</span>
+            <span>插件</span>
             <kbd className="rounded bg-[var(--card)] px-1 text-[10px] text-[var(--muted-foreground)]">⌘⇧P</kbd>
           </Button>
         )}

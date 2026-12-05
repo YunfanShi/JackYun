@@ -157,6 +157,14 @@ button[role="switch"] > span {
   border-color: color-mix(in srgb, var(--foreground) 32%, transparent);
 }
 
+/* Eliminate double border inside Settings search input wrapper */
+[data-portal-main] aside label input {
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  background: transparent !important;
+}
+
 /* Ultra-clean macOS scrollbars */
 *::-webkit-scrollbar {
   width: 6px;

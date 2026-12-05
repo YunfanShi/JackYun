@@ -49,11 +49,13 @@ test('Plugin catalog discovers bundled sample plugins including Pomodoro Focus w
     const catalog = await discoverCatalog(store);
     const ids = catalog.map((c) => c.id);
     assert.ok(ids.includes('pomodoro-focus'), `expected pomodoro-focus in ${ids.join(', ')}`);
-    assert.ok(ids.includes('lan-music-sync'), `expected lan-music-sync in ${ids.join(', ')}`);
-    assert.ok(ids.includes('cue-explorer'), `expected cue-explorer in ${ids.join(', ')}`);
+    assert.ok(ids.includes('keep-awake'), `expected keep-awake in ${ids.join(', ')}`);
+    assert.ok(ids.includes('class-island'), `expected class-island in ${ids.join(', ')}`);
+    assert.ok(ids.includes('bionic-reader'), `expected bionic-reader in ${ids.join(', ')}`);
+    assert.ok(ids.includes('local-llm-studio'), `expected local-llm-studio in ${ids.join(', ')}`);
     const pomo = catalog.find((c) => c.id === 'pomodoro-focus');
     assert.equal(pomo.ui.surface, 'widget');
-    assert.equal(pomo.ui.icon, '🍅');
+    assert.equal(pomo.ui.icon, 'timer');
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

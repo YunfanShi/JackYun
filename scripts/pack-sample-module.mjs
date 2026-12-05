@@ -5,6 +5,19 @@ import { createPackageFromDir, DESKTOP_CORE_VERSION } from '../src/package-store
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outRoot = resolve(process.env.JACKYUN_PACKAGE_OUT || join(desktop, 'dist-packages'));
 
+const classIsland = await createPackageFromDir(join(desktop, 'examples/class-island'), join(outRoot, 'class-island-1.0.0'), {
+  id: 'class-island',
+  name: 'Class Island 课表灵动岛',
+  description: '参考 ClassIsland。常驻顶部的极简课表胶囊，实时显示当前课程与下课倒计时。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage', 'widget'],
+  permissions: ['module-storage'],
+  ui: { title: 'Class Island', entry: 'index.html', surface: 'widget', icon: 'event', category: 'study' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
 const keepAwake = await createPackageFromDir(join(desktop, 'examples/keep-awake'), join(outRoot, 'keep-awake-1.0.0'), {
   id: 'keep-awake',
   name: 'Keep Awake 防休眠引擎',
