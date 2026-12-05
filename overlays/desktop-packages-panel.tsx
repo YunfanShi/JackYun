@@ -30,6 +30,24 @@ type PackageOverview = {
   packages: InstalledPackage[];
 };
 
+type PackagePreview = {
+  id: string;
+  name: string;
+  description: string;
+  kind: 'portal' | 'module';
+  version: string;
+  installedVersion: string | null;
+  fileCount: number;
+  permissions: string[];
+  compatible: boolean;
+  compatibilityError: string | null;
+  filesValid: boolean;
+  fileError: string | null;
+  signature: { verified: boolean; keyId: string | null; reason: string };
+  signatureAllowed: boolean;
+  canInstall: boolean;
+};
+
 type ActiveModuleState = {
   id: string;
   name: string;
@@ -64,6 +82,7 @@ function buildSandboxedSrcDoc(rawHtml: string, sdkScript: string): string {
 export default function DesktopPackagesPanel() {
   const [overview, setOverview] = useState<PackageOverview | null>(null);
   const [sourcePath, setSourcePath] = useState('');
+  const [pkgPreview, setPkgPreview] = useState<PackagePreview | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
@@ -186,6 +205,58 @@ export default function DesktopPackagesPanel() {
     }
   }
 
+  async function handlePreview() {
+    if (!sourcePath.trim()) {
+      setMessage('请输入本地软件包目录路径（包含 manifest.json）。');
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    setPkgPreview(null);
+    try {
+      const res = await callPackages<PackagePreview>({ action: 'preview', sourcePath: sourcePath.trim() });
+      setPkgPreview(res);
+      setMessage(res.canInstall ? '预校验通过，请核对权限与签名状态后确认安装。' : '该软件包未通过兼容性、完整性或签名检查，已阻止安装。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '预览失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCheckRemote() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const res = await callPackages<{
+        ok: boolean;
+        offline?: boolean;
+        hasRelease?: boolean;
+        tagName?: string;
+        coreUpdateAvailable?: boolean;
+        portalAssets?: Array<{ name: string }>;
+        moduleAssets?: Array<{ name: string }>;
+        message?: string;
+        error?: string;
+      }>({ action: 'check-remote-updates' });
+      if (!res.ok) {
+        setMessage(res.error || (res.offline ? '当前处于离线状态，无法检查远程更新。' : '检查远程更新失败'));
+      } else if (!res.hasRelease) {
+        setMessage(res.message || '远程仓库尚未发布正式 Release。');
+      } else {
+        setMessage(
+          `发现远端版本 ${res.tagName}：` +
+            `${res.coreUpdateAvailable ? '桌面核心有更新（需重启应用）' : '桌面核心已是最新'}；` +
+            `网页包资产 ${res.portalAssets?.length ?? 0} 个，模块资产 ${res.moduleAssets?.length ?? 0} 个。`,
+        );
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '检查远程更新失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleInstall() {
     if (!sourcePath.trim()) {
       setMessage('请输入本地软件包目录路径（包含 manifest.json）。');
@@ -201,6 +272,7 @@ export default function DesktopPackagesPanel() {
         restartRequired?: boolean;
       }>({ action: 'install', sourcePath: sourcePath.trim() });
       setSourcePath('');
+      setPkgPreview(null);
       await refresh();
       if (res.restartRequired) {
         setRestartPending(true);
@@ -286,7 +358,7 @@ export default function DesktopPackagesPanel() {
     <div className="mt-4 rounded-xl border border-[var(--card-border)] p-4">
       <h3 className="font-semibold">软件安装、独立更新与沙箱扩展</h3>
       <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-        支持本地安装网页主包与功能模块。扩展模块运行在独立空源沙箱（禁用 allow-same-origin），仅通过受权 SDK 通道访问声明的能力。
+        支持安装前清单/权限预览、Ed25519 验签策略、GitHub Releases 远程检查与空源沙箱模块运行；更新、回退与卸载均不触碰个人数据。
       </p>
 
       {overview && (
@@ -336,12 +408,52 @@ export default function DesktopPackagesPanel() {
         <button
           type="button"
           disabled={busy}
-          onClick={() => void handleInstall()}
+          onClick={() => void handlePreview()}
           className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm"
         >
-          安装 / 更新本地包
+          预览清单与权限
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleCheckRemote()}
+          className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm"
+        >
+          检查远程更新
         </button>
       </div>
+
+      {pkgPreview && (
+        <div className="mt-3 rounded-lg border border-[var(--card-border)] p-3 text-xs">
+          <div className="font-semibold text-[var(--foreground)]">
+            安装前预览：{pkgPreview.name} ({pkgPreview.id} · v{pkgPreview.version})
+          </div>
+          <ul className="mt-1 space-y-1 text-[var(--muted-foreground)]">
+            <li>类型：{pkgPreview.kind === 'portal' ? '网页主包' : '功能模块'} · 文件数：{pkgPreview.fileCount}{pkgPreview.installedVersion ? ` · 当前已装 v${pkgPreview.installedVersion}` : ' · 全新安装'}</li>
+            <li>声明权限：{pkgPreview.permissions.length > 0 ? pkgPreview.permissions.join(', ') : '无特殊权限'}</li>
+            <li>兼容性与校验：{pkgPreview.compatible ? '兼容' : `不兼容(${pkgPreview.compatibilityError})`} · {pkgPreview.filesValid ? 'SHA-256 通过' : `文件校验失败(${pkgPreview.fileError})`}</li>
+            <li>签名状态：{pkgPreview.signature.verified ? `已通过 Ed25519 验签 (${pkgPreview.signature.keyId})` : `${pkgPreview.signature.reason}${pkgPreview.signatureAllowed ? '（开发模式允许）' : '（当前安全策略拒绝安装）'}`}</li>
+          </ul>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              disabled={busy || !pkgPreview.canInstall}
+              onClick={() => void handleInstall()}
+              className="rounded-lg bg-[#4285F4] px-3 py-1.5 text-white disabled:opacity-50"
+            >
+              确认安装 / 更新
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setPkgPreview(null)}
+              className="rounded-lg border border-[var(--card-border)] px-3 py-1.5"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {restartPending && (
         <div className="mt-3">

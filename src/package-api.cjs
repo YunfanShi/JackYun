@@ -4,12 +4,14 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const {
   DESKTOP_CORE_VERSION,
+  previewPackage,
   installPackage,
   listPackages,
   rollbackPackage,
   setPackageEnabled,
   uninstallPackage,
 } = require('./package-store.cjs');
+const { checkGitHubRelease } = require('./remote-updater.cjs');
 
 const MAX_REQUEST = 64 * 1024;
 
@@ -126,6 +128,44 @@ function handlePackages(request, response) {
               requireSignature: updated.requireSignature,
               trustedKeyIds: updated.trustedKeyIds,
             };
+            break;
+          }
+          case 'preview': {
+            if (typeof body.sourcePath !== 'string' || !body.sourcePath.trim()) {
+              throw new Error('请填写本地软件包目录路径');
+            }
+            result = await previewPackage(store, body.sourcePath.trim(), {
+              desktopVersion,
+              trustedPublicKeys: security.trustedPublicKeys,
+              requireSignature: security.requireSignature,
+            });
+            break;
+          }
+          case 'add-trusted-key': {
+            const keyId = typeof body.keyId === 'string' ? body.keyId.trim() : '';
+            const pem = typeof body.publicKeyPem === 'string' ? body.publicKeyPem.trim() : '';
+            if (!/^[a-zA-Z0-9._-]{1,64}$/.test(keyId)) throw new Error('无效的公钥标识 keyId');
+            if (!pem.startsWith('-----BEGIN PUBLIC KEY-----') || pem.includes('PRIVATE KEY')) {
+              throw new Error('仅接受标准 PEM 公钥，严禁提交私钥');
+            }
+            const secDir = join(dataDir, 'security');
+            fs.mkdirSync(secDir, { recursive: true });
+            const nextKeys = { ...security.trustedPublicKeys, [keyId]: pem };
+            fs.writeFileSync(join(secDir, 'trusted-keys.json'), JSON.stringify(nextKeys, null, 2));
+            const updated = loadSecurityConfig(dataDir);
+            result = {
+              keyId,
+              trustedKeyIds: updated.trustedKeyIds,
+              requireSignature: updated.requireSignature,
+            };
+            break;
+          }
+          case 'check-remote-updates': {
+            result = await checkGitHubRelease({
+              repo: typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined,
+              desktopVersion,
+              portalVersion: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
+            });
             break;
           }
           case 'install': {

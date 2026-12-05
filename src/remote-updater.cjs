@@ -1,0 +1,149 @@
+'use strict';
+
+const { createHash, randomUUID } = require('node:crypto');
+const { mkdir, rm, writeFile } = require('node:fs/promises');
+const { join, resolve } = require('node:path');
+const { compareSemver, DESKTOP_CORE_VERSION } = require('./package-store.cjs');
+
+const DEFAULT_REPO = 'YunfanShi/JackYun';
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024;
+
+function normalizeTagVersion(tag) {
+  if (typeof tag !== 'string') return null;
+  const match = tag.trim().match(/^v?(\d+\.\d+\.\d+)$/);
+  return match ? match[1] : null;
+}
+
+async function checkGitHubRelease(options = {}) {
+  const repo = options.repo || process.env.JACKYUN_UPDATE_REPO || DEFAULT_REPO;
+  if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repo)) {
+    throw new Error('无效的 GitHub 仓库格式');
+  }
+  const currentDesktopVersion = options.desktopVersion || DESKTOP_CORE_VERSION;
+  const currentPortalVersion = options.portalVersion || '0.0.0';
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const url = `https://api.github.com/repos/${repo}/releases/latest`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(url, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `JackYun-Desktop/${currentDesktopVersion}`,
+      },
+      signal: controller.signal,
+    });
+    if (res.status === 404) {
+      return {
+        ok: true,
+        repo,
+        hasRelease: false,
+        message: '远程仓库尚未发布正式 Release。',
+        coreUpdateAvailable: false,
+        portalAssets: [],
+        moduleAssets: [],
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        repo,
+        offline: false,
+        error: `GitHub Releases 返回 HTTP ${res.status}`,
+      };
+    }
+    const data = await res.json();
+    const releaseVersion = normalizeTagVersion(data.tag_name);
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const portalAssets = [];
+    const moduleAssets = [];
+    const coreAssets = [];
+    for (const asset of assets) {
+      if (!asset || typeof asset.name !== 'string' || typeof asset.browser_download_url !== 'string') continue;
+      if (!asset.browser_download_url.startsWith('https://')) continue;
+      const entry = {
+        name: asset.name,
+        size: Number(asset.size || 0),
+        downloadUrl: asset.browser_download_url,
+      };
+      if (/^jackyun-portal-/i.test(asset.name)) portalAssets.push(entry);
+      else if (/\.(dmg|app\.tar\.gz)$/i.test(asset.name)) coreAssets.push(entry);
+      else if (/\.(tar\.gz|zip|json)$/i.test(asset.name)) moduleAssets.push(entry);
+    }
+
+    const coreUpdateAvailable = Boolean(
+      releaseVersion && coreAssets.length > 0 && compareSemver(releaseVersion, currentDesktopVersion) > 0,
+    );
+
+    return {
+      ok: true,
+      repo,
+      hasRelease: true,
+      tagName: data.tag_name || '',
+      releaseVersion,
+      name: data.name || data.tag_name || '',
+      publishedAt: data.published_at || null,
+      htmlUrl: typeof data.html_url === 'string' && data.html_url.startsWith('https://') ? data.html_url : null,
+      currentDesktopVersion,
+      currentPortalVersion,
+      coreUpdateAvailable,
+      requiresCoreRestart: coreUpdateAvailable,
+      coreAssets,
+      portalAssets,
+      moduleAssets,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      repo,
+      offline: true,
+      error: error && error.name === 'AbortError' ? '检查更新超时（可能处于离线状态）' : `无法连接更新服务器：${error instanceof Error ? error.message : String(error)}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function downloadAndVerifyAsset({ url, expectedSha256, destDir, filename, fetchImpl = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT_MS }) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) {
+    throw new Error('远程更新地址必须使用 HTTPS');
+  }
+  if (!/^[a-f0-9]{64}$/.test(expectedSha256 || '')) {
+    throw new Error('远程下载必须提供有效的 64 位 SHA-256 预期摘要');
+  }
+  const safeName = String(filename || 'package.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const root = resolve(destDir);
+  await mkdir(root, { recursive: true });
+  const tempPath = join(root, `.download-${randomUUID()}-${safeName}`);
+  const finalPath = join(root, safeName);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`);
+    const arrayBuf = await res.arrayBuffer();
+    const buf = Buffer.from(arrayBuf);
+    if (buf.length === 0) throw new Error('下载文件为空（网络可能中断）');
+    if (buf.length > MAX_DOWNLOAD_BYTES) throw new Error('下载文件超过 250 MB 限制');
+    const actualHash = createHash('sha256').update(buf).digest('hex');
+    if (actualHash !== expectedSha256) {
+      throw new Error(`下载文件校验失败：预期 ${expectedSha256.slice(0, 12)}...，实际 ${actualHash.slice(0, 12)}...`);
+    }
+    await writeFile(tempPath, buf, { flag: 'wx' });
+    await writeFile(finalPath, buf);
+    return { filePath: finalPath, bytes: buf.length, sha256: actualHash };
+  } finally {
+    clearTimeout(timer);
+    await rm(tempPath, { force: true }).catch(() => {});
+  }
+}
+
+module.exports = {
+  DEFAULT_REPO,
+  normalizeTagVersion,
+  checkGitHubRelease,
+  downloadAndVerifyAsset,
+};

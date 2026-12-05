@@ -4,6 +4,7 @@ export const {
   DESKTOP_CORE_VERSION,
   compareSemver,
   validateManifest,
+  previewPackage,
   installPackage,
   rollbackPackage,
   setPackageEnabled,

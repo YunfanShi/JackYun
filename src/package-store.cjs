@@ -131,6 +131,77 @@ async function readState(root, id) {
   return JSON.parse(await readFile(join(root, id, 'state.json'), 'utf8'));
 }
 
+async function previewPackage(store, source, options = {}) {
+  const root = resolve(store);
+  const packageRoot = resolve(source);
+  if (root === packageRoot || packageRoot.startsWith(root + sep) || root.startsWith(packageRoot + sep)) {
+    throw new Error('Package and store must be separate');
+  }
+  const manifestPath = join(packageRoot, 'manifest.json');
+  const manifestStat = await lstat(manifestPath);
+  if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) throw new Error('Invalid manifest file');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+
+  let compatible = true;
+  let compatibilityError = null;
+  try {
+    validateManifest(manifest, options);
+  } catch (err) {
+    compatible = false;
+    compatibilityError = err instanceof Error ? err.message : String(err);
+  }
+
+  let filesValid = compatible;
+  let fileError = null;
+  if (compatible) {
+    try {
+      for (const [filePath, hash] of Object.entries(manifest.files)) {
+        await verifyFile(packageRoot, filePath, hash);
+      }
+    } catch (err) {
+      filesValid = false;
+      fileError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  const sigCheck = verifyManifestSignature(manifest, options.trustedPublicKeys || {});
+  const signatureAllowed = options.requireSignature
+    ? sigCheck.verified
+    : !sigCheck.present || !options.trustedPublicKeys || Object.keys(options.trustedPublicKeys).length === 0 || sigCheck.verified;
+
+  let installedVersion = null;
+  if (manifest && validId.test(manifest.id || '')) {
+    try {
+      const oldState = await readState(root, manifest.id);
+      installedVersion = oldState.active || null;
+    } catch {
+      // Not installed yet
+    }
+  }
+
+  return {
+    id: manifest.id || '',
+    name: manifest.name || manifest.id || '',
+    description: manifest.description || '',
+    kind: manifest.kind || 'module',
+    version: manifest.version || '',
+    installedVersion,
+    isUpdate: Boolean(installedVersion),
+    fileCount: manifest.files && typeof manifest.files === 'object' ? Object.keys(manifest.files).length : 0,
+    capabilities: Array.isArray(manifest.capabilities) ? manifest.capabilities : [],
+    permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
+    minDesktopVersion: manifest.minDesktopVersion || null,
+    maxDesktopVersion: manifest.maxDesktopVersion || null,
+    compatible,
+    compatibilityError,
+    filesValid,
+    fileError,
+    signature: sigCheck,
+    signatureAllowed,
+    canInstall: compatible && filesValid && signatureAllowed,
+  };
+}
+
 async function installPackage(store, source, options = {}) {
   const root = resolve(store);
   const packageRoot = resolve(source);
@@ -456,6 +527,7 @@ module.exports = {
   DESKTOP_CORE_VERSION,
   compareSemver,
   validateManifest,
+  previewPackage,
   installPackage,
   rollbackPackage,
   setPackageEnabled,

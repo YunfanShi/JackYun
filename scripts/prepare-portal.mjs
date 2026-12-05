@@ -34,6 +34,7 @@ for (const file of [
   'package-signing.cjs',
   'package-store.cjs',
   'package-api.cjs',
+  'remote-updater.cjs',
   'portal-control.cjs',
   'module-runtime.cjs',
   'module-sdk.js',
