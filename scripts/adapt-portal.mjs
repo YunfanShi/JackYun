@@ -22,6 +22,7 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid pinned website ve
 const panel = (await readFile(join(root, 'overlays/desktop-platform-panel.tsx'), 'utf8')).replace('__WEBSITE_VERSION__', version);
 await writeFile(join(portal, 'src/components/settings/desktop-platform-panel.tsx'), panel);
 for (const [source, target] of [
+  ['desktop-sql-panel.tsx', 'src/components/settings/desktop-sql-panel.tsx'],
   ['desktop-packages-panel.tsx', 'src/components/settings/desktop-packages-panel.tsx'],
   ['desktop-diagnostics-panel.tsx', 'src/components/settings/desktop-diagnostics-panel.tsx'],
   ['desktop-workspace-panel.tsx', 'src/components/settings/desktop-workspace-panel.tsx'],

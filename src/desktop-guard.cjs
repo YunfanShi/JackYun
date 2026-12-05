@@ -8,7 +8,11 @@ const { handleCueImages } = require('./cue-image-api.cjs');
 const { handlePackages } = require('./package-api.cjs');
 const { handleModuleRequest } = require('./module-runtime.cjs');
 const { handleDiagnostics, handleHealth } = require('./system-api.cjs');
+const { handleSqlApi } = require('./sql-api.cjs');
 const { handleUnifiedStorage } = require('./unified-backup.cjs');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const sdkSource = readFileSync(join(__dirname, 'module-sdk.js'), 'utf8');
 
 const secret = process.env.JACKYUN_DESKTOP_SECRET;
 const port = Number(process.env.PORT);
@@ -83,6 +87,19 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (url.pathname === '/__desktop/v1/diagnostics') {
     handleDiagnostics(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/sql') {
+    handleSqlApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/sdk.js') {
+    response.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(sdkSource);
     return true;
   }
   if (url.pathname === '/__desktop/v1/storage') {

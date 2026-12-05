@@ -9,6 +9,7 @@
     "prepare:portal": "node scripts/prepare-portal.mjs",
     "pack:portal": "node scripts/pack-portal.mjs",
     "pack:sample": "node scripts/pack-sample-module.mjs",
+    "sign:package": "node scripts/sign-package.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:cue-images-ui": "node tests/cue-images.browser.cjs",
     "dev": "tauri dev",

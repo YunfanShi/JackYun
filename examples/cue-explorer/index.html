@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CUE SQL 检索器 v1.0.0</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    input, select, button { padding: 8px 10px; border-radius: 8px; border: 1px solid #8884; background: transparent; color: inherit; }
+    input { flex: 1; min-width: 180px; }
+    button { cursor: pointer; }
+    .meta { font-size: 12px; opacity: 0.7; margin-bottom: 10px; }
+    ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    li { padding: 10px 12px; border: 1px solid #8883; border-radius: 10px; }
+    .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; opacity: 0.75; }
+  </style>
+</head>
+<body>
+  <div class="head" style="margin-bottom:8px;opacity:1;">
+    <strong>CUE SQL 检索器（SDK 扩展模块）</strong>
+    <span>v1.0.0 · SDK <span id="sdkVer"></span></span>
+  </div>
+  <div class="bar">
+    <select id="subjectSel"><option value="">全部学科</option></select>
+    <input id="queryInp" placeholder="按关键字检索 SQL 主库中的 CUE..." />
+    <button id="searchBtn" type="button">检索</button>
+  </div>
+  <p id="status" class="meta">正在连接桌面 SQL 引擎...</p>
+  <ul id="results"></ul>
+  <script>
+    const sdk = window.JackYunDesktop;
+    document.getElementById('sdkVer').textContent = sdk ? sdk.sdkVersion : 'N/A';
+    const subjectSel = document.getElementById('subjectSel');
+    const queryInp = document.getElementById('queryInp');
+    const statusEl = document.getElementById('status');
+    const resultsEl = document.getElementById('results');
+    let bookmarks = new Set();
+
+    async function loadBookmarks() {
+      const saved = await sdk.storage.get('bookmarks');
+      bookmarks = new Set(Array.isArray(saved && saved.value) ? saved.value : []);
+    }
+
+    async function toggleBookmark(cueId) {
+      if (bookmarks.has(cueId)) bookmarks.delete(cueId);
+      else bookmarks.add(cueId);
+      await sdk.storage.set('bookmarks', Array.from(bookmarks));
+      await runSearch();
+    }
+
+    async function loadSubjects() {
+      const stats = await sdk.cues.stats();
+      subjectSel.innerHTML = '<option value="">全部学科 (' + stats.totalCues + ')</option>';
+      for (const s of stats.subjects) {
+        const opt = document.createElement('option');
+        opt.value = s.subject;
+        opt.textContent = s.subject + ' (' + s.count + ')';
+        subjectSel.appendChild(opt);
+      }
+    }
+
+    async function runSearch() {
+      const res = await sdk.cues.search({ subject: subjectSel.value, query: queryInp.value, limit: 50 });
+      statusEl.textContent = '命中 ' + res.total + ' 条 CUE（当前显示 ' + res.items.length + ' 条）';
+      resultsEl.innerHTML = '';
+      for (const item of res.items) {
+        const li = document.createElement('li');
+        const head = document.createElement('div');
+        head.className = 'head';
+        const meta = document.createElement('span');
+        meta.textContent = item.subjectName + (item.unit ? ' · ' + item.unit : '');
+        const star = document.createElement('button');
+        star.type = 'button';
+        star.textContent = bookmarks.has(item.id) ? '★ 已收藏' : '☆ 收藏';
+        star.onclick = () => void toggleBookmark(item.id);
+        head.append(meta, star);
+        const prompt = document.createElement('div');
+        prompt.style.marginTop = '4px';
+        prompt.textContent = item.prompt || '(无题干)';
+        li.append(head, prompt);
+        resultsEl.appendChild(li);
+      }
+    }
+
+    document.getElementById('searchBtn').onclick = () => void runSearch();
+    subjectSel.onchange = () => void runSearch();
+    Promise.all([loadBookmarks(), loadSubjects()])
+      .then(runSearch)
+      .catch((err) => { statusEl.textContent = err.message; });
+  </script>
+</body>
+</html>

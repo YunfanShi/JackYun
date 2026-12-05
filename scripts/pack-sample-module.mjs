@@ -31,4 +31,17 @@ const v2 = await createPackageFromDir(join(desktop, 'examples/sample-notes-v2'),
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 
-console.log(`Packed sample modules:\n- ${v1.outDir}\n- ${v2.outDir}`);
+const cueExplorer = await createPackageFromDir(join(desktop, 'examples/cue-explorer'), join(outRoot, 'cue-explorer-1.0.0'), {
+  id: 'cue-explorer',
+  name: 'CUE SQL 检索器',
+  description: '基于桌面 SDK 1.0.0 与 read-cues 权限，支持按学科与关键字即时检索 SQL 主库并收藏。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage'],
+  permissions: ['module-storage', 'read-cues'],
+  ui: { title: 'CUE SQL 检索器', entry: 'index.html' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
+console.log(`Packed sample modules:\n- ${v1.outDir}\n- ${v2.outDir}\n- ${cueExplorer.outDir}`);

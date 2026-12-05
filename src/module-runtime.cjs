@@ -5,6 +5,7 @@ const { readFile } = require('node:fs/promises');
 const { extname, join, normalize } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { DESKTOP_CORE_VERSION, resolveActiveModule } = require('./package-store.cjs');
+const { openLearningDb } = require('./learning-db.cjs');
 
 const MAX_STORAGE_REQUEST = 2 * 1024 * 1024;
 const MAX_VALUE_BYTES = 1024 * 1024;
@@ -154,6 +155,55 @@ function handleModuleStorage(request, response, moduleId, dataDir) {
   });
 }
 
+function handleModuleCues(request, response, moduleId, dataDir) {
+  if (
+    request.method !== 'POST' ||
+    !(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')
+  ) {
+    return sendJson(response, 400, { error: '请求格式无效' });
+  }
+  let bytes = 0;
+  let chunks = [];
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= 64 * 1024) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (bytes > 64 * 1024) return sendJson(response, 413, { error: '查询请求过大' });
+    void (async () => {
+      try {
+        const store = join(dataDir, 'packages');
+        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
+        const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
+        if (!perms.includes('read-cues')) {
+          return sendJson(response, 403, { error: '该模块未声明 read-cues 只读权限' });
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const db = openLearningDb(dataDir);
+        if (body.action === 'stats') return sendJson(response, 200, { result: db.getStats() });
+        if (body.action === 'query') {
+          return sendJson(response, 200, {
+            result: db.queryCues({
+              subject: body.subject,
+              query: body.query,
+              status: body.status,
+              limit: body.limit,
+              offset: body.offset,
+            }),
+          });
+        }
+        return sendJson(response, 400, { error: '不支持的 CUE 查询操作' });
+      } catch (error) {
+        return sendJson(response, 400, {
+          error: error instanceof Error ? error.message : 'CUE 查询失败',
+        });
+      }
+    })();
+  });
+}
+
 function handleModuleRequest(request, response, url) {
   const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR;
   if (!dataDir) return sendJson(response, 500, { error: '桌面数据目录未初始化' });
@@ -166,6 +216,9 @@ function handleModuleRequest(request, response, url) {
 
   if (subPath === 'storage') {
     return handleModuleStorage(request, response, moduleId, dataDir);
+  }
+  if (subPath === 'cues') {
+    return handleModuleCues(request, response, moduleId, dataDir);
   }
   if (request.method !== 'GET') {
     return sendJson(response, 405, { error: '只支持 GET 读取模块资源' });

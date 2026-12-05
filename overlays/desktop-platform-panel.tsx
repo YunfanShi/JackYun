@@ -2,6 +2,7 @@
 import DesktopCueImageBackup from './desktop-cue-image-backup';
 import DesktopDiagnosticsPanel from './desktop-diagnostics-panel';
 import DesktopPackagesPanel from './desktop-packages-panel';
+import DesktopSqlPanel from './desktop-sql-panel';
 import DesktopWorkspacePanel from './desktop-workspace-panel';
 
 export default function DesktopPlatformPanel() {
@@ -13,8 +14,9 @@ export default function DesktopPlatformPanel() {
       <dl className="mt-4 space-y-2 text-sm">
         <div className="flex justify-between gap-4"><dt>桌面版本</dt><dd>0.1.0 预览版</dd></div>
         <div className="flex justify-between gap-4"><dt>内置网站版本</dt><dd>__WEBSITE_VERSION__</dd></div>
-        <div className="flex justify-between gap-4"><dt>平台能力</dt><dd>本地包热更新、模块沙箱运行时、一体化备份与日志诊断</dd></div>
+        <div className="flex justify-between gap-4"><dt>平台能力</dt><dd>规范化 SQL 引擎、Ed25519 验签包管理、扩展 SDK 与日志诊断</dd></div>
       </dl>
+      <DesktopSqlPanel />
       <DesktopPackagesPanel />
       <DesktopWorkspacePanel />
       <DesktopCueImageBackup />

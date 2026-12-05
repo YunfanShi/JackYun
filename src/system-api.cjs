@@ -68,6 +68,7 @@ function handleDiagnostics(request, response) {
           uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
           memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
           databases: {
+            learningDbBytes: fileSizeSafe(join(dataDir, 'learning.sqlite')),
             cueImagesBytes: fileSizeSafe(join(dataDir, 'cue-images.sqlite')),
             workspaceBytes: fileSizeSafe(join(dataDir, 'workspace.sqlite')),
           },

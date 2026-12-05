@@ -4,13 +4,15 @@ const { createHash, randomUUID } = require('node:crypto');
 const { cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
 const { dirname, isAbsolute, join, normalize, relative, resolve, sep } = require('node:path');
 
+const { verifyManifestSignature } = require('./package-signing.cjs');
+
 const DESKTOP_CORE_VERSION = '0.1.0';
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const validVersion = /^\d+\.\d+\.\d+$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
 const validCapabilities = new Set(['portal', 'ui', 'storage']);
-const validPermissions = new Set(['module-storage', 'read-diagnostics']);
+const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics']);
 
 function compareSemver(a, b) {
   const pa = a.split('.').map(Number);
@@ -140,6 +142,15 @@ async function installPackage(store, source, options = {}) {
   if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) throw new Error('Invalid manifest file');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   validateManifest(manifest, options);
+  const sigCheck = verifyManifestSignature(manifest, options.trustedPublicKeys || {});
+  if (options.requireSignature && !sigCheck.verified) {
+    throw new Error(`Package signature verification failed: ${sigCheck.reason}`);
+  }
+  if (sigCheck.present && options.trustedPublicKeys && Object.keys(options.trustedPublicKeys).length > 0 && !sigCheck.verified) {
+    throw new Error(`Package signature is invalid or untrusted: ${sigCheck.reason}`);
+  }
+  const trust = sigCheck.verified ? 'verified' : 'unsigned-dev';
+  const signerKeyId = sigCheck.verified ? sigCheck.keyId : null;
   const dir = join(root, manifest.id);
   const versions = join(dir, 'versions');
   await mkdir(versions, { recursive: true });
@@ -174,6 +185,8 @@ async function installPackage(store, source, options = {}) {
       active: manifest.version,
       previous,
       enabled,
+      trust,
+      signerKeyId,
       updatedAt: new Date().toISOString(),
     };
     await writeState(root, manifest.id, nextState);
@@ -185,6 +198,8 @@ async function installPackage(store, source, options = {}) {
       version: manifest.version,
       previous,
       enabled,
+      trust,
+      signerKeyId,
       entry: manifest.entry || null,
       capabilities: manifest.capabilities || [],
       permissions: manifest.permissions || [],
@@ -312,6 +327,8 @@ async function listPackages(store) {
       active: state.active,
       previous: validVersion.test(state.previous || '') ? state.previous : null,
       enabled,
+      trust: state.trust || (manifest.signature ? 'signed' : 'unsigned-dev'),
+      signerKeyId: state.signerKeyId || (manifest.signature && manifest.signature.keyId) || null,
       entry: manifest.entry || null,
       capabilities,
       permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
