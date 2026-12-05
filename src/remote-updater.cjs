@@ -2,7 +2,7 @@
 
 const { execFileSync } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
-const { existsSync, readdirSync } = require('node:fs');
+const { existsSync, lstatSync, readdirSync } = require('node:fs');
 const { mkdir, rm, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./package-store.cjs');
@@ -10,6 +10,8 @@ const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./packa
 const DEFAULT_REPO = 'YunfanShi/JackYun';
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES = 300 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 15_000;
 
 function normalizeTagVersion(tag) {
   if (typeof tag !== 'string') return null;
@@ -143,6 +145,78 @@ async function downloadAndVerifyAsset({ url, expectedSha256, destDir, filename, 
   }
 }
 
+function inspectTarArchiveSafety(archivePath, options = {}) {
+  const maxBytes = options.maxExtractedBytes || MAX_EXTRACTED_BYTES;
+  const maxEntries = options.maxEntries || MAX_ARCHIVE_ENTRIES;
+  const verbose = execFileSync('tar', ['-tvzf', archivePath], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const lines = verbose.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) throw new Error('远程压缩包为空');
+  if (lines.length > maxEntries) {
+    throw new Error(`远程压缩包文件数 (${lines.length}) 超过安全上限 (${maxEntries})`);
+  }
+
+  let totalBytes = 0;
+  for (const line of lines) {
+    const typeChar = line[0];
+    if (typeChar !== '-' && typeChar !== 'd') {
+      throw new Error(`远程压缩包包含禁止的特殊条目（如符号链接/硬链接/设备节点）：${line.slice(0, 80)}`);
+    }
+    if (line.includes(' -> ') || line.includes(' link to ')) {
+      throw new Error(`远程压缩包包含禁止的链接条目：${line.slice(0, 80)}`);
+    }
+    const parts = line.split(/\s+/);
+    let sizeBytes = 0;
+    for (let i = 2; i <= Math.min(5, parts.length - 1); i += 1) {
+      if (/^\d+$/.test(parts[i])) {
+        sizeBytes = Number(parts[i]);
+        break;
+      }
+    }
+    totalBytes += sizeBytes;
+    if (totalBytes > maxBytes) {
+      throw new Error(`远程压缩包解压后体积超过安全上限 (${Math.round(maxBytes / 1024 / 1024)} MB)`);
+    }
+  }
+
+  const plain = execFileSync('tar', ['-tzf', archivePath], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const entries = plain.split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const entry of entries) {
+    if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
+      throw new Error(`远程压缩包包含非法路径：${entry}`);
+    }
+  }
+  return { entryCount: entries.length, totalBytes };
+}
+
+function assertNoSymlinksRecursive(dirPath, state = { bytes: 0, count: 0 }) {
+  const items = readdirSync(dirPath, { withFileTypes: true });
+  for (const item of items) {
+    const full = join(dirPath, item.name);
+    const info = lstatSync(full);
+    state.count += 1;
+    if (state.count > MAX_ARCHIVE_ENTRIES) {
+      throw new Error('解压后的文件数量超过安全上限');
+    }
+    if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory())) {
+      throw new Error(`解压目录包含非法链接或特殊文件：${item.name}`);
+    }
+    if (info.isDirectory()) {
+      assertNoSymlinksRecursive(full, state);
+    } else {
+      state.bytes += info.size;
+      if (state.bytes > MAX_EXTRACTED_BYTES) {
+        throw new Error('解压后的总大小超过安全上限');
+      }
+    }
+  }
+}
+
 async function downloadAndInstallRemotePackage({
   url,
   expectedSha256,
@@ -165,15 +239,9 @@ async function downloadAndInstallRemotePackage({
       fetchImpl,
       timeoutMs,
     });
-    const listing = execFileSync('tar', ['-tzf', dl.filePath], { encoding: 'utf8' });
-    const entries = listing.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (entries.length === 0) throw new Error('远程压缩包为空');
-    for (const entry of entries) {
-      if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
-        throw new Error(`远程压缩包包含非法路径：${entry}`);
-      }
-    }
-    execFileSync('tar', ['-xzf', dl.filePath, '-C', extractDir]);
+    inspectTarArchiveSafety(dl.filePath);
+    execFileSync('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', dl.filePath, '-C', extractDir]);
+    assertNoSymlinksRecursive(extractDir);
 
     let packageRoot = extractDir;
     if (!existsSync(join(packageRoot, 'manifest.json'))) {
@@ -200,5 +268,6 @@ module.exports = {
   normalizeTagVersion,
   checkGitHubRelease,
   downloadAndVerifyAsset,
+  inspectTarArchiveSafety,
   downloadAndInstallRemotePackage,
 };

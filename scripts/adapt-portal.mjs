@@ -39,10 +39,33 @@ for (const [overlayFile, target] of [
   ['desktop-plugin-sdk-frame.tsx', 'src/components/layout/desktop-plugin-sdk-frame.tsx'],
   ['desktop-plugin-host.tsx', 'src/components/layout/desktop-plugin-host.tsx'],
   ['desktop-sidebar-plugins.tsx', 'src/components/layout/desktop-sidebar-plugins.tsx'],
+  ['desktop-boot-splash.tsx', 'src/components/layout/desktop-boot-splash.tsx'],
+  ['desktop-design-system.css', 'src/app/desktop-design-system.css'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
 ]) {
   await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
 }
+
+// 2b. Inject unified Obsidian design system CSS & JackYun Logo Boot Splash into RootLayout
+const rootLayoutPath = join(portal, 'src/app/layout.tsx');
+let rootLayout = await readFile(rootLayoutPath, 'utf8');
+const designCssImport = "import './desktop-design-system.css';";
+const bootSplashImport = "import DesktopBootSplash from '@/components/layout/desktop-boot-splash';";
+if (!rootLayout.includes(designCssImport)) {
+  const cssAnchor = "import './device-workspace.css';";
+  if (!rootLayout.includes(cssAnchor)) {
+    throw new Error('The upstream RootLayout CSS anchor changed.');
+  }
+  rootLayout = rootLayout.replace(cssAnchor, `${cssAnchor}\n${designCssImport}\n${bootSplashImport}`);
+}
+if (!rootLayout.includes('<DesktopBootSplash />')) {
+  const themeAnchor = '<ThemeProvider>{children}</ThemeProvider>';
+  if (!rootLayout.includes(themeAnchor)) {
+    throw new Error('The upstream RootLayout ThemeProvider anchor changed.');
+  }
+  rootLayout = rootLayout.replace(themeAnchor, `<DesktopBootSplash />${themeAnchor}`);
+}
+await writeFile(rootLayoutPath, rootLayout);
 
 // 3. Patch /schedule CUE images + SQLite primary bridge
 const schedulePath = join(portal, 'src/components/modules/schedule/schedule-control.tsx');

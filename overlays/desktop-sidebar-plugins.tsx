@@ -49,22 +49,19 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
       <Link
         href="/plugins"
         prefetch={false}
-        title={collapsed ? '开放平台 · Plugins' : undefined}
-        className={`jy-nav-link group ${
-          active
-            ? 'bg-[#4285F4]/12 text-[#4285F4] font-semibold'
-            : 'bg-gradient-to-r from-[#4285F4]/8 to-purple-500/8'
-        }`}
+        aria-current={active ? 'page' : undefined}
+        title={collapsed ? 'Plugins 开放平台' : undefined}
+        className="jy-nav-link group"
       >
-        <span aria-hidden="true" className="material-icons-round shrink-0 text-xl text-[#4285F4]">
+        <span aria-hidden="true" className="material-icons-round shrink-0 text-[19px] text-[var(--foreground)]">
           extension
         </span>
         {!collapsed && (
           <>
-            <span className="min-w-0 flex-1 truncate">开放平台 · Plugins</span>
+            <span className="min-w-0 flex-1 truncate font-medium">Plugins</span>
             {activeWidgetCount > 0 && (
-              <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                {activeWidgetCount} 浮窗
+              <span className="rounded-md border border-[var(--card-border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]">
+                {activeWidgetCount} live
               </span>
             )}
           </>
@@ -72,16 +69,16 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
       </Link>
 
       {!collapsed && workspaceTools.length > 0 && (
-        <div className="mt-1.5 space-y-0.5 pl-1">
+        <div className="mt-1 space-y-0.5 pl-1">
           {workspaceTools.map((tool) => (
             <Link
               key={tool.id}
               href={`/plugins?open=${encodeURIComponent(tool.id)}`}
               prefetch={false}
-              className="jy-nav-link group text-xs"
+              className="jy-nav-link group text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             >
-              <span aria-hidden="true" className="shrink-0 text-base">
-                {tool.ui?.icon || '🧩'}
+              <span aria-hidden="true" className="material-icons-round shrink-0 text-base">
+                widgets
               </span>
               <span className="min-w-0 flex-1 truncate">{tool.name}</span>
             </Link>

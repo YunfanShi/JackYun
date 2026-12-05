@@ -16,28 +16,24 @@ function FloatingWidgetCard({ plugin }: { plugin: DesktopPluginRecord }) {
 
   return (
     <div className="pointer-events-auto flex flex-col items-end gap-2">
-      {/* Keep iframe mounted so timers/state survive collapsing to pill */}
       <div
-        className={`overflow-hidden rounded-2xl border border-white/15 bg-neutral-950/85 shadow-2xl backdrop-blur-2xl transition-all duration-200 ${
+        className={`overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111113]/95 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-2xl transition-all duration-200 ${
           expanded ? 'h-[268px] w-[280px] opacity-100 scale-100' : 'pointer-events-none h-0 w-0 opacity-0 scale-95'
         }`}
       >
-        <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-xs text-white/80">
-          <span className="flex items-center gap-1.5 font-medium">
-            <span>{plugin.ui?.icon || '🧩'}</span>
-            <span className="truncate">{plugin.name}</span>
-          </span>
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-3.5 py-2 text-xs text-zinc-300">
+          <span className="truncate font-medium tracking-tight">{plugin.name}</span>
           <button
             type="button"
             onClick={() => setExpanded(false)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-white/70 hover:bg-white/10 hover:text-white"
+            className="rounded-md px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
           >
             收起
           </button>
         </div>
         <DesktopPluginSdkFrame
           plugin={plugin}
-          className="h-[234px] w-full border-0 bg-transparent"
+          className="h-[232px] w-full border-0 bg-transparent"
           onWidgetBadge={setBadge}
         />
       </div>
@@ -45,14 +41,14 @@ function FloatingWidgetCard({ plugin }: { plugin: DesktopPluginRecord }) {
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
-        className="group flex items-center gap-2 rounded-full border border-white/15 bg-neutral-900/85 px-3.5 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-2xl transition-all hover:scale-[1.02] hover:bg-neutral-900"
+        className="group flex items-center gap-2.5 rounded-xl border border-white/[0.12] bg-[#141417]/92 px-3.5 py-2 text-xs font-medium text-zinc-100 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-all hover:border-white/[0.22] hover:bg-[#1a1a1f]"
         title={`点击${expanded ? '收起' : '展开'} ${plugin.name}`}
       >
-        <span className="text-sm">{plugin.ui?.icon || '🧩'}</span>
-        <span className="font-mono tracking-tight">{badge.text}</span>
-        {badge.running && (
-          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
-        )}
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${badge.running ? 'animate-pulse bg-emerald-400' : 'bg-zinc-500'}`}
+          aria-hidden="true"
+        />
+        <span className="font-mono text-[13px] tracking-tight tabular-nums">{badge.text}</span>
       </button>
     </div>
   );
@@ -73,12 +69,9 @@ export default function DesktopPluginHost() {
       });
       if (!response.ok) return;
       const data = await response.json();
-      const modules = (data?.result?.packages || []).filter(
-        (pkg: DesktopPluginRecord) => pkg.kind === 'module',
-      );
-      setPlugins(modules);
+      setPlugins((data?.result?.packages || []).filter((pkg: DesktopPluginRecord) => pkg.kind === 'module'));
     } catch {
-      // Quietly ignore if desktop bus is restarting
+      // Quietly ignore
     }
   }, []);
 
@@ -124,7 +117,6 @@ export default function DesktopPluginHost() {
 
   return (
     <>
-      {/* Live Floating Plugin Widgets (DeepSeek Harness-style) */}
       {activeWidgets.length > 0 && (
         <div
           aria-label="桌面悬浮插件"
@@ -136,44 +128,41 @@ export default function DesktopPluginHost() {
         </div>
       )}
 
-      {/* Spotlight Quick Plugin Launcher (Cmd+Shift+P) */}
       {launcherOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="JackYun 插件快速启动器"
-          className="fixed inset-0 z-[95] flex items-start justify-center bg-black/50 p-4 pt-[12vh] backdrop-blur-sm"
+          aria-label="JackYun 插件启动器"
+          className="fixed inset-0 z-[95] flex items-start justify-center bg-black/60 p-4 pt-[12vh] backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setLauncherOpen(false);
           }}
         >
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[color-mix(in_srgb,var(--card)_92%,transparent)] shadow-2xl backdrop-blur-2xl">
-            <div className="flex items-center justify-between border-b border-[var(--card-border)] px-4 py-3">
+          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-[0_24px_72px_rgba(0,0,0,0.55)]">
+            <div className="flex items-center justify-between border-b border-[var(--card-border)] px-5 py-3.5">
               <div>
-                <p className="text-sm font-semibold text-[var(--foreground)]">JackYun 开放能力启动器</p>
-                <p className="text-[11px] text-[var(--muted-foreground)]">
-                  快捷键 ⌘⇧P · 实时启停悬浮组件或打开插件工具
-                </p>
+                <p className="text-sm font-semibold tracking-tight text-[var(--foreground)]">Plugins & Capabilities</p>
+                <p className="text-[11px] text-[var(--muted-foreground)]">⌘⇧P · 实时切换悬浮组件或打开工作台工具</p>
               </div>
               <button
                 type="button"
                 onClick={() => setLauncherOpen(false)}
-                className="rounded-lg px-2 py-1 text-xs text-[var(--muted-foreground)] hover:bg-black/5 dark:hover:bg-white/10"
+                className="rounded-lg border border-[var(--card-border)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               >
                 ESC
               </button>
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-3">
               {plugins.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--card-border)] p-6 text-center text-xs text-[var(--muted-foreground)]">
-                  尚未安装任何插件。前往开放平台一键安装番茄钟、局域网音乐或用创造模式制作自己的工具。
+                <div className="rounded-xl border border-dashed border-[var(--card-border)] p-8 text-center text-xs text-[var(--muted-foreground)]">
+                  尚未安装扩展插件。前往开放平台一键安装或进入创造模式。
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   {plugins.map((plugin) => (
                     <div
                       key={plugin.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2.5"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5 transition-colors hover:border-[var(--foreground)]/20"
                     >
                       <button
                         type="button"
@@ -183,13 +172,15 @@ export default function DesktopPluginHost() {
                         }}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--card)] text-lg">
-                          {plugin.ui?.icon || '🧩'}
+                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--card-border)] bg-[var(--card)] text-xs font-semibold text-[var(--foreground)]">
+                          <span className="material-icons-round text-base">
+                            {plugin.ui?.surface === 'widget' ? 'timer' : 'extension'}
+                          </span>
                         </span>
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium text-[var(--foreground)]">{plugin.name}</div>
                           <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                            {plugin.ui?.surface === 'widget' ? '悬浮组件' : '工作台工具'} · v{plugin.version}
+                            {plugin.ui?.surface === 'widget' ? 'Floating Widget' : 'Workspace Tool'} · v{plugin.version}
                           </div>
                         </div>
                       </button>
@@ -198,13 +189,15 @@ export default function DesktopPluginHost() {
                         role="switch"
                         aria-checked={plugin.enabled}
                         onClick={() => void togglePlugin(plugin)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                          plugin.enabled ? 'bg-[#34A853]' : 'bg-zinc-400/40 dark:bg-zinc-600'
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          plugin.enabled ? 'bg-[var(--foreground)]' : 'bg-[var(--muted-foreground)]/30'
                         }`}
                       >
                         <span
-                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                            plugin.enabled ? 'translate-x-6' : 'translate-x-1'
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                            plugin.enabled
+                              ? 'translate-x-[18px] bg-[var(--background)]'
+                              : 'translate-x-1 bg-white'
                           }`}
                         />
                       </button>
@@ -213,16 +206,16 @@ export default function DesktopPluginHost() {
                 </div>
               )}
             </div>
-            <div className="flex items-center justify-between border-t border-[var(--card-border)] px-4 py-2.5 text-xs">
+            <div className="flex items-center justify-between border-t border-[var(--card-border)] px-5 py-3 text-xs">
               <button
                 type="button"
                 onClick={() => {
                   setLauncherOpen(false);
                   router.push('/plugins');
                 }}
-                className="font-medium text-[#4285F4] hover:underline"
+                className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               >
-                打开开放平台 (/plugins) →
+                打开开放平台 →
               </button>
               <button
                 type="button"
@@ -230,9 +223,9 @@ export default function DesktopPluginHost() {
                   setLauncherOpen(false);
                   router.push('/plugins?tab=creator');
                 }}
-                className="rounded-lg bg-[#4285F4] px-3 py-1 font-medium text-white hover:opacity-90"
+                className="rounded-lg bg-[var(--foreground)] px-3 py-1.5 font-semibold text-[var(--background)] hover:opacity-90"
               >
-                + 创造模式
+                Creator Mode
               </button>
             </div>
           </div>

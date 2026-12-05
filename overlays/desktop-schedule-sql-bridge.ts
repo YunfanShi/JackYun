@@ -12,6 +12,8 @@ type BridgeParams = {
   setPersistenceError: React.Dispatch<React.SetStateAction<string>>;
 };
 
+type PendingWrite = { raw: string; allowEmpty: boolean };
+
 export function useDesktopScheduleSqlBridge({
   ready,
   state,
@@ -22,9 +24,56 @@ export function useDesktopScheduleSqlBridge({
   const isSqlitePrimaryRef = useRef(false);
   const hydratedFromSqliteRef = useRef(false);
   const lastSyncedJsonRef = useRef('');
+  const pendingWriteRef = useRef<PendingWrite | null>(null);
+  const timerRef = useRef<number | null>(null);
 
-  // 1. On mount (once local repository is ready), check if SQLite is the authoritative primary source.
-  //    If so, hydrate ScheduleControl state directly from learning.sqlite.
+  const flushPending = useRef((useKeepalive: boolean) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const pending = pendingWriteRef.current;
+    if (!pending || pending.raw === lastSyncedJsonRef.current) return;
+    pendingWriteRef.current = null;
+    const payload = JSON.stringify({
+      action: 'sync',
+      raw: pending.raw,
+      allowEmpty: pending.allowEmpty,
+    });
+    if (useKeepalive) {
+      try {
+        void fetch('/__desktop/v1/sql', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        });
+        lastSyncedJsonRef.current = pending.raw;
+        return;
+      } catch {
+        // Fall through to standard async fetch
+      }
+    }
+    void (async () => {
+      try {
+        const res = await fetch('/__desktop/v1/sql', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+        });
+        const data = (await res.json()) as { error?: string };
+        if (!res.ok) throw new Error(data.error || 'SQLite 写入失败');
+        lastSyncedJsonRef.current = pending.raw;
+        setPersistenceError('');
+      } catch (err) {
+        if (!pendingWriteRef.current) pendingWriteRef.current = pending;
+        setPersistenceError(
+          err instanceof Error ? `SQLite 主数据源保存失败：${err.message}` : 'SQLite 主数据源保存失败',
+        );
+      }
+    })();
+  });
+
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1' || !ready) return undefined;
     let cancelled = false;
@@ -58,7 +107,7 @@ export function useDesktopScheduleSqlBridge({
         try {
           workspaceStorage.setItem(SCHEDULE_STORAGE_KEY, exportData.result);
         } catch {
-          // Browser cache update is best-effort; SQLite remains authoritative
+          // Best-effort browser cache mirror
         }
         setState(parsed);
         setPersistenceError('');
@@ -75,7 +124,23 @@ export function useDesktopScheduleSqlBridge({
     };
   }, [ready, scheduleBaseRef, setPersistenceError, setState]);
 
-  // 2. When SQLite is primary, mirror every validated state mutation back to learning.sqlite.
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return undefined;
+    const onUnload = () => flushPending.current(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPending.current(true);
+    };
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flushPending.current(true);
+    };
+  }, []);
+
   useEffect(() => {
     if (
       process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1' ||
@@ -89,26 +154,17 @@ export function useDesktopScheduleSqlBridge({
     const raw = JSON.stringify(state);
     if (raw === lastSyncedJsonRef.current) return undefined;
 
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const res = await fetch('/__desktop/v1/sql', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'sync', raw, allowEmpty: state.cues.length === 0 }),
-          });
-          const data = (await res.json()) as { error?: string };
-          if (!res.ok) throw new Error(data.error || 'SQLite 写入失败');
-          lastSyncedJsonRef.current = raw;
-          setPersistenceError('');
-        } catch (err) {
-          setPersistenceError(
-            err instanceof Error ? `SQLite 主数据源保存失败：${err.message}` : 'SQLite 主数据源保存失败',
-          );
-        }
-      })();
+    pendingWriteRef.current = { raw, allowEmpty: state.cues.length === 0 };
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      flushPending.current(false);
     }, 250);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
   }, [ready, state, setPersistenceError]);
 }
