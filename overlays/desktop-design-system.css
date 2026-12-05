@@ -97,36 +97,34 @@ body {
   min-width: 0;
 }
 
-/* Fix Settings inner two-column squishing on medium windows:
-   Below 1280px, stack nav cleanly above content so cards always have full width;
-   At >= 1280px, use a crisp 196px rail + spacious fluid main panel. */
+/* Fix Settings inner two-column squishing ONLY (strictly scoped to grids with a direct <aside> child!) */
 @media (max-width: 1279px) {
-  [data-portal-main] > .page-enter > .grid {
+  [data-portal-main] .grid:has(> aside) {
     grid-template-columns: minmax(0, 1fr) !important;
     gap: 1.25rem !important;
   }
-  [data-portal-main] > .page-enter > .grid > aside {
+  [data-portal-main] .grid:has(> aside) > aside {
     position: static !important;
     max-height: none !important;
   }
-  [data-portal-main] > .page-enter > .grid > aside nav {
+  [data-portal-main] .grid:has(> aside) > aside nav {
     display: flex !important;
     flex-wrap: wrap !important;
     gap: 0.375rem !important;
     margin-top: 0.75rem !important;
   }
-  [data-portal-main] > .page-enter > .grid > aside nav > button {
+  [data-portal-main] .grid:has(> aside) > aside nav > button {
     width: auto !important;
     padding: 0.45rem 0.75rem !important;
     font-size: 12.5px !important;
   }
-  [data-portal-main] > .page-enter > .grid > aside select {
+  [data-portal-main] .grid:has(> aside) > aside select {
     display: none !important;
   }
 }
 
 @media (min-width: 1280px) {
-  [data-portal-main] > .page-enter > .grid {
+  [data-portal-main] .grid:has(> aside) {
     grid-template-columns: 196px minmax(0, 1fr) !important;
     gap: 1.5rem !important;
   }

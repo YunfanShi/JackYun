@@ -1,22 +1,22 @@
 'use client';
 
 import { useLanguage } from '@/components/language-provider';
+import { DESKTOP_I18N } from '@/lib/desktop-i18n';
 
 export default function LanguageSwitcher() {
   const { lang, setLanguage } = useLanguage();
+  const t = DESKTOP_I18N[lang === 'en' ? 'en' : 'zh'];
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-4">
       <div className="min-w-0 flex-1 basis-56">
-        <div className="text-sm font-medium text-[var(--foreground)]">界面显示语言</div>
-        <div className="mt-0.5 text-xs leading-5 text-[var(--muted-foreground)]">
-          即时切换桌面端菜单与核心界面的语言，无需重启应用。
-        </div>
+        <div className="text-sm font-medium text-[var(--foreground)]">{t.langSettingTitle}</div>
+        <div className="mt-0.5 text-xs leading-5 text-[var(--muted-foreground)]">{t.langSettingDesc}</div>
       </div>
 
       <div
         role="radiogroup"
-        aria-label="界面语言"
+        aria-label={t.langSettingTitle}
         className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-1"
       >
         {[

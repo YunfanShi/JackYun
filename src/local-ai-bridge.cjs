@@ -6,14 +6,15 @@ const KNOWN_SERVERS = [
   { id: 'lmstudio', name: 'LM Studio', port: 1234, protocol: 'openai' },
   { id: 'ollama', name: 'Ollama', port: 11434, protocol: 'ollama' },
   { id: 'llamacpp', name: 'llama.cpp', port: 8080, protocol: 'openai' },
+  { id: 'mlx', name: 'MLX / vLLM', port: 8000, protocol: 'openai' },
 ];
 
-function httpJson({ port, path, method = 'GET', body = null, timeoutMs = 2000 }) {
+function httpJson({ host = '127.0.0.1', port, path, method = 'GET', body = null, timeoutMs = 1600 }) {
   return new Promise((resolve, reject) => {
     const payload = body ? Buffer.from(JSON.stringify(body), 'utf8') : null;
     const req = http.request(
       {
-        hostname: '127.0.0.1',
+        hostname: host,
         port,
         path,
         method,
@@ -44,28 +45,58 @@ function httpJson({ port, path, method = 'GET', body = null, timeoutMs = 2000 })
   });
 }
 
+async function httpJsonLoopback({ port, path, method = 'GET', body = null, timeoutMs = 1600 }) {
+  try {
+    const res = await httpJson({ host: '127.0.0.1', port, path, method, body, timeoutMs });
+    return { ...res, host: '127.0.0.1' };
+  } catch (err) {
+    // Fallback to IPv6 loopback (::1) for servers that bind localhost on IPv6 only
+    const res = await httpJson({ host: '::1', port, path, method, body, timeoutMs });
+    return { ...res, host: '::1' };
+  }
+}
+
 async function probeServer(server) {
   try {
     if (server.protocol === 'ollama') {
-      const res = await httpJson({ port: server.port, path: '/api/tags', timeoutMs: 1200 });
+      const res = await httpJsonLoopback({ port: server.port, path: '/api/tags', timeoutMs: 1400 });
       if (res.status < 200 || res.status >= 300 || !res.json) {
-        return { ...server, online: false, models: [] };
+        return { ...server, online: false, models: [], host: null };
       }
       const models = Array.isArray(res.json.models)
         ? res.json.models.map((m) => String(m.name || m.model || '')).filter(Boolean)
         : [];
-      return { ...server, online: true, models };
+      return { ...server, online: true, models, host: res.host };
     }
-    const res = await httpJson({ port: server.port, path: '/v1/models', timeoutMs: 1200 });
-    if (res.status < 200 || res.status >= 300 || !res.json) {
-      return { ...server, online: false, models: [] };
+
+    // OpenAI-compatible (/v1/models), with fallback to LM Studio /api/v0/models
+    const res = await httpJsonLoopback({ port: server.port, path: '/v1/models', timeoutMs: 1400 });
+    if (res.status >= 200 && res.status < 300 && res.json) {
+      const models = Array.isArray(res.json.data)
+        ? res.json.data.map((m) => String(m.id || '')).filter(Boolean)
+        : [];
+      if (models.length > 0 || server.id !== 'lmstudio') {
+        return { ...server, online: true, models, host: res.host };
+      }
+      // LM Studio may list downloaded/loaded models under /api/v0/models
+      try {
+        const v0 = await httpJson({ host: res.host, port: server.port, path: '/api/v0/models', timeoutMs: 1200 });
+        if (v0.status >= 200 && v0.status < 300 && Array.isArray(v0.json?.data)) {
+          const loaded = v0.json.data
+            .filter((m) => m && m.state === 'loaded')
+            .map((m) => String(m.id || ''))
+            .filter(Boolean);
+          const all = v0.json.data.map((m) => String(m.id || '')).filter(Boolean);
+          return { ...server, online: true, models: loaded.length ? loaded : all, host: res.host };
+        }
+      } catch {
+        // Ignore v0 fallback failure
+      }
+      return { ...server, online: true, models: [], host: res.host };
     }
-    const models = Array.isArray(res.json.data)
-      ? res.json.data.map((m) => String(m.id || '')).filter(Boolean)
-      : [];
-    return { ...server, online: true, models };
+    return { ...server, online: false, models: [], host: null };
   } catch {
-    return { ...server, online: false, models: [] };
+    return { ...server, online: false, models: [], host: null };
   }
 }
 
@@ -94,7 +125,7 @@ async function chatLocalAi({ port, protocol = 'openai', model, messages, tempera
   }));
 
   if (protocol === 'ollama') {
-    const res = await httpJson({
+    const res = await httpJsonLoopback({
       port: p,
       path: '/api/chat',
       method: 'POST',
@@ -115,7 +146,7 @@ async function chatLocalAi({ port, protocol = 'openai', model, messages, tempera
     };
   }
 
-  const res = await httpJson({
+  const res = await httpJsonLoopback({
     port: p,
     path: '/v1/chat/completions',
     method: 'POST',

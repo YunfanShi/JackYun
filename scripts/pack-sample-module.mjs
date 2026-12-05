@@ -44,11 +44,11 @@ const bionicReader = await createPackageFromDir(join(desktop, 'examples/bionic-r
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 
-const localLlm = await createPackageFromDir(join(desktop, 'examples/local-llm-studio'), join(outRoot, 'local-llm-studio-1.0.0'), {
+const localLlm = await createPackageFromDir(join(desktop, 'examples/local-llm-studio'), join(outRoot, 'local-llm-studio-1.1.0'), {
   id: 'local-llm-studio',
   name: 'Local LLM Studio 本地模型台',
-  description: '由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp，完全免配置 CORS。',
-  version: '1.0.0',
+  description: '由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp / MLX，完全免配置 CORS。',
+  version: '1.1.0',
   kind: 'module',
   entry: 'index.html',
   capabilities: ['ui', 'storage'],

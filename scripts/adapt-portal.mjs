@@ -43,6 +43,7 @@ for (const [overlayFile, target] of [
   ['desktop-design-system.css', 'src/app/desktop-design-system.css'],
   ['desktop-preferences-panel.tsx', 'src/components/settings/cloud-preferences-panel.tsx'],
   ['desktop-idle-settings.tsx', 'src/components/settings/workspace-idle-settings.tsx'],
+  ['desktop-i18n.ts', 'src/lib/desktop-i18n.ts'],
   ['desktop-language-switcher.tsx', 'src/components/settings/language-switcher.tsx'],
   ['desktop-dashboard.tsx', 'src/app/(portal)/dashboard/page.tsx'],
   ['desktop-supabase-server.ts', 'src/lib/supabase/server.ts'],

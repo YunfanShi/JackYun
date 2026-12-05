@@ -11,6 +11,7 @@ const { handleDiagnostics, handleHealth } = require('./system-api.cjs');
 const { handleSqlApi } = require('./sql-api.cjs');
 const { handleLanApi } = require('./lan-sync.cjs');
 const { handleUnifiedStorage } = require('./unified-backup.cjs');
+const { discoverLocalAi } = require('./local-ai-bridge.cjs');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const sdkSource = readFileSync(join(__dirname, 'module-sdk.js'), 'utf8');
@@ -96,6 +97,19 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (url.pathname === '/__desktop/v1/lan') {
     handleLanApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/local-ai/discover') {
+    void (async () => {
+      try {
+        const result = await discoverLocalAi(url.searchParams.get('port'));
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ result }));
+      } catch (err) {
+        response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ error: err instanceof Error ? err.message : '探测失败' }));
+      }
+    })();
     return true;
   }
   if (url.pathname === '/__desktop/v1/sdk.js') {

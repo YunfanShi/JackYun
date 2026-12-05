@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import DesktopPluginSdkFrame, { type DesktopPluginRecord } from '@/components/layout/desktop-plugin-sdk-frame';
 import { PLUGINS_CHANGED_EVENT } from '@/components/layout/desktop-plugin-host';
+import { useLanguage } from '@/components/language-provider';
+import { DESKTOP_I18N } from '@/lib/desktop-i18n';
 
 interface PluginBackendMeta {
   runtime: string;
@@ -53,25 +55,29 @@ function pluginIconName(id: string, uiIcon?: string, surface?: string) {
   return 'extension';
 }
 
-function runtimeTags(item: { permissions?: string[]; backend?: PluginBackendMeta | null; ui?: { surface?: string } | null }) {
+function runtimeTags(
+  item: { permissions?: string[]; backend?: PluginBackendMeta | null; ui?: { surface?: string } | null },
+  lang: 'zh' | 'en',
+) {
   const tags: string[] = [];
   if (item.backend?.runtime) {
-    const labelMap: Record<string, string> = {
-      python3: 'Python 3 后端',
-      node: 'Node.js 后端',
-      binary: '原生二进制后端',
-      java: 'Java 后端',
-      dotnet: '.NET 后端',
+    const labelMap: Record<string, [string, string]> = {
+      python3: ['Python 3 后端', 'Python 3 Backend'],
+      node: ['Node.js 后端', 'Node.js Backend'],
+      binary: ['原生二进制后端', 'Native Binary'],
+      java: ['Java 后端', 'Java Backend'],
+      dotnet: ['.NET 后端', '.NET Backend'],
     };
-    tags.push(labelMap[item.backend.runtime] || item.backend.runtime);
+    const pair = labelMap[item.backend.runtime];
+    tags.push(pair ? (lang === 'en' ? pair[1] : pair[0]) : item.backend.runtime);
   }
-  if (item.ui?.surface === 'widget') tags.push('悬浮胶囊');
+  if (item.ui?.surface === 'widget') tags.push(lang === 'en' ? 'Floating Widget' : '悬浮胶囊');
   const perms = item.permissions || [];
-  if (perms.includes('local-llm')) tags.push('零 CORS 本地 AI');
-  if (perms.includes('power-control')) tags.push('macOS 原生防休眠');
-  if (perms.includes('lan-sync')) tags.push('局域网直连');
-  if (perms.includes('read-cues')) tags.push('SQLite 错题库');
-  if (tags.length === 0) tags.push('独立沙箱');
+  if (perms.includes('local-llm')) tags.push(lang === 'en' ? 'Zero-CORS Local AI' : '免跨域本地模型');
+  if (perms.includes('power-control')) tags.push(lang === 'en' ? 'macOS Keep Awake' : '原生防休眠');
+  if (perms.includes('lan-sync')) tags.push(lang === 'en' ? 'Direct LAN Drop' : '局域网直连');
+  if (perms.includes('read-cues')) tags.push(lang === 'en' ? 'SQLite Review Bank' : '本地错题库');
+  if (tags.length === 0) tags.push(lang === 'en' ? 'Isolated Sandbox' : '独立沙箱');
   return tags;
 }
 
@@ -91,7 +97,8 @@ function matchesCategory(
 const CREATOR_TEMPLATES: Record<
   string,
   {
-    label: string;
+    labelZh: string;
+    labelEn: string;
     surface: 'widget' | 'workspace';
     icon: string;
     permissions: string[];
@@ -102,7 +109,8 @@ const CREATOR_TEMPLATES: Record<
   }
 > = {
   widget: {
-    label: '悬浮胶囊',
+    labelZh: '悬浮胶囊',
+    labelEn: 'Floating Widget',
     surface: 'widget',
     icon: 'timer',
     permissions: ['module-storage'],
@@ -128,8 +136,8 @@ const CREATOR_TEMPLATES: Record<
     <div class="label">Daily Counter</div>
     <div id="count" class="count">0</div>
     <div class="row">
-      <button id="add" class="primary" type="button">+1 完成</button>
-      <button id="reset" type="button">清零</button>
+      <button id="add" class="primary" type="button">+1</button>
+      <button id="reset" type="button">Reset</button>
     </div>
   </div>
   <script>
@@ -150,7 +158,8 @@ const CREATOR_TEMPLATES: Record<
 </html>`,
   },
   pythonBackend: {
-    label: 'Python 3 原生后端',
+    labelZh: 'Python 3 原生后端',
+    labelEn: 'Python 3 Backend',
     surface: 'workspace',
     icon: 'terminal',
     permissions: ['module-storage', 'native-backend'],
@@ -194,14 +203,14 @@ HTTPServer(("127.0.0.1", PORT), H).serve_forever()
 </head>
 <body>
   <h2 style="margin:0 0 10px;font-weight:600;">My Python Backend Plugin</h2>
-  <button id="ping" type="button">调用 Python 3 后端 /ping</button>
-  <pre id="out">点击按钮按需拉起独立 Python 进程…</pre>
+  <button id="ping" type="button">Ping Python 3 Backend</button>
+  <pre id="out">Click to start Python sidecar…</pre>
   <script>
     document.getElementById('ping').onclick = function () {
       window.JackYunDesktop.backend.fetch('/ping').then(function (r) {
         document.getElementById('out').textContent = JSON.stringify(r.data, null, 2);
       }).catch(function (e) {
-        document.getElementById('out').textContent = '错误: ' + e.message;
+        document.getElementById('out').textContent = 'Error: ' + e.message;
       });
     };
   </script>
@@ -209,7 +218,8 @@ HTTPServer(("127.0.0.1", PORT), H).serve_forever()
 </html>`,
   },
   workspace: {
-    label: '工作台工具',
+    labelZh: '工作台工具',
+    labelEn: 'Workspace Tool',
     surface: 'workspace',
     icon: 'extension',
     permissions: ['module-storage'],
@@ -223,66 +233,22 @@ HTTPServer(("127.0.0.1", PORT), H).serve_forever()
   <style>
     body { margin: 0; padding: 28px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif; color: #f4f4f5; background: #09090b; }
     .wrap { max-width: 820px; margin: 0 auto; }
-    h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
-    p { margin: 0 0 18px; color: #8b8b94; font-size: 13px; }
     textarea { width: 100%; height: 280px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.08); background: #111113; color: #f4f4f5; padding: 16px; font-size: 14px; outline: none; }
     button { margin-top: 14px; border: 0; border-radius: 10px; padding: 10px 18px; background: #f4f4f5; color: #09090b; font-size: 13px; font-weight: 600; cursor: pointer; }
-    .status { margin-left: 12px; font-size: 12px; color: #8b8b94; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h2>Scratchpad Workspace</h2>
-    <p>通过 JackYun Desktop SDK 存储在完全隔离的本地 SQLite 中，离线随时可用。</p>
-    <textarea id="pad" placeholder="写下思路、公式或实验记录…"></textarea>
-    <div>
-      <button id="save" type="button">保存到本地</button>
-      <span id="status" class="status"></span>
-    </div>
+    <h2>Scratchpad</h2>
+    <textarea id="pad"></textarea>
+    <div><button id="save" type="button">Save</button> <span id="status"></span></div>
   </div>
   <script>
     var pad = document.getElementById('pad');
-    var status = document.getElementById('status');
-    window.JackYunDesktop.storage.get('draft').then(function (r) {
-      if (r && typeof r.value === 'string') pad.value = r.value;
-    });
+    window.JackYunDesktop.storage.get('draft').then(function (r) { if (r && typeof r.value === 'string') pad.value = r.value; });
     document.getElementById('save').onclick = function () {
       window.JackYunDesktop.storage.set('draft', pad.value).then(function () {
-        status.textContent = '已保存 · ' + new Date().toLocaleTimeString();
-      });
-    };
-  </script>
-</body>
-</html>`,
-  },
-  cues: {
-    label: '错题库分析',
-    surface: 'workspace',
-    icon: 'manage_search',
-    permissions: ['module-storage', 'read-cues'],
-    description: '只读访问本地 SQLite 错题库，自定义你的复习视图与统计面板。',
-    backendRuntime: '',
-    html: `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <script src="/__desktop/v1/sdk.js"></script>
-  <style>
-    body { margin: 0; padding: 28px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif; color: #f4f4f5; background: #09090b; }
-    .card { padding: 16px; border-radius: 14px; background: #111113; border: 1px solid rgba(255,255,255,0.08); margin-top: 14px; font-size: 12px; color: #a1a1aa; }
-    button { border: 0; border-radius: 10px; padding: 9px 16px; background: #f4f4f5; color: #09090b; font-size: 13px; font-weight: 600; cursor: pointer; }
-  </style>
-</head>
-<body>
-  <h2 style="margin:0 0 12px;font-weight:600;letter-spacing:-0.02em;">CUE Analytics</h2>
-  <button id="load" type="button">读取本地 SQLite 错题统计</button>
-  <pre id="out" class="card" style="white-space:pre-wrap;">点击按钮加载…</pre>
-  <script>
-    document.getElementById('load').onclick = function () {
-      window.JackYunDesktop.cues.stats().then(function (s) {
-        document.getElementById('out').textContent = JSON.stringify(s, null, 2);
-      }).catch(function (e) {
-        document.getElementById('out').textContent = '读取失败: ' + e.message;
+        document.getElementById('status').textContent = 'Saved';
       });
     };
   </script>
@@ -294,6 +260,9 @@ HTTPServer(("127.0.0.1", PORT), H).serve_forever()
 export default function PluginsPlatformPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { lang } = useLanguage();
+  const locale = lang === 'en' ? 'en' : 'zh';
+  const t = DESKTOP_I18N[locale];
   const openId = searchParams.get('open');
   const initialTab = (searchParams.get('tab') as ViewTab | null) || 'installed';
 
@@ -325,7 +294,7 @@ export default function PluginsPlatformPage() {
       body: JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || '操作失败');
+    if (!response.ok) throw new Error(data.error || 'Operation failed');
     return data.result;
   }, []);
 
@@ -339,7 +308,7 @@ export default function PluginsPlatformPage() {
       setPlugins((listRes?.packages || []).filter((p: ExtendedPluginRecord) => p.kind === 'module'));
       setCatalog(catalogRes?.catalog || []);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '加载插件状态失败');
+      setNotice(err instanceof Error ? err.message : 'Failed to load plugins');
     }
   }, [callApi]);
 
@@ -348,8 +317,8 @@ export default function PluginsPlatformPage() {
   }, [refresh]);
 
   useEffect(() => {
-    const t = searchParams.get('tab');
-    if (t === 'installed' || t === 'discover' || t === 'creator') setTab(t);
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'installed' || tabParam === 'discover' || tabParam === 'creator') setTab(tabParam);
   }, [searchParams]);
 
   const notifyChanged = () => {
@@ -382,7 +351,7 @@ export default function PluginsPlatformPage() {
       await refresh();
       notifyChanged();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '切换失败');
+      setNotice(err instanceof Error ? err.message : 'Failed');
     } finally {
       setBusy(false);
     }
@@ -397,12 +366,16 @@ export default function PluginsPlatformPage() {
       await refresh();
       notifyChanged();
       setLocalPath('');
-      setNotice(`已安装并启用「${name || installed.name}」v${installed.version}`);
+      setNotice(
+        locale === 'en'
+          ? `Installed ${name || installed.name} v${installed.version}`
+          : `已安装并启用「${name || installed.name}」v${installed.version}`,
+      );
       if (installed.ui?.surface !== 'widget') {
         router.push(`/plugins?open=${encodeURIComponent(installed.id)}`);
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '安装失败');
+      setNotice(err instanceof Error ? err.message : 'Install failed');
     } finally {
       setBusy(false);
     }
@@ -416,9 +389,9 @@ export default function PluginsPlatformPage() {
       await refresh();
       notifyChanged();
       if (openId === plugin.id) router.push('/plugins');
-      setNotice(`已卸载「${plugin.name}」`);
+      setNotice(locale === 'en' ? `Uninstalled ${plugin.name}` : `已卸载「${plugin.name}」`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '卸载失败');
+      setNotice(err instanceof Error ? err.message : 'Uninstall failed');
     } finally {
       setBusy(false);
     }
@@ -431,9 +404,9 @@ export default function PluginsPlatformPage() {
       const rolled = await callApi({ action: 'rollback', id: plugin.id });
       await refresh();
       notifyChanged();
-      setNotice(`已将「${plugin.name}」回退至 v${rolled.active}`);
+      setNotice(locale === 'en' ? `Rolled back to v${rolled.active}` : `已回退至 v${rolled.active}`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '回退失败');
+      setNotice(err instanceof Error ? err.message : 'Rollback failed');
     } finally {
       setBusy(false);
     }
@@ -480,14 +453,14 @@ export default function PluginsPlatformPage() {
       });
       await refresh();
       notifyChanged();
-      setNotice(`已生成并热挂载「${installed.name}」${creatorSurface === 'widget' ? '（已悬浮至右上角）' : ''}`);
+      setNotice(locale === 'en' ? `Mounted ${installed.name}` : `已生成并热挂载「${installed.name}」`);
       if (creatorSurface === 'workspace') {
         router.push(`/plugins?open=${encodeURIComponent(installed.id)}`);
       } else {
         setTab('installed');
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '创建插件失败');
+      setNotice(err instanceof Error ? err.message : 'Create failed');
     } finally {
       setBusy(false);
     }
@@ -496,8 +469,7 @@ export default function PluginsPlatformPage() {
   if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') {
     return (
       <div className="mx-auto max-w-3xl rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-8 text-center">
-        <h1 className="text-xl font-semibold tracking-tight">JackYun Plugins</h1>
-        <p className="mt-2 text-sm text-[var(--muted-foreground)]">该页面仅在 JackYun Desktop 本地桌面端可用。</p>
+        <h1 className="text-xl font-semibold tracking-tight">{t.tabInstalled}</h1>
       </div>
     );
   }
@@ -514,7 +486,7 @@ export default function PluginsPlatformPage() {
               onClick={() => router.push('/plugins')}
               className="shrink-0 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/25"
             >
-              ← 返回
+              {t.btnBack}
             </button>
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]">
               <span className="material-icons-round text-lg">
@@ -524,7 +496,7 @@ export default function PluginsPlatformPage() {
             <div className="min-w-0">
               <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--foreground)]">{activePlugin.name}</h1>
               <p className="truncate text-[11px] text-[var(--muted-foreground)]">
-                v{activePlugin.version} · {runtimeTags(activePlugin).join(' · ')}
+                v{activePlugin.version} · {runtimeTags(activePlugin, locale).join(' · ')}
               </p>
             </div>
           </div>
@@ -536,7 +508,7 @@ export default function PluginsPlatformPage() {
                 onClick={() => void handleRollback(activePlugin)}
                 className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               >
-                回退至 v{activePlugin.previous}
+                {t.btnRollback} v{activePlugin.previous}
               </button>
             )}
             <button
@@ -545,7 +517,7 @@ export default function PluginsPlatformPage() {
               onClick={() => void handleToggle(activePlugin)}
               className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs text-[var(--muted-foreground)] hover:border-rose-500/40 hover:text-rose-400"
             >
-              停用
+              {t.btnDisable}
             </button>
           </div>
         </div>
@@ -557,29 +529,28 @@ export default function PluginsPlatformPage() {
   }
 
   const categoryPills: { id: CategoryFilter; label: string }[] = [
-    { id: 'all', label: '全部' },
-    { id: 'study', label: '学习效率' },
-    { id: 'ai', label: '本地 AI' },
-    { id: 'backend', label: '原生后端' },
-    { id: 'lan', label: '跨设备快传' },
-    { id: 'widget', label: '悬浮胶囊' },
+    { id: 'all', label: t.catAll },
+    { id: 'study', label: t.catStudy },
+    { id: 'ai', label: t.catAi },
+    { id: 'backend', label: t.catBackend },
+    { id: 'lan', label: t.catLan },
+    { id: 'widget', label: t.catWidget },
   ];
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 pb-12">
-      {/* Commercial Obsidian Hero */}
       <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 sm:p-8">
         <div className="flex flex-wrap items-end justify-between gap-6">
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 rounded-full border border-[var(--card-border)] bg-[var(--background)] px-3 py-1 text-[11px] font-medium tracking-wide text-[var(--muted-foreground)]">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span>POLYGLOT PLUGIN PLATFORM · SDK v2.0</span>
+              <span>{t.pluginsBadge}</span>
             </div>
             <h1 className="mt-4 text-3xl font-semibold tracking-[-0.03em] text-[var(--foreground)] sm:text-4xl">
-              Expanding capabilities. Work on your terms.
+              {t.pluginsHeroTitle}
             </h1>
             <p className="mt-2.5 text-sm leading-6 text-[var(--muted-foreground)]">
-              前端只是轻量展示层，插件可搭载 Python、Node、C/C++、Java 或 .NET 原生后端，与本地大模型、防休眠与校园免发现快传无缝协同。
+              {t.pluginsHeroDesc}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -588,14 +559,14 @@ export default function PluginsPlatformPage() {
               onClick={() => setTab('discover')}
               className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-4 py-2.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--foreground)]/25"
             >
-              浏览能力市场 ({catalog.length})
+              {t.pluginsBrowseMarket} ({catalog.length})
             </button>
             <button
               type="button"
               onClick={() => setTab('creator')}
               className="rounded-xl bg-[var(--foreground)] px-4 py-2.5 text-xs font-semibold text-[var(--background)] transition-opacity hover:opacity-90"
             >
-              + Creator Mode
+              {t.pluginsCreatorBtn}
             </button>
           </div>
         </div>
@@ -603,9 +574,9 @@ export default function PluginsPlatformPage() {
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--card-border)] pt-5">
           <div className="flex flex-wrap items-center gap-1">
             {[
-              { id: 'installed' as const, label: `已安装 (${plugins.length})` },
-              { id: 'discover' as const, label: `能力市场 (${catalog.length})` },
-              { id: 'creator' as const, label: 'Creator Mode' },
+              { id: 'installed' as const, label: `${t.tabInstalled} (${plugins.length})` },
+              { id: 'discover' as const, label: `${t.tabDiscover} (${catalog.length})` },
+              { id: 'creator' as const, label: t.tabCreator },
             ].map((item) => (
               <button
                 key={item.id}
@@ -627,7 +598,7 @@ export default function PluginsPlatformPage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索插件名称或能力…"
+              placeholder={t.searchPlaceholder}
               className="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-1.5 text-xs text-[var(--foreground)] outline-none focus:border-[var(--foreground)]/30 sm:w-64"
             />
           )}
@@ -659,31 +630,28 @@ export default function PluginsPlatformPage() {
         )}
       </section>
 
-      {/* TAB 1: Installed */}
       {tab === 'installed' && (
         <section>
           {filteredInstalled.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--card-border)] bg-[var(--card)] p-12 text-center">
               <p className="text-base font-semibold tracking-tight text-[var(--foreground)]">
-                {plugins.length === 0 ? '暂无已安装插件' : '当前筛选条件下没有已安装插件'}
+                {plugins.length === 0 ? t.emptyInstalled : t.emptyFiltered}
               </p>
-              <p className="mt-2 text-xs text-[var(--muted-foreground)]">
-                前往能力市场一键安装 Local LLM Studio、LocalDrop 免发现快传、Keep Awake 防休眠或 Python 原生后端引擎。
-              </p>
+              <p className="mt-2 text-xs text-[var(--muted-foreground)]">{t.emptyInstalledHint}</p>
               <div className="mt-5 flex justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => setTab('discover')}
                   className="rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)]"
                 >
-                  浏览能力市场
+                  {t.pluginsBrowseMarket}
                 </button>
                 <button
                   type="button"
                   onClick={() => setTab('creator')}
                   className="rounded-xl border border-[var(--card-border)] px-4 py-2 text-xs font-medium text-[var(--foreground)]"
                 >
-                  打开 Creator Mode
+                  {t.tabCreator}
                 </button>
               </div>
             </div>
@@ -711,7 +679,7 @@ export default function PluginsPlatformPage() {
                           </span>
                         </div>
                         <p className="mt-1.5 text-xs leading-5 text-[var(--muted-foreground)]">
-                          {plugin.description || '独立沙箱桌面插件'}
+                          {plugin.description}
                         </p>
                       </div>
                     </div>
@@ -727,7 +695,7 @@ export default function PluginsPlatformPage() {
                       }`}
                     >
                       <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform ${
                           plugin.enabled
                             ? 'translate-x-[18px] bg-[var(--background)]'
                             : 'translate-x-1 bg-white'
@@ -738,7 +706,7 @@ export default function PluginsPlatformPage() {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-4">
                     <div className="flex flex-wrap gap-1.5">
-                      {runtimeTags(plugin).map((tag) => (
+                      {runtimeTags(plugin, locale).map((tag) => (
                         <span
                           key={tag}
                           className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]"
@@ -754,11 +722,11 @@ export default function PluginsPlatformPage() {
                           onClick={() => router.push(`/plugins?open=${encodeURIComponent(plugin.id)}`)}
                           className="rounded-lg bg-[var(--foreground)] px-3.5 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90"
                         >
-                          打开
+                          {t.btnOpen}
                         </button>
                       )}
                       {plugin.enabled && plugin.ui?.surface === 'widget' && (
-                        <span className="text-[11px] font-medium text-emerald-500">● 悬浮运行中</span>
+                        <span className="text-[11px] font-medium text-emerald-500">{t.widgetRunning}</span>
                       )}
                       {plugin.previous && (
                         <button
@@ -767,7 +735,7 @@ export default function PluginsPlatformPage() {
                           onClick={() => void handleRollback(plugin)}
                           className="rounded-lg border border-[var(--card-border)] px-2.5 py-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                         >
-                          回退
+                          {t.btnRollback}
                         </button>
                       )}
                       <button
@@ -776,7 +744,7 @@ export default function PluginsPlatformPage() {
                         onClick={() => void handleUninstall(plugin)}
                         className="rounded-lg px-2.5 py-1 text-xs text-[var(--muted-foreground)] hover:text-rose-400"
                       >
-                        卸载
+                        {t.btnUninstall}
                       </button>
                     </div>
                   </div>
@@ -787,73 +755,82 @@ export default function PluginsPlatformPage() {
         </section>
       )}
 
-      {/* TAB 2: Discover */}
       {tab === 'discover' && (
         <section className="space-y-5">
           <div className="grid gap-4 md:grid-cols-2">
-            {filteredCatalog.map((item) => (
-              <article
-                key={item.id}
-                className="flex flex-col justify-between gap-5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 transition-colors hover:border-[var(--foreground)]/20"
-              >
-                <div className="flex items-start gap-3.5">
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]">
-                    <span className="material-icons-round text-xl">
-                      {pluginIconName(item.id, item.ui?.icon, item.ui?.surface)}
+            {filteredCatalog.map((item) => {
+              const hasUpdate = Boolean(item.installed && item.installedVersion && item.installedVersion !== item.version);
+              return (
+                <article
+                  key={item.id}
+                  className="flex flex-col justify-between gap-5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 transition-colors hover:border-[var(--foreground)]/20"
+                >
+                  <div className="flex items-start gap-3.5">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]">
+                      <span className="material-icons-round text-xl">
+                        {pluginIconName(item.id, item.ui?.icon, item.ui?.surface)}
+                      </span>
                     </span>
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="truncate text-sm font-semibold tracking-tight text-[var(--foreground)]">{item.name}</h2>
-                      <span className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
-                        v{item.version}
-                      </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-sm font-semibold tracking-tight text-[var(--foreground)]">{item.name}</h2>
+                        <span className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                          v{item.version}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-5 text-[var(--muted-foreground)]">{item.description}</p>
                     </div>
-                    <p className="mt-1.5 text-xs leading-5 text-[var(--muted-foreground)]">{item.description}</p>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-4">
-                  <div className="flex flex-wrap gap-1.5">
-                    {runtimeTags(item).map((tag) => (
-                      <span
-                        key={tag}
-                        className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]"
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-4">
+                    <div className="flex flex-wrap gap-1.5">
+                      {runtimeTags(item, locale).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                    {hasUpdate ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleInstallFromPath(item.sourcePath, item.name)}
+                        className="rounded-lg bg-[var(--foreground)] px-3.5 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 disabled:opacity-50"
                       >
-                        {tag}
-                      </span>
-                    ))}
+                        {t.btnUpdateTo} v{item.version}
+                      </button>
+                    ) : item.installed ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (item.ui?.surface === 'widget') setTab('installed');
+                          else router.push(`/plugins?open=${encodeURIComponent(item.id)}`);
+                        }}
+                        className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]"
+                      >
+                        {item.ui?.surface === 'widget' ? t.btnInstalled : t.btnOpen}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleInstallFromPath(item.sourcePath, item.name)}
+                        className="rounded-lg bg-[var(--foreground)] px-4 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 disabled:opacity-50"
+                      >
+                        {t.btnInstall}
+                      </button>
+                    )}
                   </div>
-                  {item.installed ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (item.ui?.surface === 'widget') setTab('installed');
-                        else router.push(`/plugins?open=${encodeURIComponent(item.id)}`);
-                      }}
-                      className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]"
-                    >
-                      {item.ui?.surface === 'widget' ? '已安装' : '打开'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleInstallFromPath(item.sourcePath, item.name)}
-                      className="rounded-lg bg-[var(--foreground)] px-4 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 disabled:opacity-50"
-                    >
-                      安装
-                    </button>
-                  )}
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
 
           <div className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6">
-            <h3 className="text-sm font-semibold tracking-tight text-[var(--foreground)]">从本地目录导入第三方插件包</h3>
-            <p className="mt-1 text-xs text-[var(--muted-foreground)]">
-              支持包含 Python / Node / C++ 二进制 / Java / .NET 后端的完整插件目录，系统会自动校验 SHA-256 完整性。
-            </p>
+            <h3 className="text-sm font-semibold tracking-tight text-[var(--foreground)]">{t.importTitle}</h3>
+            <p className="mt-1 text-xs text-[var(--muted-foreground)]">{t.importDesc}</p>
             <div className="mt-3.5 flex flex-wrap gap-2">
               <input
                 type="text"
@@ -868,22 +845,19 @@ export default function PluginsPlatformPage() {
                 onClick={() => void handleInstallFromPath(localPath)}
                 className="rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
               >
-                校验并安装
+                {t.importBtn}
               </button>
             </div>
           </div>
         </section>
       )}
 
-      {/* TAB 3: Creator Mode v2 (Frontend + Polyglot Backend) */}
       {tab === 'creator' && (
         <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--card-border)] pb-5">
             <div>
-              <h2 className="text-base font-semibold tracking-tight text-[var(--foreground)]">Creator Mode · 插件工坊</h2>
-              <p className="mt-1 text-xs text-[var(--muted-foreground)]">
-                支持纯前端工具与自带 Python 3 / Node.js 原生后端的复合插件，自动打包校验并实时热挂载。
-              </p>
+              <h2 className="text-base font-semibold tracking-tight text-[var(--foreground)]">{t.creatorTitle}</h2>
+              <p className="mt-1 text-xs text-[var(--muted-foreground)]">{t.creatorDesc}</p>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {Object.entries(CREATOR_TEMPLATES).map(([key, tpl]) => (
@@ -897,7 +871,7 @@ export default function PluginsPlatformPage() {
                       : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                   }`}
                 >
-                  {tpl.label}
+                  {locale === 'en' ? tpl.labelEn : tpl.labelZh}
                 </button>
               ))}
             </div>
@@ -905,7 +879,7 @@ export default function PluginsPlatformPage() {
 
           <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block text-xs">
-              <span className="font-medium text-[var(--muted-foreground)]">插件 ID</span>
+              <span className="font-medium text-[var(--muted-foreground)]">{t.creatorId}</span>
               <input
                 type="text"
                 value={creatorId}
@@ -914,7 +888,7 @@ export default function PluginsPlatformPage() {
               />
             </label>
             <label className="block text-xs">
-              <span className="font-medium text-[var(--muted-foreground)]">插件名称</span>
+              <span className="font-medium text-[var(--muted-foreground)]">{t.creatorName}</span>
               <input
                 type="text"
                 value={creatorName}
@@ -923,32 +897,32 @@ export default function PluginsPlatformPage() {
               />
             </label>
             <label className="block text-xs">
-              <span className="font-medium text-[var(--muted-foreground)]">挂载形态</span>
+              <span className="font-medium text-[var(--muted-foreground)]">{t.creatorSurface}</span>
               <select
                 value={creatorSurface}
                 onChange={(e) => setCreatorSurface(e.target.value === 'widget' ? 'widget' : 'workspace')}
                 className="mt-1.5 w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none focus:border-[var(--foreground)]/30"
               >
-                <option value="widget">悬浮胶囊（Floating Widget）</option>
-                <option value="workspace">独立工作台（Workspace）</option>
+                <option value="widget">{t.surfaceWidget}</option>
+                <option value="workspace">{t.surfaceWorkspace}</option>
               </select>
             </label>
             <label className="block text-xs">
-              <span className="font-medium text-[var(--muted-foreground)]">原生后端运行时</span>
+              <span className="font-medium text-[var(--muted-foreground)]">{t.creatorBackend}</span>
               <select
                 value={creatorBackendRuntime}
                 onChange={(e) => setCreatorBackendRuntime((e.target.value as '' | 'python3' | 'node') || '')}
                 className="mt-1.5 w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none focus:border-[var(--foreground)]/30"
               >
-                <option value="">仅前端（无后端）</option>
-                <option value="python3">Python 3 进程</option>
-                <option value="node">Node.js 进程</option>
+                <option value="">{t.creatorBackendNone}</option>
+                <option value="python3">{t.creatorBackendPy}</option>
+                <option value="node">{t.creatorBackendNode}</option>
               </select>
             </label>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-3.5 text-xs">
-            <span className="font-medium text-[var(--muted-foreground)]">声明权限：</span>
+            <span className="font-medium text-[var(--muted-foreground)]">{t.creatorPerms}</span>
             {['module-storage', 'read-cues', 'lan-sync', 'power-control', 'local-llm', 'native-backend'].map((perm) => (
               <label key={perm} className="inline-flex items-center gap-1.5 text-[var(--foreground)]">
                 <input
@@ -963,9 +937,7 @@ export default function PluginsPlatformPage() {
 
           <div className={`mt-5 grid gap-4 ${creatorBackendRuntime ? 'lg:grid-cols-2' : ''}`}>
             <label className="block text-xs">
-              <span className="font-medium text-[var(--muted-foreground)]">
-                前端视图（index.html · 内置 SDK v2.0）
-              </span>
+              <span className="font-medium text-[var(--muted-foreground)]">{t.creatorFrontendCode}</span>
               <textarea
                 value={creatorHtml}
                 onChange={(e) => setCreatorHtml(e.target.value)}
@@ -977,7 +949,7 @@ export default function PluginsPlatformPage() {
             {creatorBackendRuntime && (
               <label className="block text-xs">
                 <span className="font-medium text-[var(--muted-foreground)]">
-                  原生后端代码（{creatorBackendRuntime === 'python3' ? 'backend/server.py' : 'backend/server.js'}）
+                  {t.creatorBackendCode} ({creatorBackendRuntime === 'python3' ? 'backend/server.py' : 'backend/server.js'})
                 </span>
                 <textarea
                   value={creatorBackendCode}
@@ -996,7 +968,7 @@ export default function PluginsPlatformPage() {
               onClick={() => void handleCreatePlugin()}
               className="rounded-xl bg-[var(--foreground)] px-5 py-2.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 disabled:opacity-50"
             >
-              {busy ? '正在打包并挂载…' : '生成并立即挂载'}
+              {busy ? t.creatorSubmitting : t.creatorSubmit}
             </button>
           </div>
         </section>
