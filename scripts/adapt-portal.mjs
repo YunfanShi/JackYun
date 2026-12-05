@@ -21,6 +21,24 @@ const version = JSON.parse(await readFile(join(root, 'website-version.json'), 'u
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid pinned website version');
 const panel = (await readFile(join(root, 'overlays/desktop-platform-panel.tsx'), 'utf8')).replace('__WEBSITE_VERSION__', version);
 await writeFile(join(portal, 'src/components/settings/desktop-platform-panel.tsx'), panel);
+for (const [source, target] of [
+  ['desktop-packages-panel.tsx', 'src/components/settings/desktop-packages-panel.tsx'],
+  ['desktop-workspace-panel.tsx', 'src/components/settings/desktop-workspace-panel.tsx'],
+  ['desktop-cue-image-backup.tsx', 'src/components/settings/desktop-cue-image-backup.tsx'],
+  ['desktop-cue-images.tsx', 'src/components/modules/schedule/desktop-cue-images.tsx'],
+]) {
+  await writeFile(join(portal, target), await readFile(join(root, 'overlays', source)));
+}
+const schedulePath = join(portal, 'src/components/modules/schedule/schedule-control.tsx');
+let schedule = await readFile(schedulePath, 'utf8');
+const cueImport = "import DesktopCueImages from './desktop-cue-images';";
+if (!schedule.includes(cueImport)) {
+  const importAnchor = "import MobileCueCard from './mobile-cue-card';";
+  const cueAnchor = '          <div className={`${styles.touchStudyOnly} md:hidden`}><MobileCueCard cue={current}';
+  if (schedule.split(importAnchor).length !== 2 || schedule.split(cueAnchor).length !== 2) throw new Error('The upstream CUE study layout changed; review the image overlay.');
+  schedule = schedule.replace(importAnchor, `${importAnchor}\n${cueImport}`).replace(cueAnchor, `          {process.env.NEXT_PUBLIC_JACKYUN_DESKTOP === '1' && <DesktopCueImages key={current.id} cueId={current.id} />}\n${cueAnchor}`);
+  await writeFile(schedulePath, schedule);
+}
 const configPath = join(portal, 'next.config.ts');
 let config = await readFile(configPath, 'utf8');
 const tracing = '  outputFileTracingRoot: process.cwd(), // JackYun desktop overlay';

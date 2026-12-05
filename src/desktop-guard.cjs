@@ -4,6 +4,8 @@
 // for WebView storage, while a per-launch secret gates requests to that origin.
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { handleCueImages } = require('./cue-image-api.cjs');
+const { handlePackages } = require('./package-api.cjs');
 const secret = process.env.JACKYUN_DESKTOP_SECRET;
 const port = Number(process.env.PORT);
 if (!/^[a-f0-9]{64}$/.test(secret || '') || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -49,5 +51,7 @@ http.Server.prototype.emit = function(event, ...args) {
   if (sessions.length !== 1 || !tokenMatches(sessions[0].slice('jackyun_desktop_session='.length))) {
     deny(response); return true;
   }
+  if (url.pathname === '/__desktop/cue-images') { handleCueImages(request, response); return true; }
+  if (url.pathname === '/__desktop/packages') { handlePackages(request, response); return true; }
   return originalEmit.call(this, event, ...args);
 };

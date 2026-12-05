@@ -1,0 +1,376 @@
+'use strict';
+
+const { createHash, randomUUID } = require('node:crypto');
+const { cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
+const { dirname, isAbsolute, join, normalize, relative, resolve, sep } = require('node:path');
+
+const DESKTOP_CORE_VERSION = '0.1.0';
+const validId = /^[a-z][a-z0-9-]{0,63}$/;
+const validVersion = /^\d+\.\d+\.\d+$/;
+const validHash = /^[a-f0-9]{64}$/;
+const validKinds = new Set(['portal', 'module']);
+
+function compareSemver(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function isSafeRelativePath(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return false;
+  if (isAbsolute(filePath) || filePath.includes('\\') || filePath === 'manifest.json') return false;
+  if (normalize(filePath) !== filePath) return false;
+  return !filePath.split('/').some((part) => !part || part === '.' || part === '..');
+}
+
+function validateManifest(manifest, options = {}) {
+  const desktopVersion = options.desktopVersion || DESKTOP_CORE_VERSION;
+  if (
+    !manifest ||
+    manifest.format !== 1 ||
+    !validId.test(manifest.id) ||
+    !validVersion.test(manifest.version) ||
+    !manifest.files ||
+    Array.isArray(manifest.files) ||
+    typeof manifest.files !== 'object' ||
+    !Object.keys(manifest.files).length
+  ) {
+    throw new Error('Invalid package manifest');
+  }
+  if (manifest.name !== undefined && (typeof manifest.name !== 'string' || !manifest.name.trim() || manifest.name.length > 100)) {
+    throw new Error('Invalid package name');
+  }
+  const kind = manifest.kind === undefined ? 'module' : manifest.kind;
+  if (!validKinds.has(kind)) throw new Error('Invalid package kind');
+  if (manifest.minDesktopVersion !== undefined) {
+    if (!validVersion.test(manifest.minDesktopVersion)) throw new Error('Invalid minDesktopVersion');
+    if (compareSemver(desktopVersion, manifest.minDesktopVersion) < 0) {
+      throw new Error(`Incompatible package: requires desktop >= ${manifest.minDesktopVersion}, current is ${desktopVersion}`);
+    }
+  }
+  if (manifest.maxDesktopVersion !== undefined) {
+    if (!validVersion.test(manifest.maxDesktopVersion)) throw new Error('Invalid maxDesktopVersion');
+    if (compareSemver(desktopVersion, manifest.maxDesktopVersion) > 0) {
+      throw new Error(`Incompatible package: requires desktop <= ${manifest.maxDesktopVersion}, current is ${desktopVersion}`);
+    }
+  }
+  for (const [filePath, hash] of Object.entries(manifest.files)) {
+    if (!isSafeRelativePath(filePath) || !validHash.test(hash)) {
+      throw new Error('Invalid package file');
+    }
+  }
+  if (manifest.entry !== undefined) {
+    if (!isSafeRelativePath(manifest.entry) || !Object.prototype.hasOwnProperty.call(manifest.files, manifest.entry)) {
+      throw new Error('Invalid package entry');
+    }
+  } else if (kind === 'portal') {
+    throw new Error('Portal package requires an entry file');
+  }
+}
+
+async function verifyFile(root, filePath, expected) {
+  const parts = filePath.split('/');
+  let current = root;
+  for (let i = 0; i < parts.length; i += 1) {
+    current = join(current, parts[i]);
+    const info = await lstat(current);
+    if (info.isSymbolicLink() || (i < parts.length - 1 ? !info.isDirectory() : !info.isFile())) {
+      throw new Error('Package contains an invalid file');
+    }
+  }
+  const digest = createHash('sha256').update(await readFile(current)).digest('hex');
+  if (digest !== expected) throw new Error(`Package checksum mismatch: ${filePath}`);
+  return current;
+}
+
+async function writeState(root, id, state) {
+  const dir = join(root, id);
+  const temp = join(dir, `.state-${randomUUID()}`);
+  try {
+    await writeFile(temp, JSON.stringify(state, null, 2), { flag: 'wx' });
+    await rename(temp, join(dir, 'state.json'));
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+async function readState(root, id) {
+  return JSON.parse(await readFile(join(root, id, 'state.json'), 'utf8'));
+}
+
+async function installPackage(store, source, options = {}) {
+  const root = resolve(store);
+  const packageRoot = resolve(source);
+  if (root === packageRoot || packageRoot.startsWith(root + sep) || root.startsWith(packageRoot + sep)) {
+    throw new Error('Package and store must be separate');
+  }
+  const manifestPath = join(packageRoot, 'manifest.json');
+  const manifestStat = await lstat(manifestPath);
+  if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) throw new Error('Invalid manifest file');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  validateManifest(manifest, options);
+  const dir = join(root, manifest.id);
+  const versions = join(dir, 'versions');
+  await mkdir(versions, { recursive: true });
+  const lock = join(dir, '.install-lock');
+  await mkdir(lock);
+  const stage = join(versions, `.stage-${randomUUID()}`);
+  const target = join(versions, manifest.version);
+  try {
+    await mkdir(stage);
+    for (const [filePath, hash] of Object.entries(manifest.files)) {
+      const input = await verifyFile(packageRoot, filePath, hash);
+      const output = join(stage, filePath);
+      await mkdir(dirname(output), { recursive: true });
+      await cp(input, output, { errorOnExist: true, force: false });
+      await verifyFile(stage, filePath, hash);
+    }
+    await writeFile(join(stage, 'manifest.json'), JSON.stringify(manifest, null, 2), { flag: 'wx' });
+    // A version is immutable. Do not replace files referenced by a previous state.
+    await mkdir(target);
+    await rm(target, { recursive: true });
+    await rename(stage, target);
+    let previous = null;
+    let enabled = true;
+    try {
+      const oldState = await readState(root, manifest.id);
+      previous = oldState.active || null;
+      if (typeof oldState.enabled === 'boolean') enabled = oldState.enabled;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const nextState = {
+      active: manifest.version,
+      previous,
+      enabled,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeState(root, manifest.id, nextState);
+    return {
+      id: manifest.id,
+      name: manifest.name || manifest.id,
+      kind: manifest.kind || 'module',
+      version: manifest.version,
+      previous,
+      enabled,
+      entry: manifest.entry || null,
+    };
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+    await rm(lock, { recursive: true, force: true });
+  }
+}
+
+async function rollbackPackage(store, id, options = {}) {
+  if (!validId.test(id)) throw new Error('Invalid package id');
+  const root = resolve(store);
+  const dir = join(root, id);
+  const lock = join(dir, '.install-lock');
+  await mkdir(lock);
+  try {
+    const state = await readState(root, id);
+    if (!validVersion.test(state.active) || !validVersion.test(state.previous || '')) {
+      throw new Error('No previous version available');
+    }
+    const previousDir = join(dir, 'versions', state.previous);
+    const manifest = JSON.parse(await readFile(join(previousDir, 'manifest.json'), 'utf8'));
+    validateManifest(manifest, options);
+    if (manifest.id !== id || manifest.version !== state.previous) {
+      throw new Error('Previous package is invalid');
+    }
+    for (const [filePath, hash] of Object.entries(manifest.files)) {
+      await verifyFile(previousDir, filePath, hash);
+    }
+    const next = {
+      active: state.previous,
+      previous: state.active,
+      enabled: typeof state.enabled === 'boolean' ? state.enabled : true,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeState(root, id, next);
+    return { active: next.active, previous: next.previous };
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
+}
+
+async function setPackageEnabled(store, id, enabled) {
+  if (!validId.test(id)) throw new Error('Invalid package id');
+  if (typeof enabled !== 'boolean') throw new Error('Invalid enabled flag');
+  if (id === 'jackyun-portal' && !enabled) {
+    throw new Error('Cannot disable active portal package; use reset to bundled instead');
+  }
+  const root = resolve(store);
+  const dir = join(root, id);
+  const lock = join(dir, '.install-lock');
+  await mkdir(lock);
+  try {
+    const state = await readState(root, id);
+    const next = { ...state, enabled, updatedAt: new Date().toISOString() };
+    await writeState(root, id, next);
+    return { id, active: next.active, previous: next.previous || null, enabled: next.enabled };
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
+}
+
+async function uninstallPackage(store, id, options = {}) {
+  if (!validId.test(id)) throw new Error('Invalid package id');
+  if (id === 'jackyun-portal' && !options.allowPortalReset) {
+    throw new Error('Cannot uninstall portal directly; use reset-portal to return to bundled version');
+  }
+  const root = resolve(store);
+  const dir = join(root, id);
+  const info = await lstat(dir).catch(() => null);
+  if (!info || !info.isDirectory()) throw new Error('Package is not installed');
+  const lock = join(dir, '.install-lock');
+  await mkdir(lock);
+  try {
+    await rm(dir, { recursive: true, force: true });
+    return { id, uninstalled: true };
+  } finally {
+    await rm(lock, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function listPackages(store) {
+  const root = resolve(store);
+  const entries = await readdir(root, { withFileTypes: true }).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const items = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !validId.test(entry.name)) continue;
+    const id = entry.name;
+    let state;
+    try {
+      state = await readState(root, id);
+    } catch {
+      continue;
+    }
+    if (!state || !validVersion.test(state.active || '')) continue;
+    let manifest = {};
+    try {
+      manifest = JSON.parse(await readFile(join(root, id, 'versions', state.active, 'manifest.json'), 'utf8'));
+    } catch {
+      // Keep minimal info if manifest unreadable
+    }
+    const versionEntries = await readdir(join(root, id, 'versions'), { withFileTypes: true }).catch(() => []);
+    const versions = versionEntries
+      .filter((v) => v.isDirectory() && validVersion.test(v.name))
+      .map((v) => v.name)
+      .sort(compareSemver)
+      .reverse();
+    items.push({
+      id,
+      name: manifest.name || id,
+      kind: manifest.kind || 'module',
+      active: state.active,
+      previous: validVersion.test(state.previous || '') ? state.previous : null,
+      enabled: typeof state.enabled === 'boolean' ? state.enabled : true,
+      entry: manifest.entry || null,
+      minDesktopVersion: manifest.minDesktopVersion || null,
+      maxDesktopVersion: manifest.maxDesktopVersion || null,
+      versions,
+      updatedAt: state.updatedAt || null,
+    });
+  }
+  items.sort((a, b) => (a.id === 'jackyun-portal' ? -1 : b.id === 'jackyun-portal' ? 1 : a.id.localeCompare(b.id)));
+  return items;
+}
+
+async function resolveActivePortal(store, options = {}) {
+  const root = resolve(store);
+  let state;
+  try {
+    state = await readState(root, 'jackyun-portal');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!state || !validVersion.test(state.active || '')) return null;
+  const dir = join(root, 'jackyun-portal', 'versions', state.active);
+  const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+  validateManifest(manifest, options);
+  if (manifest.id !== 'jackyun-portal' || manifest.version !== state.active || manifest.kind !== 'portal') {
+    throw new Error('Active portal package metadata is invalid');
+  }
+  const entry = manifest.entry || 'server.js';
+  const entryPath = join(dir, entry);
+  const entryInfo = await lstat(entryPath);
+  if (!entryInfo.isFile() || entryInfo.isSymbolicLink()) {
+    throw new Error('Active portal entry is missing');
+  }
+  return {
+    version: state.active,
+    previous: validVersion.test(state.previous || '') ? state.previous : null,
+    dir,
+    entry,
+  };
+}
+
+async function walkFiles(baseDir, currentDir, list) {
+  const entries = await readdir(currentDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === '.DS_Store' || /^\.env(?:\.|$)/.test(entry.name) || entry.name === 'manifest.json') continue;
+    const full = join(currentDir, entry.name);
+    const info = await lstat(full);
+    if (info.isSymbolicLink()) continue;
+    if (info.isDirectory()) {
+      await walkFiles(baseDir, full, list);
+    } else if (info.isFile()) {
+      const rel = relative(baseDir, full).split(sep).join('/');
+      list.push({ full, rel });
+    }
+  }
+}
+
+async function createPackageFromDir(sourceDir, outDir, meta) {
+  const src = resolve(sourceDir);
+  const dest = resolve(outDir);
+  if (src === dest || dest.startsWith(src + sep) || src.startsWith(dest + sep)) {
+    throw new Error('Source and output package directories must be separate');
+  }
+  await rm(dest, { recursive: true, force: true });
+  await mkdir(dest, { recursive: true });
+  const filesList = [];
+  await walkFiles(src, src, filesList);
+  const files = {};
+  for (const item of filesList) {
+    const outPath = join(dest, item.rel);
+    await mkdir(dirname(outPath), { recursive: true });
+    await cp(item.full, outPath, { force: true });
+    files[item.rel] = createHash('sha256').update(await readFile(outPath)).digest('hex');
+  }
+  const manifest = {
+    format: 1,
+    id: meta.id,
+    name: meta.name || meta.id,
+    version: meta.version,
+    kind: meta.kind || 'module',
+    ...(meta.entry ? { entry: meta.entry } : {}),
+    ...(meta.minDesktopVersion ? { minDesktopVersion: meta.minDesktopVersion } : {}),
+    ...(meta.maxDesktopVersion ? { maxDesktopVersion: meta.maxDesktopVersion } : {}),
+    files,
+  };
+  validateManifest(manifest, { desktopVersion: meta.desktopVersion || DESKTOP_CORE_VERSION });
+  await writeFile(join(dest, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  return { outDir: dest, manifest, fileCount: Object.keys(files).length };
+}
+
+module.exports = {
+  DESKTOP_CORE_VERSION,
+  compareSemver,
+  validateManifest,
+  installPackage,
+  rollbackPackage,
+  setPackageEnabled,
+  uninstallPackage,
+  listPackages,
+  resolveActivePortal,
+  createPackageFromDir,
+};

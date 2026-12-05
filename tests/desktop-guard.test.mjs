@@ -5,6 +5,10 @@ import { createServer } from 'node:net';
 import http from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPackageFromDir } from '../src/package-store.mjs';
 
 const guard = fileURLToPath(new URL('../src/desktop-guard.cjs', import.meta.url));
 const secret = 'a'.repeat(64);
@@ -14,8 +18,9 @@ test('desktop server requires its session and rejects cross-origin requests', as
   await new Promise((resolve) => reservation.listen(0, '127.0.0.1', resolve));
   const port = reservation.address().port;
   await new Promise((resolve) => reservation.close(resolve));
+  const dataDir = await mkdtemp(join(tmpdir(), 'guard-data-'));
   const child = spawn(process.execPath, ['--require', guard, '-e', "require('node:http').createServer((req,res)=>res.end('private')).listen(Number(process.env.PORT),'127.0.0.1')"], {
-    env: { ...process.env, JACKYUN_DESKTOP_SECRET: secret, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dataDir, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
     const [output] = await Promise.race([once(child.stdout, 'data'), new Promise((_, reject) => setTimeout(() => reject(new Error('server startup timeout')), 5000))]);
@@ -32,5 +37,36 @@ test('desktop server requires its session and rejects cross-origin requests', as
     const badHost = await new Promise((resolve, reject) => { const req = http.get(`${base}/api/data`, { headers: { cookie, host: `localhost:${port}` } }, (response) => { response.resume(); resolve(response.statusCode); }); req.on('error', reject); });
     assert.equal(badHost, 403);
     assert.equal((await fetch(`${base}/api/data`, { headers: { cookie: `${cookie}; ${cookie}` } })).status, 403);
-  } finally { child.kill(); }
+    const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
+    const send = (body, headers = {}) => fetch(`${base}/__desktop/cue-images`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    assert.equal((await send({ action: 'backup' })).status, 403);
+    assert.equal((await send({ action: 'add', cueId: 'cue-1', dataUrl: image }, { cookie })).status, 200);
+    const list = await (await send({ action: 'list', cueId: 'cue-1' }, { cookie })).json();
+    assert.equal(list.result[0].dataUrl, image);
+    const backup = await (await send({ action: 'backup' }, { cookie })).json();
+    assert.equal(backup.result.images.length, 1);
+    const raw = JSON.stringify({ schemaVersion: 1, cues: [{ id: 'c1', prompt: 'Question', subjectName: 'Math', unit: '1' }] });
+    const saved = await (await send({ action: 'workspace-save', raw }, { cookie })).json();
+    assert.equal(saved.result.cueCount, 1);
+    const recovered = await (await send({ action: 'workspace-read', id: saved.result.id }, { cookie })).json();
+    assert.equal(recovered.result, raw);
+
+    // Packages API: gated by session cookie, supports install/list/uninstall and restart signal
+    const sendPkg = (body, headers = {}) => fetch(`${base}/__desktop/packages`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    assert.equal((await sendPkg({ action: 'list' })).status, 403);
+    const pkgSrc = join(dataDir, 'tmp-src');
+    const pkgOut = join(dataDir, 'tmp-pkg');
+    await mkdir(pkgSrc, { recursive: true });
+    await writeFile(join(pkgSrc, 'entry.mjs'), 'export default 1;');
+    await createPackageFromDir(pkgSrc, pkgOut, { id: 'sample-api', name: 'Sample API', version: '1.0.0', kind: 'module', entry: 'entry.mjs', minDesktopVersion: '0.1.0' });
+    const installed = await (await sendPkg({ action: 'install', sourcePath: pkgOut }, { cookie })).json();
+    assert.equal(installed.result.id, 'sample-api');
+    const overview = await (await sendPkg({ action: 'list' }, { cookie })).json();
+    assert.equal(overview.result.packages.length, 1);
+    assert.equal((await sendPkg({ action: 'uninstall', id: 'sample-api' }, { cookie })).status, 200);
+    const restartSignal = once(child.stdout, 'data');
+    assert.equal((await sendPkg({ action: 'restart-portal' }, { cookie })).status, 200);
+    const [signalOut] = await Promise.race([restartSignal, new Promise((_, reject) => setTimeout(() => reject(new Error('restart signal timeout')), 2000))]);
+    assert.match(String(signalOut), /JACKYUN_DESKTOP_RESTART_PORTAL/);
+  } finally { child.kill(); await once(child, 'exit'); await rm(dataDir, { recursive: true, force: true }); }
 });

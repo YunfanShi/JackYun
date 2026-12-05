@@ -24,6 +24,16 @@ await mkdir(join(resources, 'runtime'), { recursive: true });
 await cp(standalone, join(resources, 'portal'), { recursive: true, filter: (path) => !/^\.env(?:\.|$)/.test(basename(path)) });
 await cp(join(portal, '.next', 'static'), join(resources, 'portal', '.next', 'static'), { recursive: true });
 await cp(join(portal, 'public'), join(resources, 'portal', 'public'), { recursive: true });
-await cp(join(desktop, 'src', 'desktop-guard.cjs'), join(resources, 'portal', 'desktop-guard.cjs'));
+for (const file of [
+  'desktop-guard.cjs',
+  'cue-image-api.cjs',
+  'cue-image-store.cjs',
+  'workspace-store.cjs',
+  'package-store.cjs',
+  'package-api.cjs',
+  'portal-control.cjs',
+]) {
+  await cp(join(desktop, 'src', file), join(resources, 'portal', file));
+}
 await cp(nodeBinary, join(resources, 'runtime', 'node'));
 console.log('Prepared standalone portal and Node runtime. Environment files were not copied.');

@@ -7,7 +7,9 @@
     "adapt:portal": "node scripts/adapt-portal.mjs",
     "build:portal": "node scripts/build-portal.mjs",
     "prepare:portal": "node scripts/prepare-portal.mjs",
+    "pack:portal": "node scripts/pack-portal.mjs",
     "test": "node --test tests/*.test.mjs",
+    "test:cue-images-ui": "node tests/cue-images.browser.cjs",
     "dev": "tauri dev",
     "build": "tauri build"
   },
