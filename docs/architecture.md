@@ -17,4 +17,4 @@ Tauri plugins are native integrations registered by the application; they do not
 
 ## Open implementation risks
 
-Local server authentication and port reservation need to be resolved before personal data is used. The WebView's local origin must remain stable across updates. Next.js server and assets need to be switched as one consistent version. Existing standalone output can be stale; a new production build is required before making a release. Each application's license and isolation model must be reviewed before distributing it.
+The local server now uses a per-launch session and validates request origins. This does not isolate other processes running as the same user; keep sensitive data out of this prototype. The WebView's local origin must remain stable across updates. Next.js server and assets need to be switched as one consistent version. Existing standalone output can be stale; a new production build is required before making a release. Each application's license and isolation model must be reviewed before distributing it.

@@ -1,4 +1,4 @@
-use std::{net::{TcpListener, TcpStream}, process::{Child, Command, Stdio}, sync::Mutex, thread, time::Duration};
+use std::{fs::File, io::{BufRead, BufReader, Read}, net::TcpListener, process::{Child, Command, Stdio}, sync::{mpsc, Mutex}, thread, time::{Duration, Instant}};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const PORT: u16 = 45817;
@@ -12,28 +12,40 @@ impl Drop for Portal {
 fn main() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            // A fixed origin preserves WebView storage. Never attach to an unknown existing service.
             let address = format!("127.0.0.1:{PORT}");
-            let listener = TcpListener::bind(&address).map_err(|_| format!("Local port {PORT} is already in use; refusing to open an unknown service."))?;
+            let listener = TcpListener::bind(&address).map_err(|_| format!("Local port {PORT} is already in use."))?;
             drop(listener);
+            let mut random = [0u8; 32];
+            File::open("/dev/urandom")?.read_exact(&mut random)?;
+            let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
             let resources = app.path().resource_dir()?.join("resources");
             let server = resources.join("portal").join("server.js");
+            let guard = resources.join("portal").join("desktop-guard.cjs");
             let runtime = resources.join("runtime").join("node");
-            let mut child = Command::new(runtime).arg(server).current_dir(resources.join("portal"))
+            let mut child = Command::new(runtime).arg("--require").arg(guard).arg(server).current_dir(resources.join("portal"))
                 .env("HOSTNAME", "127.0.0.1").env("PORT", PORT.to_string())
                 .env("NODE_ENV", "production").env("JACKYUN_DESKTOP", "1")
+                .env("JACKYUN_DESKTOP_SECRET", &secret)
                 .env("NEXT_PUBLIC_SUPABASE_URL", "https://offline.invalid")
                 .env("NEXT_PUBLIC_SUPABASE_ANON_KEY", "desktop-preview")
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-            let mut ready = false;
-            for _ in 0..200 {
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+            let stdout = child.stdout.take().ok_or("Cannot read portal startup status")?;
+            let (sender, receiver) = mpsc::channel();
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    match line { Ok(line) if line == "JACKYUN_DESKTOP_READY" => { let _ = sender.send(()); }, Ok(_) => (), Err(_) => break }
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                if receiver.try_recv().is_ok() { break; }
                 if let Some(status) = child.try_wait()? { return Err(format!("Portal exited during startup: {status}").into()); }
-                if TcpStream::connect(&address).is_ok() { ready = true; break; }
+                if Instant::now() >= deadline { let _ = child.kill(); let _ = child.wait(); return Err("Portal startup timed out".into()); }
                 thread::sleep(Duration::from_millis(100));
             }
-            if !ready { let _ = child.kill(); let _ = child.wait(); return Err("Portal startup timed out".into()); }
             app.manage(Portal(Mutex::new(child)));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(format!("http://{address}/dashboard").parse()?))
+            let url = format!("http://{address}/__desktop_bootstrap?token={secret}");
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("JackYun Desktop").inner_size(1280.0, 850.0)
                 .on_navigation(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(PORT))
                 .build()?;
