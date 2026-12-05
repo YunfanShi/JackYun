@@ -23,6 +23,7 @@ const panel = (await readFile(join(root, 'overlays/desktop-platform-panel.tsx'),
 await writeFile(join(portal, 'src/components/settings/desktop-platform-panel.tsx'), panel);
 for (const [source, target] of [
   ['desktop-sql-panel.tsx', 'src/components/settings/desktop-sql-panel.tsx'],
+  ['desktop-lan-panel.tsx', 'src/components/settings/desktop-lan-panel.tsx'],
   ['desktop-packages-panel.tsx', 'src/components/settings/desktop-packages-panel.tsx'],
   ['desktop-diagnostics-panel.tsx', 'src/components/settings/desktop-diagnostics-panel.tsx'],
   ['desktop-workspace-panel.tsx', 'src/components/settings/desktop-workspace-panel.tsx'],

@@ -31,6 +31,7 @@ for (const file of [
   'workspace-store.cjs',
   'learning-db.cjs',
   'sql-api.cjs',
+  'lan-sync.cjs',
   'package-signing.cjs',
   'package-store.cjs',
   'package-api.cjs',

@@ -130,6 +130,12 @@ export default function DesktopPackagesPanel() {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(msg.body || {}),
             });
+          } else if (msg.channel === 'lan') {
+            response = await fetch(`/__desktop/v1/modules/${currentModuleId}/lan`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(msg.body || {}),
+            });
           } else if (msg.channel === 'health') {
             response = await fetch('/__desktop/v1/health');
           } else {

@@ -12,7 +12,7 @@ const validVersion = /^\d+\.\d+\.\d+$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
 const validCapabilities = new Set(['portal', 'ui', 'storage']);
-const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics']);
+const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync']);
 
 function compareSemver(a, b) {
   const pa = a.split('.').map(Number);

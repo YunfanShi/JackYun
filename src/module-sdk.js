@@ -46,7 +46,7 @@
   }
 
   window.JackYunDesktop = Object.freeze({
-    sdkVersion: '1.1.0',
+    sdkVersion: '1.2.0',
     sandboxed: true,
     storage: Object.freeze({
       list: function () {
@@ -68,6 +68,14 @@
       },
       stats: function () {
         return callHost('cues', { action: 'stats' });
+      },
+    }),
+    lan: Object.freeze({
+      status: function () {
+        return callHost('lan', { action: 'status' });
+      },
+      broadcast: function (channel, payload) {
+        return callHost('lan', { action: 'broadcast', channel: channel, payload: payload });
       },
     }),
     system: Object.freeze({

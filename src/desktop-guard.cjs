@@ -9,6 +9,7 @@ const { handlePackages } = require('./package-api.cjs');
 const { handleModuleRequest } = require('./module-runtime.cjs');
 const { handleDiagnostics, handleHealth } = require('./system-api.cjs');
 const { handleSqlApi } = require('./sql-api.cjs');
+const { handleLanApi } = require('./lan-sync.cjs');
 const { handleUnifiedStorage } = require('./unified-backup.cjs');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -91,6 +92,10 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (url.pathname === '/__desktop/v1/sql') {
     handleSqlApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/lan') {
+    handleLanApi(request, response);
     return true;
   }
   if (url.pathname === '/__desktop/v1/sdk.js') {

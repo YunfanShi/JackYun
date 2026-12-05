@@ -44,4 +44,17 @@ const cueExplorer = await createPackageFromDir(join(desktop, 'examples/cue-explo
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 
-console.log(`Packed sample modules:\n- ${v1.outDir}\n- ${v2.outDir}\n- ${cueExplorer.outDir}`);
+const lanMusic = await createPackageFromDir(join(desktop, 'examples/lan-music-sync'), join(outRoot, 'lan-music-sync-1.0.0'), {
+  id: 'lan-music-sync',
+  name: '局域网同步音乐控制台',
+  description: '基于 SDK v1.2.0 与 lan-sync 权限，向同 Wi-Fi 手机/平板广播同步音乐播放与进度。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage'],
+  permissions: ['module-storage', 'lan-sync'],
+  ui: { title: '局域网同步音乐控制台', entry: 'index.html' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
+console.log(`Packed sample modules:\n- ${v1.outDir}\n- ${v2.outDir}\n- ${cueExplorer.outDir}\n- ${lanMusic.outDir}`);
