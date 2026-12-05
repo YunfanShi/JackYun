@@ -36,6 +36,7 @@ for (const file of [
   'package-store.cjs',
   'package-api.cjs',
   'plugin-platform.cjs',
+  'power-api.cjs',
   'remote-updater.cjs',
   'portal-control.cjs',
   'module-runtime.cjs',

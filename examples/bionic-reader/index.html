@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bionic Reader</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: #09090b; color: #f4f4f5;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 18px; border-radius: 16px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: #09090b; border: 1px solid rgba(255,255,255,0.08); }
+    button {
+      border: 0; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 500;
+      cursor: pointer; background: transparent; color: #8b8b94;
+    }
+    button.active, button.primary { background: #f4f4f5; color: #09090b; font-weight: 600; }
+    button.ghost { border: 1px solid rgba(255,255,255,0.1); color: #e4e4e7; }
+    .grid { display: grid; gap: 16px; grid-template-columns: 1fr 1.25fr; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+    textarea {
+      width: 100%; min-height: 440px; border-radius: 16px; padding: 18px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+      color: #e4e4e7; font-size: 14px; line-height: 1.7; resize: vertical; outline: none;
+    }
+    textarea:focus { border-color: rgba(255,255,255,0.24); }
+    .reader {
+      min-height: 440px; border-radius: 16px; padding: 26px 28px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+      color: #a1a1aa; line-height: 1.85; font-size: 17px; white-space: pre-wrap;
+    }
+    .reader b { color: #f4f4f5; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="bar">
+      <div>
+        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Bionic Reading Studio</div>
+        <div style="font-size:11px;color:#8b8b94;margin-top:2px;">替代 Bionic · 雅思阅读与 A-Level 英文文献仿生速读工作台</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+        <div class="seg" id="strengthSeg">
+          <button type="button" data-s="0.35">轻度</button>
+          <button type="button" data-s="0.48" class="active">标准</button>
+          <button type="button" data-s="0.62">强效</button>
+        </div>
+        <div class="seg" id="sizeSeg">
+          <button type="button" data-sz="15">小</button>
+          <button type="button" data-sz="17" class="active">中</button>
+          <button type="button" data-sz="20">大</button>
+        </div>
+        <button id="saveBtn" class="ghost" type="button">保存到本地</button>
+      </div>
+    </div>
+    <div class="grid">
+      <textarea id="input" placeholder="粘贴任意英文文章、IELTS Reading 真题或 A-Level 讲义…"></textarea>
+      <div id="output" class="reader"></div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var input = document.getElementById('input');
+      var output = document.getElementById('output');
+      var saveBtn = document.getElementById('saveBtn');
+      var strength = 0.48;
+      var sample = "Bionic Reading guides the eyes through text with artificial fixation points. As a result, the reader is only focusing on the highlighted initial letters and lets the brain center complete the word.\n\nPaste your IELTS Reading passage or A-Level Physics / Computer Science notes on the left to start deep-focus speed reading immediately.";
+
+      function escapeHtml(str) {
+        return str.replace(/[&<>"]/g, function (c) {
+          return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+        });
+      }
+
+      function renderBionic() {
+        var text = input.value || sample;
+        var html = escapeHtml(text).replace(/\b([A-Za-z]{2,})\b/g, function (word) {
+          var boldLen = Math.max(1, Math.min(word.length - 1, Math.ceil(word.length * strength)));
+          return '<b>' + word.slice(0, boldLen) + '</b>' + word.slice(boldLen);
+        });
+        output.innerHTML = html;
+      }
+
+      input.addEventListener('input', renderBionic);
+      document.querySelectorAll('#strengthSeg button').forEach(function (btn) {
+        btn.onclick = function () {
+          strength = Number(btn.getAttribute('data-s'));
+          document.querySelectorAll('#strengthSeg button').forEach(function (b) { b.classList.toggle('active', b === btn); });
+          renderBionic();
+        };
+      });
+      document.querySelectorAll('#sizeSeg button').forEach(function (btn) {
+        btn.onclick = function () {
+          output.style.fontSize = btn.getAttribute('data-sz') + 'px';
+          document.querySelectorAll('#sizeSeg button').forEach(function (b) { b.classList.toggle('active', b === btn); });
+        };
+      });
+      saveBtn.onclick = function () {
+        window.JackYunDesktop.storage.set('last_article', input.value).then(function () {
+          saveBtn.textContent = '已保存';
+          setTimeout(function () { saveBtn.textContent = '保存到本地'; }, 1400);
+        });
+      };
+
+      window.JackYunDesktop.storage.get('last_article').then(function (res) {
+        if (res && typeof res.value === 'string' && res.value.trim()) input.value = res.value;
+        else input.value = sample;
+        renderBionic();
+      }).catch(function () {
+        input.value = sample;
+        renderBionic();
+      });
+    })();
+  </script>
+</body>
+</html>

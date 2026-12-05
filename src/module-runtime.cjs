@@ -7,6 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { DESKTOP_CORE_VERSION, resolveActiveModule } = require('./package-store.cjs');
 const { openLearningDb } = require('./learning-db.cjs');
 const { defaultLanHub } = require('./lan-sync.cjs');
+const { defaultPowerController } = require('./power-api.cjs');
 
 const MAX_STORAGE_REQUEST = 2 * 1024 * 1024;
 const MAX_VALUE_BYTES = 1024 * 1024;
@@ -245,6 +246,43 @@ function handleModuleLan(request, response, moduleId, dataDir) {
   });
 }
 
+function handleModulePower(request, response, moduleId, dataDir) {
+  if (
+    request.method !== 'POST' ||
+    !(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')
+  ) {
+    return sendJson(response, 400, { error: '请求格式无效' });
+  }
+  const chunks = [];
+  let bytes = 0;
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= 8192) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (bytes > 8192) return sendJson(response, 413, { error: '请求体过大' });
+    void (async () => {
+      try {
+        const store = join(dataDir, 'packages');
+        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
+        const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
+        if (!perms.includes('power-control')) {
+          return sendJson(response, 403, { error: '该模块未声明 power-control 防休眠权限' });
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (body.action === 'status') return sendJson(response, 200, { result: defaultPowerController.status() });
+        if (body.action === 'start') return sendJson(response, 200, { result: defaultPowerController.start(body.minutes) });
+        if (body.action === 'stop') return sendJson(response, 200, { result: defaultPowerController.stop() });
+        return sendJson(response, 400, { error: '不支持的防休眠操作' });
+      } catch (error) {
+        return sendJson(response, 400, { error: error instanceof Error ? error.message : '防休眠操作失败' });
+      }
+    })();
+  });
+}
+
 function handleModuleRequest(request, response, url) {
   const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR;
   if (!dataDir) return sendJson(response, 500, { error: '桌面数据目录未初始化' });
@@ -263,6 +301,9 @@ function handleModuleRequest(request, response, url) {
   }
   if (subPath === 'lan') {
     return handleModuleLan(request, response, moduleId, dataDir);
+  }
+  if (subPath === 'power') {
+    return handleModulePower(request, response, moduleId, dataDir);
   }
   if (request.method !== 'GET') {
     return sendJson(response, 405, { error: '只支持 GET 读取模块资源' });

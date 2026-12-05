@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Keep Awake</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: transparent;
+      color: #f4f4f5;
+      user-select: none;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 999px;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09);
+      font-size: 11px; color: #d4d4d8;
+    }
+    .dot { width: 6px; height: 6px; border-radius: 999px; background: #71717a; }
+    .dot.on { background: #34d399; }
+    .state {
+      margin: 14px 0 12px;
+      font-size: 28px; font-weight: 600; letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums; text-align: center;
+    }
+    .sub { text-align: center; font-size: 11px; color: #8b8b94; margin-bottom: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+    button {
+      border: 1px solid rgba(255,255,255,0.1); border-radius: 9px;
+      padding: 7px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+      background: #1a1a1f; color: #e4e4e7;
+    }
+    button:hover { border-color: rgba(255,255,255,0.24); }
+    .primary { width: 100%; background: #f4f4f5; color: #09090b; border-color: #f4f4f5; padding: 9px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <span class="pill"><span id="dot" class="dot"></span><span id="statusLabel">Standby</span></span>
+    <span style="font-size:11px;color:#71717a;">macOS caffeinate</span>
+  </div>
+  <div id="state" class="state">已关闭</div>
+  <div id="sub" class="sub">替代 Amphetamine · 防止学习或下载时息屏休眠</div>
+  <div class="grid">
+    <button type="button" data-min="30">30m</button>
+    <button type="button" data-min="60">1h</button>
+    <button type="button" data-min="120">2h</button>
+    <button type="button" data-min="0">无限</button>
+  </div>
+  <button id="toggleBtn" class="primary" type="button">开启防休眠</button>
+  <script>
+    (function () {
+      var info = { active: false, remainingSec: null, indefinite: false };
+      var dot = document.getElementById('dot');
+      var statusLabel = document.getElementById('statusLabel');
+      var stateEl = document.getElementById('state');
+      var subEl = document.getElementById('sub');
+      var toggleBtn = document.getElementById('toggleBtn');
+
+      function fmt(sec) {
+        var m = Math.floor(sec / 60);
+        var s = sec % 60;
+        return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+      }
+
+      function render() {
+        dot.className = 'dot' + (info.active ? ' on' : '');
+        statusLabel.textContent = info.active ? 'Awake' : 'Standby';
+        if (!info.active) {
+          stateEl.textContent = '已关闭';
+          toggleBtn.textContent = '开启防休眠（无限）';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Awake Off', running: false }, '*');
+        } else if (info.indefinite || info.remainingSec === null) {
+          stateEl.textContent = '∞ 常亮中';
+          toggleBtn.textContent = '停止防休眠';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Awake ∞', running: true }, '*');
+        } else {
+          var t = fmt(info.remainingSec);
+          stateEl.textContent = t;
+          toggleBtn.textContent = '停止防休眠';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: t + ' Awake', running: true }, '*');
+        }
+      }
+
+      function refresh() {
+        window.JackYunDesktop.power.status().then(function (res) {
+          info = res || { active: false };
+          render();
+        }).catch(function (e) {
+          subEl.textContent = e.message;
+        });
+      }
+
+      document.querySelectorAll('button[data-min]').forEach(function (btn) {
+        btn.onclick = function () {
+          var min = Number(btn.getAttribute('data-min') || 0);
+          window.JackYunDesktop.power.start(min).then(function (res) {
+            info = res;
+            render();
+          }).catch(function (e) { subEl.textContent = e.message; });
+        };
+      });
+
+      toggleBtn.onclick = function () {
+        var p = info.active ? window.JackYunDesktop.power.stop() : window.JackYunDesktop.power.start(0);
+        p.then(function (res) { info = res; render(); }).catch(function (e) { subEl.textContent = e.message; });
+      };
+
+      setInterval(function () {
+        if (info.active && typeof info.remainingSec === 'number' && info.remainingSec > 0) {
+          info.remainingSec -= 1;
+          render();
+          if (info.remainingSec === 0) refresh();
+        }
+      }, 1000);
+      refresh();
+    })();
+  </script>
+</body>
+</html>

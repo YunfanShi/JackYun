@@ -65,6 +65,8 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/cues`;
         } else if (msg.channel === 'lan') {
           url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/lan`;
+        } else if (msg.channel === 'power') {
+          url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/power`;
         } else if (msg.channel === 'health') {
           url = '/__desktop/v1/health';
           method = 'GET';
