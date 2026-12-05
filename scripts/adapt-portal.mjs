@@ -65,7 +65,25 @@ if (!rootLayout.includes('<DesktopBootSplash />')) {
   }
   rootLayout = rootLayout.replace(themeAnchor, `<DesktopBootSplash />${themeAnchor}`);
 }
+const defaultThemeAnchor = "var s=localStorage.getItem('jackyun_theme'),t=s==='gray'||s==='dark'?s:'light'";
+if (rootLayout.includes(defaultThemeAnchor)) {
+  rootLayout = rootLayout.replace(
+    defaultThemeAnchor,
+    "var s=localStorage.getItem('jackyun_theme'),t=s==='light'||s==='gray'||s==='dark'?s:'dark'",
+  );
+}
 await writeFile(rootLayoutPath, rootLayout);
+
+// 2c. Hide guest-mode login warning banner in Desktop Settings (Desktop is local-first)
+const guestBannerAnchor = '{isGuest && <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#f9ab00]/40';
+let settingsLatest = await readFile(settings, 'utf8');
+if (settingsLatest.includes(guestBannerAnchor)) {
+  settingsLatest = settingsLatest.replace(
+    guestBannerAnchor,
+    '{isGuest && process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== \'1\' && <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#f9ab00]/40',
+  );
+  await writeFile(settings, settingsLatest);
+}
 
 // 3. Patch /schedule CUE images + SQLite primary bridge
 const schedulePath = join(portal, 'src/components/modules/schedule/schedule-control.tsx');

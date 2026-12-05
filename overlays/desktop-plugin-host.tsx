@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import DesktopPluginSdkFrame, { type DesktopPluginRecord } from './desktop-plugin-sdk-frame';
 
@@ -10,18 +10,43 @@ export const OPEN_PLUGIN_LAUNCHER_EVENT = 'jackyun-open-plugin-launcher';
 function FloatingWidgetCard({ plugin }: { plugin: DesktopPluginRecord }) {
   const [expanded, setExpanded] = useState(false);
   const [badge, setBadge] = useState<{ text: string; running?: boolean }>({
-    text: plugin.ui?.title || plugin.name,
+    text: plugin.id.includes('pomodoro') ? '25:00 Focus' : plugin.ui?.title || plugin.name,
     running: false,
   });
 
+  // Split badge like "24:47 Focus" into tabular time + muted label (DeepSeek Harness pill style)
+  const parts = badge.text.match(/^(\d{2}:\d{2})\s+(.+)$/);
+
   return (
-    <div className="pointer-events-auto flex flex-col items-end gap-2">
+    <div className="pointer-events-auto relative flex flex-col items-end">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="group flex items-center gap-2.5 rounded-xl border border-white/[0.11] bg-[#16161a]/92 px-4 py-2 text-zinc-100 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-all hover:border-white/[0.22] hover:bg-[#1c1c21]"
+        title={`点击${expanded ? '收起' : '展开'} ${plugin.name}`}
+      >
+        {badge.running && (
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
+        )}
+        {parts ? (
+          <>
+            <span className="font-mono text-[15px] font-medium tracking-[-0.02em] text-[#f4f4f5] tabular-nums">
+              {parts[1]}
+            </span>
+            <span className="text-[11px] font-medium text-[#8b8b94]">{parts[2]}</span>
+          </>
+        ) : (
+          <span className="text-xs font-medium tracking-tight text-[#f4f4f5]">{badge.text}</span>
+        )}
+      </button>
+
+      {/* Keep iframe mounted so timers/state survive collapsing to pill */}
       <div
-        className={`overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111113]/95 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-2xl transition-all duration-200 ${
-          expanded ? 'h-[268px] w-[280px] opacity-100 scale-100' : 'pointer-events-none h-0 w-0 opacity-0 scale-95'
+        className={`mt-2 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111113]/96 shadow-[0_28px_72px_rgba(0,0,0,0.6)] backdrop-blur-2xl transition-all duration-200 origin-top-right ${
+          expanded ? 'h-[262px] w-[288px] opacity-100 scale-100' : 'pointer-events-none h-0 w-0 opacity-0 scale-95'
         }`}
       >
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-3.5 py-2 text-xs text-zinc-300">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-2 text-xs text-zinc-300">
           <span className="truncate font-medium tracking-tight">{plugin.name}</span>
           <button
             type="button"
@@ -33,23 +58,10 @@ function FloatingWidgetCard({ plugin }: { plugin: DesktopPluginRecord }) {
         </div>
         <DesktopPluginSdkFrame
           plugin={plugin}
-          className="h-[232px] w-full border-0 bg-transparent"
+          className="h-[226px] w-full border-0 bg-transparent"
           onWidgetBadge={setBadge}
         />
       </div>
-
-      <button
-        type="button"
-        onClick={() => setExpanded((prev) => !prev)}
-        className="group flex items-center gap-2.5 rounded-xl border border-white/[0.12] bg-[#141417]/92 px-3.5 py-2 text-xs font-medium text-zinc-100 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-all hover:border-white/[0.22] hover:bg-[#1a1a1f]"
-        title={`点击${expanded ? '收起' : '展开'} ${plugin.name}`}
-      >
-        <span
-          className={`h-1.5 w-1.5 rounded-full ${badge.running ? 'animate-pulse bg-emerald-400' : 'bg-zinc-500'}`}
-          aria-hidden="true"
-        />
-        <span className="font-mono text-[13px] tracking-tight tabular-nums">{badge.text}</span>
-      </button>
     </div>
   );
 }
@@ -58,6 +70,8 @@ export default function DesktopPluginHost() {
   const router = useRouter();
   const [plugins, setPlugins] = useState<DesktopPluginRecord[]>([]);
   const [launcherOpen, setLauncherOpen] = useState(false);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const loadPlugins = useCallback(async () => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
@@ -98,6 +112,25 @@ export default function DesktopPluginHost() {
     };
   }, [loadPlugins]);
 
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      if (!dragRef.current) return;
+      setOffset({
+        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
+        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+      });
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
   if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return null;
 
   const activeWidgets = plugins.filter((p) => p.enabled && p.ui?.surface === 'widget');
@@ -117,11 +150,22 @@ export default function DesktopPluginHost() {
 
   return (
     <>
+      {/* Draggable Top-Right Floating Widget Dock (never collides with bottom-right AI FAB) */}
       {activeWidgets.length > 0 && (
         <div
           aria-label="桌面悬浮插件"
-          className="pointer-events-none fixed bottom-5 right-5 z-[65] flex flex-col items-end gap-2.5"
+          style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
+          className="pointer-events-none fixed right-6 top-[76px] z-[65] flex flex-col items-end gap-2"
         >
+          <div
+            onPointerDown={(e) => {
+              dragRef.current = { startX: e.clientX, startY: e.clientY, origX: offset.x, origY: offset.y };
+            }}
+            title="按住拖动悬浮组件位置"
+            className="pointer-events-auto flex cursor-grab items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-zinc-500 opacity-50 transition-opacity hover:opacity-100 active:cursor-grabbing"
+          >
+            <span>⋮⋮</span>
+          </div>
           {activeWidgets.map((widget) => (
             <FloatingWidgetCard key={`${widget.id}@${widget.version}`} plugin={widget} />
           ))}

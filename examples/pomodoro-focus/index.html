@@ -10,18 +10,11 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 12px;
+      padding: 14px;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
       background: transparent;
-      color: #f8fafc;
+      color: #f4f4f5;
       user-select: none;
-    }
-    .card {
-      border-radius: 18px;
-      padding: 14px;
-      background: linear-gradient(145deg, rgba(24, 24, 28, 0.92), rgba(15, 17, 23, 0.95));
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
     }
     .top {
       display: flex;
@@ -34,89 +27,92 @@
       align-items: center;
       gap: 6px;
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
       letter-spacing: 0.04em;
-      padding: 4px 10px;
+      padding: 3px 9px;
       border-radius: 999px;
-      background: rgba(255, 94, 91, 0.18);
-      color: #ff8e8b;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      color: #d4d4d8;
     }
-    .mode-pill.break {
-      background: rgba(52, 168, 83, 0.18);
-      color: #6ee7b7;
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: #a1a1aa;
     }
+    .dot.active { background: #34d399; }
     .sessions {
       font-size: 11px;
-      color: rgba(248, 250, 252, 0.6);
+      color: #71717a;
     }
     .clock {
-      margin: 12px 0 10px;
-      font-size: 40px;
-      font-weight: 700;
-      letter-spacing: -0.03em;
+      margin: 14px 0 14px;
+      font-size: 42px;
+      font-weight: 600;
+      letter-spacing: -0.04em;
       font-variant-numeric: tabular-nums;
       text-align: center;
+      color: #f4f4f5;
     }
     .controls {
       display: flex;
       gap: 8px;
-      justify-content: center;
     }
     button {
-      border: 0;
+      border: 1px solid rgba(255, 255, 255, 0.1);
       border-radius: 10px;
-      padding: 7px 14px;
+      padding: 8px 14px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      transition: transform 0.12s ease, opacity 0.15s ease;
+      transition: opacity 0.15s ease, border-color 0.15s ease;
+      background: #1a1a1f;
+      color: #e4e4e7;
     }
-    button:active { transform: scale(0.96); }
+    button:hover { border-color: rgba(255, 255, 255, 0.22); }
     .primary {
-      background: #ff5e5b;
-      color: #fff;
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
       flex: 1;
-    }
-    .primary.break { background: #34a853; }
-    .ghost {
-      background: rgba(255, 255, 255, 0.08);
-      color: #e2e8f0;
     }
     .presets {
       margin-top: 10px;
       display: flex;
       gap: 6px;
-      justify-content: center;
     }
     .preset {
-      padding: 4px 9px;
+      flex: 1;
+      padding: 5px 8px;
       font-size: 11px;
+      font-weight: 500;
       border-radius: 8px;
-      background: rgba(255, 255, 255, 0.05);
-      color: rgba(248, 250, 252, 0.72);
+      background: transparent;
+      border-color: rgba(255, 255, 255, 0.07);
+      color: #8b8b94;
     }
     .preset.active {
-      background: rgba(255, 255, 255, 0.16);
-      color: #fff;
+      background: rgba(255, 255, 255, 0.09);
+      border-color: rgba(255, 255, 255, 0.16);
+      color: #f4f4f5;
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="top">
-      <span id="modePill" class="mode-pill">🍅 Focus</span>
-      <span id="sessions" class="sessions">今日 0 轮</span>
-    </div>
-    <div id="clock" class="clock">25:00</div>
-    <div class="controls">
-      <button id="toggleBtn" class="primary" type="button">开始专注</button>
-      <button id="resetBtn" class="ghost" type="button">重置</button>
-    </div>
-    <div class="presets">
-      <button class="preset active" data-min="25" data-mode="focus" type="button">25m 专注</button>
-      <button class="preset" data-min="50" data-mode="focus" type="button">50m 深度</button>
-      <button class="preset" data-min="5" data-mode="break" type="button">5m 休息</button>
-    </div>
+  <div class="top">
+    <span class="mode-pill"><span id="dot" class="dot"></span><span id="modeLabel">Focus</span></span>
+    <span id="sessions" class="sessions">今日 0 轮</span>
+  </div>
+  <div id="clock" class="clock">25:00</div>
+  <div class="controls">
+    <button id="toggleBtn" class="primary" type="button">开始专注</button>
+    <button id="resetBtn" type="button">重置</button>
+  </div>
+  <div class="presets">
+    <button class="preset active" data-min="25" data-mode="focus" type="button">25m</button>
+    <button class="preset" data-min="50" data-mode="focus" type="button">50m</button>
+    <button class="preset" data-min="5" data-mode="break" type="button">5m Break</button>
   </div>
   <script>
     (function () {
@@ -128,7 +124,8 @@
       var completed = 0;
 
       var clockEl = document.getElementById('clock');
-      var modePill = document.getElementById('modePill');
+      var modeLabel = document.getElementById('modeLabel');
+      var dotEl = document.getElementById('dot');
       var sessionsEl = document.getElementById('sessions');
       var toggleBtn = document.getElementById('toggleBtn');
       var resetBtn = document.getElementById('resetBtn');
@@ -149,9 +146,8 @@
 
       function render() {
         clockEl.textContent = fmt(remainingSec);
-        modePill.textContent = mode === 'focus' ? '🍅 Focus' : '🌿 Break';
-        modePill.className = 'mode-pill' + (mode === 'break' ? ' break' : '');
-        toggleBtn.className = 'primary' + (mode === 'break' ? ' break' : '');
+        modeLabel.textContent = mode === 'focus' ? 'Focus' : 'Break';
+        dotEl.className = 'dot' + (running ? ' active' : '');
         toggleBtn.textContent = running ? '暂停' : (mode === 'focus' ? '开始专注' : '开始休息');
         sessionsEl.textContent = '今日 ' + completed + ' 轮';
         syncPill();

@@ -9,6 +9,8 @@
   --sidebar-border: rgba(255, 255, 255, 0.07);
   --muted-foreground: #8b8b94;
   --brand: #f4f4f5;
+  --brand-strong: #ffffff;
+  --accent: #f4f4f5;
 }
 
 :root[data-theme="gray"] {
@@ -20,17 +22,21 @@
   --sidebar-border: rgba(255, 255, 255, 0.08);
   --muted-foreground: #9696a0;
   --brand: #f4f4f5;
+  --brand-strong: #ffffff;
+  --accent: #f4f4f5;
 }
 
 :root[data-theme="light"] {
   --background: #fafafa;
   --foreground: #09090b;
   --card: #ffffff;
-  --card-border: rgba(9, 9, 11, 0.08);
+  --card-border: rgba(9, 9, 11, 0.09);
   --sidebar-bg: #f4f4f5;
   --sidebar-border: rgba(9, 9, 11, 0.07);
   --muted-foreground: #71717a;
   --brand: #18181b;
+  --brand-strong: #09090b;
+  --accent: #18181b;
 }
 
 body {
@@ -40,9 +46,9 @@ body {
   letter-spacing: -0.008em;
 }
 
-/* Spacious, refined desktop workspace shell */
+/* Frosted glass Topbar & obsidian Sidebar */
 [data-portal-shell] header {
-  background: color-mix(in srgb, var(--background) 80%, transparent) !important;
+  background: color-mix(in srgb, var(--background) 82%, transparent) !important;
   backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
   border-bottom: 1px solid var(--sidebar-border) !important;
@@ -57,7 +63,7 @@ body {
   border-radius: 10px !important;
   font-size: 13px !important;
   font-weight: 500 !important;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease !important;
+  transition: background-color 140ms ease, color 140ms ease !important;
 }
 
 [data-portal-shell] .jy-nav-link:hover {
@@ -70,10 +76,38 @@ body {
   font-weight: 600 !important;
 }
 
-/* Remove cramped narrow look on wide desktop screens */
+/* Give Desktop Settings & main pages generous horizontal width — never squished */
 [data-portal-main] {
-  padding-left: clamp(1rem, 2.5vw, 2.25rem) !important;
-  padding-right: clamp(1rem, 2.5vw, 2.25rem) !important;
+  padding-left: clamp(1.25rem, 2.5vw, 2.25rem) !important;
+  padding-right: clamp(1.25rem, 2.5vw, 2.25rem) !important;
+}
+
+[data-portal-main] > .page-enter {
+  max-width: 1440px !important;
+}
+
+/* Slimmer Settings inner sidebar so options column has ample room */
+@media (min-width: 1024px) {
+  [data-portal-main] > .page-enter > .grid {
+    grid-template-columns: 216px minmax(0, 1fr) !important;
+    gap: 1.5rem !important;
+  }
+}
+
+/* Harmonize Settings nav active item with unified monochrome aesthetic */
+[data-portal-main] aside button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent) !important;
+  color: var(--foreground) !important;
+  font-weight: 600 !important;
+}
+
+/* Refined selects, inputs, and hairline cards across Settings */
+[data-portal-main] select,
+[data-portal-main] input[type="text"],
+[data-portal-main] input[type="number"],
+[data-portal-main] input[type="url"] {
+  border-color: var(--card-border);
+  border-radius: 10px;
 }
 
 /* Ultra-clean macOS scrollbars */
