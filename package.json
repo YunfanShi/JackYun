@@ -1,0 +1,15 @@
+{
+  "name": "jackyun-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "fetch:portal": "node scripts/fetch-portal.mjs",
+    "adapt:portal": "node scripts/adapt-portal.mjs",
+    "build:portal": "node scripts/build-portal.mjs",
+    "prepare:portal": "node scripts/prepare-portal.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2.0.0" }
+}

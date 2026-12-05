@@ -1,0 +1,28 @@
+import { cp, mkdir, rm, stat } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const portal = resolve(process.env.JACKYUN_PORTAL_DIR || join(desktop, 'website', 'jackyun-portal'));
+const resources = join(desktop, 'src-tauri', 'resources');
+const standalone = join(portal, '.next', 'standalone');
+const nodeBinary = process.env.JACKYUN_NODE_BINARY || process.execPath;
+if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('The prototype currently requires macOS on Apple silicon.');
+const libraries = spawnSync('otool', ['-L', nodeBinary], { encoding: 'utf8' });
+if (libraries.status !== 0) throw new Error('Could not inspect the selected Node binary.');
+if (libraries.stdout.split('\n').slice(1).some((line) => /^\s*(?!\/usr\/lib\/|\/System\/Library\/)(?:\/|@)/.test(line))) {
+  throw new Error('Node depends on non-system dynamic libraries. Set JACKYUN_NODE_BINARY to a self-contained macOS arm64 Node binary; Homebrew Node is not portable.');
+}
+for (const path of [join(standalone, 'server.js'), join(portal, '.next', 'static'), join(portal, 'public')]) {
+  await stat(path).catch(() => { throw new Error(`Missing ${path}. Run npm run build in jackyun-portal first.`); });
+}
+await rm(join(resources, 'portal'), { recursive: true, force: true });
+await rm(join(resources, 'runtime'), { recursive: true, force: true });
+await mkdir(join(resources, 'portal', '.next'), { recursive: true });
+await mkdir(join(resources, 'runtime'), { recursive: true });
+await cp(standalone, join(resources, 'portal'), { recursive: true, filter: (path) => !/^\.env(?:\.|$)/.test(basename(path)) });
+await cp(join(portal, '.next', 'static'), join(resources, 'portal', '.next', 'static'), { recursive: true });
+await cp(join(portal, 'public'), join(resources, 'portal', 'public'), { recursive: true });
+await cp(nodeBinary, join(resources, 'runtime', 'node'));
+console.log('Prepared standalone portal and Node runtime. Environment files were not copied.');

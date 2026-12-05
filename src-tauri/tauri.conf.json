@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "JackYun Desktop",
+  "version": "0.1.0",
+  "identifier": "top.jackyun.desktop",
+  "build": { "frontendDist": "../placeholder" },
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": true, "targets": ["app", "dmg"], "icon": ["icons/icon.png", "icons/icon.icns"], "resources": ["resources/portal", "resources/runtime"] }
+}
