@@ -41,6 +41,7 @@ for (const [overlayFile, target] of [
   ['desktop-sidebar-plugins.tsx', 'src/components/layout/desktop-sidebar-plugins.tsx'],
   ['desktop-boot-splash.tsx', 'src/components/layout/desktop-boot-splash.tsx'],
   ['desktop-design-system.css', 'src/app/desktop-design-system.css'],
+  ['desktop-preferences-panel.tsx', 'src/components/settings/cloud-preferences-panel.tsx'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
 ]) {
   await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
@@ -74,16 +75,41 @@ if (rootLayout.includes(defaultThemeAnchor)) {
 }
 await writeFile(rootLayoutPath, rootLayout);
 
-// 2c. Hide guest-mode login warning banner in Desktop Settings (Desktop is local-first)
-const guestBannerAnchor = '{isGuest && <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#f9ab00]/40';
+// 2c. Clean Desktop Settings: hide web-only categories (离线与PWA / 账户与安全 / 账户关联 / Companion扩展 / 兑换码), guest banner & web Products card
 let settingsLatest = await readFile(settings, 'utf8');
+const guestBannerAnchor = '{isGuest && <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#f9ab00]/40';
 if (settingsLatest.includes(guestBannerAnchor)) {
   settingsLatest = settingsLatest.replace(
     guestBannerAnchor,
-    '{isGuest && process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== \'1\' && <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#f9ab00]/40',
+    "{isGuest && process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1' && <div className=\"mb-5 flex flex-col gap-3 rounded-2xl border border-[#f9ab00]/40",
   );
-  await writeFile(settings, settingsLatest);
 }
+const visibleCatAnchor = "return categories.filter((item) => (item.id !== 'redemption' || redemptionVisible) &&";
+const desktopCatFilter = "return categories.filter((item) => (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1' || !['offline','account','connections','companion','redemption'].includes(item.id)) && (item.id !== 'redemption' || redemptionVisible) &&";
+if (settingsLatest.includes(visibleCatAnchor) && !settingsLatest.includes(desktopCatFilter)) {
+  settingsLatest = settingsLatest.replace(visibleCatAnchor, desktopCatFilter);
+}
+const productsCardAnchor = '<a href="/products" target="_blank" rel="noopener noreferrer" className="group mb-3 flex items-center gap-3 overflow-hidden rounded-2xl bg-[#101114] p-3 text-white shadow-[0_12px_30px_rgba(0,0,0,.16)] transition-transform hover:-translate-y-0.5">';
+if (settingsLatest.includes(productsCardAnchor) && !settingsLatest.includes('/* DESKTOP_HIDE_PRODUCTS */')) {
+  settingsLatest = settingsLatest.replace(
+    productsCardAnchor,
+    "{/* DESKTOP_HIDE_PRODUCTS */}{process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1' && " + productsCardAnchor,
+  ).replace(
+    'arrow_outward</span>\r\n        </a>',
+    'arrow_outward</span>\r\n        </a>}',
+  ).replace(
+    'arrow_outward</span>\n        </a>',
+    'arrow_outward</span>\n        </a>}',
+  );
+}
+const settingsSubtitleAnchor = "{isGuest ? '学习数据保存在当前设备；跨设备请使用本地分享 JSON。' : '学习数据保存在本机；可手动上传服务器备份，或用本地分享文件迁移到其他设备。'}";
+if (settingsLatest.includes(settingsSubtitleAnchor)) {
+  settingsLatest = settingsLatest.replace(
+    settingsSubtitleAnchor,
+    "{process.env.NEXT_PUBLIC_JACKYUN_DESKTOP === '1' ? '本地优先桌面应用 · 数据默认保存在本机 SQLite 与本地存储中。' : isGuest ? '学习数据保存在当前设备；跨设备请使用本地分享 JSON。' : '学习数据保存在本机；可手动上传服务器备份，或用本地分享文件迁移到其他设备。'}",
+  );
+}
+await writeFile(settings, settingsLatest);
 
 // 3. Patch /schedule CUE images + SQLite primary bridge
 const schedulePath = join(portal, 'src/components/modules/schedule/schedule-control.tsx');
@@ -140,24 +166,25 @@ const pluginHostImport = "import DesktopPluginHost from '@/components/layout/des
 if (!layout.includes(pluginHostImport)) {
   const layoutImportAnchor = "import FlyingTimer from '@/components/modules/floating-timer';";
   const layoutMountAnchor = '<FlyingTimer />';
-  const layoutAuthAnchor = 'export default async function PortalLayout({children}:{children:React.ReactNode}){\r\n  const supabase=await createClient();';
-  const layoutAuthAnchorLf = 'export default async function PortalLayout({children}:{children:React.ReactNode}){\n  const supabase=await createClient();';
   if (!layout.includes(layoutImportAnchor) || !layout.includes(layoutMountAnchor)) {
     throw new Error('The upstream PortalLayout changed; review DesktopPluginHost overlay.');
   }
   layout = layout
     .replace(layoutImportAnchor, `${layoutImportAnchor}\n${pluginHostImport}`)
     .replace(layoutMountAnchor, `${layoutMountAnchor}<DesktopPluginHost />`);
-  const offlineGuard = `export default async function PortalLayout({children}:{children:React.ReactNode}){\n  if(process.env.NEXT_PUBLIC_JACKYUN_DESKTOP==='1'&&!process.env.NEXT_PUBLIC_SUPABASE_URL){\n    return <PortalShell claims={null} claimsError={false} settings={[]} navigationUsage={[]} profile={null} betaEnrollment={null} featureSnapshot={null}>{children}</PortalShell>;\n  }\n  const supabase=await createClient();`;
-  if (layout.includes(layoutAuthAnchor)) {
-    layout = layout.replace(layoutAuthAnchor, offlineGuard);
-  } else if (layout.includes(layoutAuthAnchorLf)) {
-    layout = layout.replace(layoutAuthAnchorLf, offlineGuard);
-  } else {
-    throw new Error('The upstream PortalLayout auth anchor changed; review offline bypass.');
-  }
-  await writeFile(layoutPath, layout);
 }
+const oldOfflineCheck = "if(process.env.NEXT_PUBLIC_JACKYUN_DESKTOP==='1'&&!process.env.NEXT_PUBLIC_SUPABASE_URL)";
+const newOfflineCheck = "if(process.env.NEXT_PUBLIC_JACKYUN_DESKTOP==='1'&&(!process.env.NEXT_PUBLIC_SUPABASE_URL||process.env.NEXT_PUBLIC_SUPABASE_URL.includes('offline.invalid')))";
+if (layout.includes(oldOfflineCheck)) {
+  layout = layout.replace(oldOfflineCheck, newOfflineCheck);
+} else if (!layout.includes(newOfflineCheck)) {
+  const layoutAuthAnchor = 'export default async function PortalLayout({children}:{children:React.ReactNode}){\r\n  const supabase=await createClient();';
+  const layoutAuthAnchorLf = 'export default async function PortalLayout({children}:{children:React.ReactNode}){\n  const supabase=await createClient();';
+  const offlineGuard = `export default async function PortalLayout({children}:{children:React.ReactNode}){\n  ${newOfflineCheck}{\n    return <PortalShell claims={null} claimsError={false} settings={[]} navigationUsage={[]} profile={null} betaEnrollment={null} featureSnapshot={null}>{children}</PortalShell>;\n  }\n  const supabase=await createClient();`;
+  if (layout.includes(layoutAuthAnchor)) layout = layout.replace(layoutAuthAnchor, offlineGuard);
+  else if (layout.includes(layoutAuthAnchorLf)) layout = layout.replace(layoutAuthAnchorLf, offlineGuard);
+}
+await writeFile(layoutPath, layout);
 
 // 6. Patch src/components/auth/session-recovery.tsx: never nag with auth/network retry banners in Desktop mode
 const sessionRecoveryPath = join(portal, 'src/components/auth/session-recovery.tsx');

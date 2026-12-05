@@ -69,7 +69,7 @@ http.Server.prototype.emit = function (event, ...args) {
       'Set-Cookie': `jackyun_desktop_session=${secret}; HttpOnly; SameSite=Strict; Path=/`,
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
-      Location: '/dashboard',
+      Location: '/dashboard?jy_boot=1',
     });
     response.end();
     return true;
