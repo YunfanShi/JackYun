@@ -67,6 +67,10 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/lan`;
         } else if (msg.channel === 'power') {
           url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/power`;
+        } else if (msg.channel === 'ai') {
+          url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/ai`;
+        } else if (msg.channel === 'backend') {
+          url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/backend`;
         } else if (msg.channel === 'health') {
           url = '/__desktop/v1/health';
           method = 'GET';

@@ -14,15 +14,16 @@
     else entry.reject(new Error(msg.error || 'Desktop SDK request failed'));
   });
 
-  function callHost(channel, body) {
+  function callHost(channel, body, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var requestId = 'req-' + (++seq) + '-' + Date.now();
+      var ms = timeoutMs || (channel === 'ai' ? 120000 : channel === 'backend' ? 35000 : 15000);
       var timer = setTimeout(function () {
         if (pending[requestId]) {
           delete pending[requestId];
           reject(new Error('Desktop SDK request timed out'));
         }
-      }, 15000);
+      }, ms);
       pending[requestId] = {
         resolve: function (value) {
           clearTimeout(timer);
@@ -46,7 +47,7 @@
   }
 
   window.JackYunDesktop = Object.freeze({
-    sdkVersion: '1.3.0',
+    sdkVersion: '2.0.0',
     sandboxed: true,
     storage: Object.freeze({
       list: function () {
@@ -87,6 +88,34 @@
       },
       stop: function () {
         return callHost('power', { action: 'stop' });
+      },
+    }),
+    ai: Object.freeze({
+      discover: function (customPort) {
+        return callHost('ai', { action: 'discover', customPort: customPort || undefined }, 10000);
+      },
+      chat: function (params) {
+        return callHost('ai', Object.assign({ action: 'chat' }, params || {}), 120000);
+      },
+    }),
+    backend: Object.freeze({
+      status: function () {
+        return callHost('backend', { action: 'status' });
+      },
+      start: function () {
+        return callHost('backend', { action: 'start' });
+      },
+      stop: function () {
+        return callHost('backend', { action: 'stop' });
+      },
+      fetch: function (path, options) {
+        var opts = options || {};
+        return callHost('backend', {
+          action: 'fetch',
+          path: path || '/',
+          method: opts.method || 'GET',
+          body: opts.body,
+        });
       },
     }),
     system: Object.freeze({

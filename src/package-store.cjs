@@ -11,8 +11,9 @@ const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const validVersion = /^\d+\.\d+\.\d+$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
-const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command']);
-const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm']);
+const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command', 'backend']);
+const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm', 'native-backend']);
+const validBackendRuntimes = new Set(['node', 'python3', 'binary', 'java', 'dotnet']);
 
 function compareSemver(a, b) {
   const pa = a.split('.').map(Number);
@@ -97,6 +98,24 @@ function validateManifest(manifest, options = {}) {
       !Object.prototype.hasOwnProperty.call(manifest.files, manifest.ui.entry)
     ) {
       throw new Error('Invalid package ui configuration');
+    }
+  }
+  if (manifest.backend !== undefined) {
+    const b = manifest.backend;
+    if (
+      !b ||
+      typeof b !== 'object' ||
+      !validBackendRuntimes.has(b.runtime) ||
+      !isSafeRelativePath(b.entry) ||
+      !Object.prototype.hasOwnProperty.call(manifest.files, b.entry)
+    ) {
+      throw new Error('Invalid package backend configuration');
+    }
+    if (b.args !== undefined && (!Array.isArray(b.args) || b.args.length > 16 || b.args.some((a) => typeof a !== 'string' || a.length > 200))) {
+      throw new Error('Invalid package backend args');
+    }
+    if (b.healthPath !== undefined && (typeof b.healthPath !== 'string' || !b.healthPath.startsWith('/') || b.healthPath.length > 120)) {
+      throw new Error('Invalid package backend healthPath');
     }
   }
 }
@@ -275,6 +294,7 @@ async function installPackage(store, source, options = {}) {
       capabilities: manifest.capabilities || [],
       permissions: manifest.permissions || [],
       ui: manifest.ui || null,
+      backend: manifest.backend || null,
     };
   } finally {
     await rm(stage, { recursive: true, force: true });
@@ -404,6 +424,7 @@ async function listPackages(store) {
       capabilities,
       permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
       ui,
+      backend: manifest.backend && typeof manifest.backend === 'object' ? manifest.backend : null,
       mountUrl,
       minDesktopVersion: manifest.minDesktopVersion || null,
       maxDesktopVersion: manifest.maxDesktopVersion || null,
@@ -514,6 +535,7 @@ async function createPackageFromDir(sourceDir, outDir, meta) {
     ...(meta.capabilities ? { capabilities: meta.capabilities } : {}),
     ...(meta.permissions ? { permissions: meta.permissions } : {}),
     ...(meta.ui ? { ui: meta.ui } : {}),
+    ...(meta.backend ? { backend: meta.backend } : {}),
     ...(meta.minDesktopVersion ? { minDesktopVersion: meta.minDesktopVersion } : {}),
     ...(meta.maxDesktopVersion ? { maxDesktopVersion: meta.maxDesktopVersion } : {}),
     files,

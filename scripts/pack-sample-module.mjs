@@ -47,13 +47,27 @@ const bionicReader = await createPackageFromDir(join(desktop, 'examples/bionic-r
 const localLlm = await createPackageFromDir(join(desktop, 'examples/local-llm-studio'), join(outRoot, 'local-llm-studio-1.0.0'), {
   id: 'local-llm-studio',
   name: 'Local LLM Studio 本地模型台',
-  description: '轻量替代 LM Studio 界面。直连本机 Ollama / LM Studio / llama.cpp，内置 A-Level、IELTS、错题拆解预设。',
+  description: '由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp，完全免配置 CORS。',
   version: '1.0.0',
   kind: 'module',
   entry: 'index.html',
   capabilities: ['ui', 'storage'],
-  permissions: ['module-storage'],
+  permissions: ['module-storage', 'local-llm'],
   ui: { title: 'Local LLM Studio', entry: 'index.html', surface: 'workspace', icon: 'memory', category: 'ai' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
+const pythonEngine = await createPackageFromDir(join(desktop, 'examples/python-study-engine'), join(outRoot, 'python-study-engine-1.0.0'), {
+  id: 'python-study-engine',
+  name: 'Python Study Engine 原生后端',
+  description: '多语言后端兼容层示例：由桌面核心拉起独立 Python 3 进程处理 SM-2 记忆曲线与成绩统计。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage', 'backend'],
+  permissions: ['module-storage', 'native-backend'],
+  ui: { title: 'Python Study Engine', entry: 'index.html', surface: 'workspace', icon: 'terminal', category: 'study' },
+  backend: { runtime: 'python3', entry: 'backend/server.py', healthPath: '/health' },
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 

@@ -8,6 +8,8 @@ const { DESKTOP_CORE_VERSION, resolveActiveModule } = require('./package-store.c
 const { openLearningDb } = require('./learning-db.cjs');
 const { defaultLanHub } = require('./lan-sync.cjs');
 const { defaultPowerController } = require('./power-api.cjs');
+const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
+const { discoverLocalAi, chatLocalAi } = require('./local-ai-bridge.cjs');
 
 const MAX_STORAGE_REQUEST = 2 * 1024 * 1024;
 const MAX_VALUE_BYTES = 1024 * 1024;
@@ -283,6 +285,163 @@ function handleModulePower(request, response, moduleId, dataDir) {
   });
 }
 
+function handleModuleAi(request, response, moduleId, dataDir) {
+  if (
+    request.method !== 'POST' ||
+    !(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')
+  ) {
+    return sendJson(response, 400, { error: '请求格式无效' });
+  }
+  const chunks = [];
+  let bytes = 0;
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= 512 * 1024) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (bytes > 512 * 1024) return sendJson(response, 413, { error: 'AI 请求体过大' });
+    void (async () => {
+      try {
+        const store = join(dataDir, 'packages');
+        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
+        const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
+        if (!perms.includes('local-llm')) {
+          return sendJson(response, 403, { error: '该模块未声明 local-llm 本地模型权限' });
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (body.action === 'discover') {
+          const result = await discoverLocalAi(body.customPort);
+          return sendJson(response, 200, { result });
+        }
+        if (body.action === 'chat') {
+          const result = await chatLocalAi({
+            port: body.port,
+            protocol: body.protocol,
+            model: body.model,
+            messages: body.messages,
+            temperature: body.temperature,
+          });
+          return sendJson(response, 200, { result });
+        }
+        return sendJson(response, 400, { error: '不支持的本地 AI 操作' });
+      } catch (error) {
+        return sendJson(response, 400, { error: error instanceof Error ? error.message : '本地 AI 调用失败' });
+      }
+    })();
+  });
+}
+
+function handleModuleBackend(request, response, moduleId, dataDir, subPath) {
+  const chunks = [];
+  let bytes = 0;
+  let tooLarge = false;
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes > 2 * 1024 * 1024) {
+      tooLarge = true;
+      chunks.length = 0;
+      return;
+    }
+    if (!tooLarge) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (tooLarge) return sendJson(response, 413, { error: '后端请求体超过 2 MB 限制' });
+    void (async () => {
+      try {
+        const store = join(dataDir, 'packages');
+        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
+        const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
+        if (!perms.includes('native-backend')) {
+          return sendJson(response, 403, { error: '该模块未声明 native-backend 本地后端权限' });
+        }
+        const backendCfg = active.manifest.backend;
+        if (!backendCfg) {
+          return sendJson(response, 400, { error: '该模块未配置本地后端进程' });
+        }
+
+        if (subPath === 'backend') {
+          if (request.method !== 'POST') return sendJson(response, 405, { error: '请使用 POST 调用后端控制通道' });
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (body.action === 'status') {
+            return sendJson(response, 200, {
+              result: { ...defaultSidecarManager.status(moduleId), runtime: backendCfg.runtime, entry: backendCfg.entry },
+            });
+          }
+          if (body.action === 'start') {
+            await defaultSidecarManager.ensureStarted({
+              moduleId,
+              packageDir: active.dir,
+              backend: backendCfg,
+              dataDir,
+            });
+            return sendJson(response, 200, { result: defaultSidecarManager.status(moduleId) });
+          }
+          if (body.action === 'stop') {
+            const stopped = defaultSidecarManager.stop(moduleId);
+            return sendJson(response, 200, { result: { stopped } });
+          }
+          if (body.action === 'fetch') {
+            const rec = await defaultSidecarManager.ensureStarted({
+              moduleId,
+              packageDir: active.dir,
+              backend: backendCfg,
+              dataDir,
+            });
+            const targetPath = typeof body.path === 'string' && body.path.startsWith('/') ? body.path : '/';
+            const reqMethod = typeof body.method === 'string' ? body.method.toUpperCase() : 'GET';
+            const payloadBuf = body.body !== undefined ? Buffer.from(JSON.stringify(body.body), 'utf8') : null;
+            const proxied = await defaultSidecarManager.proxyRequest(rec, {
+              method: reqMethod,
+              targetPath,
+              headers: { 'content-type': 'application/json' },
+              bodyBuf: payloadBuf,
+            });
+            const rawText = proxied.body.toString('utf8');
+            let parsed = rawText;
+            if (proxied.contentType.includes('application/json')) {
+              try {
+                parsed = JSON.parse(rawText);
+              } catch {
+                // Keep raw text
+              }
+            }
+            return sendJson(response, 200, {
+              result: { status: proxied.status, contentType: proxied.contentType, data: parsed },
+            });
+          }
+          return sendJson(response, 400, { error: '不支持的后端控制操作' });
+        }
+
+        const rec = await defaultSidecarManager.ensureStarted({
+          moduleId,
+          packageDir: active.dir,
+          backend: backendCfg,
+          dataDir,
+        });
+        const targetPath = '/' + subPath.slice('backend/'.length);
+        const proxied = await defaultSidecarManager.proxyRequest(rec, {
+          method: request.method || 'GET',
+          targetPath,
+          headers: request.headers,
+          bodyBuf: chunks.length ? Buffer.concat(chunks) : null,
+        });
+        response.writeHead(proxied.status, {
+          'Content-Type': proxied.contentType,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        response.end(proxied.body);
+      } catch (error) {
+        return sendJson(response, 502, { error: error instanceof Error ? error.message : '插件后端代理失败' });
+      }
+    })();
+  });
+}
+
 function handleModuleRequest(request, response, url) {
   const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR;
   if (!dataDir) return sendJson(response, 500, { error: '桌面数据目录未初始化' });
@@ -304,6 +463,12 @@ function handleModuleRequest(request, response, url) {
   }
   if (subPath === 'power') {
     return handleModulePower(request, response, moduleId, dataDir);
+  }
+  if (subPath === 'ai') {
+    return handleModuleAi(request, response, moduleId, dataDir);
+  }
+  if (subPath === 'backend' || subPath.startsWith('backend/')) {
+    return handleModuleBackend(request, response, moduleId, dataDir, subPath);
   }
   if (request.method !== 'GET') {
     return sendJson(response, 405, { error: '只支持 GET 读取模块资源' });

@@ -13,6 +13,7 @@ const {
 } = require('./package-store.cjs');
 const { checkGitHubRelease, downloadAndInstallRemotePackage } = require('./remote-updater.cjs');
 const { discoverCatalog, createAndInstallPlugin } = require('./plugin-platform.cjs');
+const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
 
 const MAX_REQUEST = 512 * 1024;
 
@@ -216,10 +217,13 @@ function handlePackages(request, response) {
             break;
           }
           case 'toggle': {
-            result = await setPackageEnabled(store, body.id, Boolean(body.enabled));
+            const enabled = Boolean(body.enabled);
+            if (!enabled) defaultSidecarManager.stop(body.id);
+            result = await setPackageEnabled(store, body.id, enabled);
             break;
           }
           case 'rollback': {
+            defaultSidecarManager.stop(body.id);
             const rolled = await rollbackPackage(store, body.id, { desktopVersion });
             result = {
               id: body.id,
@@ -229,6 +233,7 @@ function handlePackages(request, response) {
             break;
           }
           case 'uninstall': {
+            defaultSidecarManager.stop(body.id);
             result = await uninstallPackage(store, body.id, { allowPortalReset: false });
             break;
           }

@@ -37,6 +37,8 @@ for (const file of [
   'package-api.cjs',
   'plugin-platform.cjs',
   'power-api.cjs',
+  'sidecar-runtime.cjs',
+  'local-ai-bridge.cjs',
   'remote-updater.cjs',
   'portal-control.cjs',
   'module-runtime.cjs',
