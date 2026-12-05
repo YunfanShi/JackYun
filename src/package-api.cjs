@@ -12,8 +12,9 @@ const {
   uninstallPackage,
 } = require('./package-store.cjs');
 const { checkGitHubRelease, downloadAndInstallRemotePackage } = require('./remote-updater.cjs');
+const { discoverCatalog, createAndInstallPlugin } = require('./plugin-platform.cjs');
 
-const MAX_REQUEST = 64 * 1024;
+const MAX_REQUEST = 512 * 1024;
 
 function send(response, status, data) {
   const body = JSON.stringify(data);
@@ -119,6 +120,22 @@ function handlePackages(request, response) {
               },
               packages,
             };
+            break;
+          }
+          case 'catalog': {
+            const catalog = await discoverCatalog(store);
+            result = { catalog };
+            break;
+          }
+          case 'create-plugin': {
+            const installed = await createAndInstallPlugin({
+              store,
+              dataDir,
+              desktopVersion,
+              security,
+              input: body.plugin,
+            });
+            result = { ...installed, restartRequired: false };
             break;
           }
           case 'set-security-policy': {

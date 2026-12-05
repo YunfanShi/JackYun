@@ -35,6 +35,7 @@ for (const file of [
   'package-signing.cjs',
   'package-store.cjs',
   'package-api.cjs',
+  'plugin-platform.cjs',
   'remote-updater.cjs',
   'portal-control.cjs',
   'module-runtime.cjs',
@@ -44,5 +45,14 @@ for (const file of [
 ]) {
   await cp(join(desktop, 'src', file), join(resources, 'portal', file));
 }
+await rm(join(resources, 'plugins'), { recursive: true, force: true });
+await mkdir(join(resources, 'plugins'), { recursive: true });
+const distPackagesDir = join(desktop, 'dist-packages');
+const { readdir } = await import('node:fs/promises');
+const distEntries = await readdir(distPackagesDir, { withFileTypes: true }).catch(() => []);
+for (const entry of distEntries) {
+  if (!entry.isDirectory() || entry.name.startsWith('jackyun-portal-')) continue;
+  await cp(join(distPackagesDir, entry.name), join(resources, 'plugins', entry.name), { recursive: true });
+}
 await cp(nodeBinary, join(resources, 'runtime', 'node'));
-console.log('Prepared standalone portal and Node runtime. Environment files were not copied.');
+console.log('Prepared standalone portal, bundled plugins, and Node runtime. Environment files were not copied.');

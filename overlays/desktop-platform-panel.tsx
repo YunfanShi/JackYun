@@ -36,15 +36,18 @@ export default function DesktopPlatformPanel() {
             本地优先的 Mac 桌面学习与插件平台 · 内置网页 v__WEBSITE_VERSION__ · 扩展 SDK v1.2.0
           </p>
         </div>
-        <div className="flex flex-wrap gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <a
+            href="/plugins"
+            className="rounded-xl bg-[#4285F4] px-3.5 py-1.5 font-semibold text-white shadow-sm hover:opacity-90"
+          >
+            打开开放能力平台 (/plugins) →
+          </a>
           <span className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[var(--muted-foreground)]">
             空源沙箱隔离
           </span>
           <span className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[var(--muted-foreground)]">
             SQLite WAL
-          </span>
-          <span className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[var(--muted-foreground)]">
-            LAN 实时协同
           </span>
         </div>
       </div>

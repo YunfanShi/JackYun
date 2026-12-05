@@ -11,7 +11,7 @@ const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const validVersion = /^\d+\.\d+\.\d+$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
-const validCapabilities = new Set(['portal', 'ui', 'storage']);
+const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command']);
 const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync']);
 
 function compareSemver(a, b) {
