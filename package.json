@@ -9,6 +9,7 @@
     "prepare:portal": "node scripts/prepare-portal.mjs",
     "pack:portal": "node scripts/pack-portal.mjs",
     "pack:companion": "node scripts/pack-companion.mjs",
+    "pack:dmg": "node scripts/build-dmg.mjs",
     "pack:sample": "node scripts/pack-sample-module.mjs",
     "create:plugin": "node scripts/create-plugin.mjs",
     "sign:package": "node scripts/sign-package.mjs",
