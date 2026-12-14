@@ -297,7 +297,7 @@
     return Boolean(el.closest(
       '[data-composer-body], [data-thread-scroll-footer], [data-app-shell-responsive-sidebar], '
       + '[data-app-shell-titlebar], [data-app-shell-main-titlebar], [data-app-shell-header-slot], '
-      + '[data-thread-user-message-navigation-content], [data-message-author-role="user"], [data-turn-role="user"], '
+      + '[data-message-author-role="user"], [data-turn-role="user"], '
       + 'nav, aside, header, form, #jackyun-ai-automation-overlay, #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain'
     ));
   }
@@ -329,7 +329,7 @@
     )].filter((el) => el.getClientRects().length && !isExcludedChatGptNode(el) && cleanElementText(el));
     if (semantic.length) return dedupeNestedElements(semantic);
 
-    const root = document.querySelector('[data-app-shell-main-pane], main') || document.body;
+    const root = document.querySelector('[data-thread-user-message-navigation-content="true"], [data-app-shell-main-pane], main') || document.body;
     if (!root) return [];
 
     // Layer 2: Markdown / prose blocks in the main thread pane (excluding user bubbles & chrome)
@@ -598,7 +598,7 @@
         const baselineResponses = assistantResponses();
         const baselineCount = baselineResponses.length;
         baselineResponses.forEach((element) => { element.dataset.jackyunAiBaseline = 'true'; });
-        const mainRoot = document.querySelector('[data-app-shell-main-pane], main');
+        const mainRoot = document.querySelector('[data-thread-user-message-navigation-content="true"], [data-app-shell-main-pane], main');
         mainRoot?.querySelectorAll('article, section, [role="article"], [data-turn], [data-message-id], div > p').forEach((el) => {
           const target = el.tagName === 'P' ? el.parentElement : el;
           if (target && target !== mainRoot && !isExcludedChatGptNode(target)) target.dataset.jackyunAiBaseline = 'true';
@@ -648,7 +648,7 @@
       const baselineText = baselineResponses.at(-1) ? responseMarkdown(baselineResponses.at(-1)) : '';
       baselineResponses.forEach((element) => { element.dataset.jackyunAiBaseline = 'true'; });
       if (host === 'chatgpt.com') {
-        const root = document.querySelector('[data-app-shell-main-pane], main');
+        const root = document.querySelector('[data-thread-user-message-navigation-content="true"], [data-app-shell-main-pane], main');
         root?.querySelectorAll('article, section, [role="article"], [data-turn], [data-message-id], div > p').forEach((el) => {
           const target = el.tagName === 'P' ? el.parentElement : el;
           if (target && target !== root && !isExcludedChatGptNode(target)) target.dataset.jackyunAiBaseline = 'true';
