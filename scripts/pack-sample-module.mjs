@@ -44,16 +44,29 @@ const bionicReader = await createPackageFromDir(join(desktop, 'examples/bionic-r
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 
-const localLlm = await createPackageFromDir(join(desktop, 'examples/local-llm-studio'), join(outRoot, 'local-llm-studio-1.1.0'), {
+const localLlm = await createPackageFromDir(join(desktop, 'examples/local-llm-studio'), join(outRoot, 'local-llm-studio-1.2.0'), {
   id: 'local-llm-studio',
   name: 'Local LLM Studio 本地模型台',
-  description: '由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp / MLX，完全免配置 CORS。',
-  version: '1.1.0',
+  description: '由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp / MLX，含 3 步连接排查与零 CORS 推理。',
+  version: '1.2.0',
   kind: 'module',
   entry: 'index.html',
   capabilities: ['ui', 'storage'],
   permissions: ['module-storage', 'local-llm'],
   ui: { title: 'Local LLM Studio', entry: 'index.html', surface: 'workspace', icon: 'memory', category: 'ai' },
+  minDesktopVersion: DESKTOP_CORE_VERSION,
+});
+
+const deepCalmness = await createPackageFromDir(join(desktop, 'examples/deep-calmness'), join(outRoot, 'deep-calmness-1.0.0'), {
+  id: 'deep-calmness',
+  name: 'Deep Calmness 专注声景工坊',
+  description: '100% 本地 Web Audio 实时合成白噪音（雨声/褐噪/粉噪/海浪/风声）、40Hz Gamma 专注双耳节拍与 4-7-8/盒式呼吸引导。',
+  version: '1.0.0',
+  kind: 'module',
+  entry: 'index.html',
+  capabilities: ['ui', 'storage'],
+  permissions: ['module-storage'],
+  ui: { title: 'Deep Calmness', entry: 'index.html', surface: 'workspace', icon: 'spa', category: 'focus' },
   minDesktopVersion: DESKTOP_CORE_VERSION,
 });
 

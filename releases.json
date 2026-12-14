@@ -1,0 +1,297 @@
+{
+  "schemaVersion": 2,
+  "product": "JackYun Desktop",
+  "currentVersion": "0.4.1",
+  "portalBaseVersion": "3.86.2",
+  "updatedAt": "2026-12-14",
+  "releases": [
+    {
+      "version": "0.4.1",
+      "date": "2026-12-14",
+      "channel": "stable",
+      "user": {
+        "title": "批量/AI 导入 CUE 配图、智能分级语音识别与 AI 工作台全面升级",
+        "summary": "告别一张张手动给 CUE 传图，新增按编号秒配与 AI 识图批量导入；语音识别自动按场景和电脑性能匹配最佳档位，并同步升级 AI 工作台与浏览器伴侣。",
+        "categories": [
+          "CUE 学习",
+          "语音与朗读",
+          "AI 工作台",
+          "浏览器联动"
+        ],
+        "highlights": [
+          {
+            "label": "批量 / AI 智能导入 CUE 配图",
+            "detail": "在 CUE 管理中支持一键复制编号对照表，按编号命名的图片拖入或粘贴即自动归位；未命名的图片可一键交给 AI 识图匹配，确认后批量写入。"
+          },
+          {
+            "label": "智能分级语音识别，速度与准确兼得",
+            "detail": "默认开启智能分级：日常悬浮快问和对话用轻量快速档，CUE 口述作答与语音陪练自动切到高精度档，中英混说与专业术语更准且不再抽搐刷屏。"
+          },
+          {
+            "label": "AI 工作台新增画布、长期记忆与多模型竞技场",
+            "detail": "新增独立画布编辑、个人知识库问答、长期记忆管理、角色预设市场、实时语音通话与多模型同题对比。"
+          },
+          {
+            "label": "CUE 复习节奏更轻快、动画更精致",
+            "detail": "间隔重练以本地规则优先、仅在遇到瓶颈时按需请求 AI，右上角直接显示距离自动重练的剩余题数，同时优化了卡片特效与桌面性能占用。"
+          },
+          {
+            "label": "JackYun Companion 伴侣全面去云端化",
+            "detail": "浏览器插件升级至 2.5.0，内置多源开源规则净网引擎与“在此网站暂停一次”会话放行，所有 AI 快问、网页剪藏与专注拦截均直连本机桌面端，不再误跳转外部网站。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "CUE 批量/AI 配图导入、智能分级 Whisper 路由与 AI 套件升级",
+        "summary": "新增桌面端批量编号与 AI 识图 CUE 图片导入器，建立按硬件与场景自动分级的本地 Whisper 路由及内存释放机制，并整合 AI 工作台套件与 Companion v2.5.0 本地互通。",
+        "categories": [
+          "AI 与学习",
+          "语音与转写",
+          "专注与扩展",
+          "文档与工程"
+        ],
+        "changes": {
+          "added": [
+            "新增 overlays/desktop-cue-batch-images.tsx 并在 CueManagerDialog（schedule-control.tsx）接入入口：支持学科/单元筛选、1-based 编号对照表一键复制、按文件名编号/CUE ID/关键词零 AI 成本自动归类，以及按需调用视觉/文本大模型批量匹配并写入 POST /__desktop/v1/cue-images。",
+            "overlays/desktop-local-whisper-stt.ts 新增 onnx-community/whisper-large-v3-turbo 与 whisper-medium，并实现按设备核心数/内存与场景（fast / accurate）自动路由的 resolveSmartWhisperModel 与全局持久化（jackyun_whisper_model，默认 auto）。",
+            "AI 工作台整合画布（desktop-ai-canvas.tsx）、知识库 RAG / 角色市场 / 实时语音（desktop-ai-chatgpt-suite.tsx）、长期记忆与多模型竞技场（desktop-ai-power-tools.tsx、src/ai-memory-store.cjs、src/ai-persona-store.cjs）。"
+          ],
+          "changed": [
+            "overlays/desktop-ai-everywhere.tsx 与 overlays/desktop-ai-workspace.tsx 接入 fast 语音档位；overlays/desktop-cue-answer-card.tsx 与 overlays/desktop-cue-ai-coach.tsx 接入 accurate 语音档位，并统一同步全局模型选择器。",
+            "src/stt-api.cjs 将模型代理缓存上限 MAX_CACHE_FILE_BYTES 提升至 1.5 GB（支持 large-v3-turbo / medium），并将本机 mlx_whisper CLI 默认模型升级为 mlx-community/whisper-large-v3-turbo（附加 --temperature 0）。",
+            "overlays/desktop-whisper-stt.worker.ts 对 heavy 模型（large/medium）启用 { encoder_model: 'q8', decoder_model_merged: 'q4' } 量化，并在切换模型前自动 dispose() 旧 pipeline 释放内存。",
+            "JackYun Companion 升级至 v2.5.0，内置多源开源净网规则与会话级临时暂停，全面直连 127.0.0.1:45817 桌面端服务，强化专注网页拦截、笔记剪藏与悬浮 AI 快问联动。"
+          ],
+          "fixed": [
+            "修复 overlays/desktop-cue-ai-coach.tsx 旧版默认强制 zh-CN 导致英文口述触发中文复读幻觉的问题，迁移至 jackyun_cue_stt_config_v3 并默认 auto，同时补充静音过滤、峰值归一化与防循环清洗。",
+            "修复 overlays/desktop-ai-power-tools.tsx 中 readAiStream 回调签名不匹配导致的 TypeScript 编译错误。",
+            "更新 README.md、PROGRESS.md、docs/architecture.md 与双轨版本日志以对齐 v0.4.1 现状。"
+          ]
+        }
+      },
+      "breaking": false
+    },
+    {
+      "version": "0.4.0",
+      "date": "2026-12-12",
+      "channel": "stable",
+      "user": {
+        "title": "语音更准更快、界面更清爽，复习节奏更懂你",
+        "summary": "这次更新重点打磨了语音复习与界面观感，修复了说英文乱复读和朗读音色异常，并整理了全新的版本更新记录。",
+        "categories": [
+          "语音与朗读",
+          "AI 复习",
+          "界面与体验",
+          "浏览器联动"
+        ],
+        "highlights": [
+          {
+            "label": "语音转写更快，不再乱复读",
+            "detail": "说英文时不再出现莫名其妙的重复文字，识别速度明显变快，转写过程中还能实时看到进度百分比，随时可以取消。"
+          },
+          {
+            "label": "AI 语音与答题界面更耐看",
+            "detail": "去掉了 Qalica / CUE 语音陪练里大面积刺眼的蓝色，统一换成了更简洁、不抢注意力的配色。"
+          },
+          {
+            "label": "朗读恢复微软高质量神经语音",
+            "detail": "修复了装了 Edge 却还是默认机械女声的问题，现在会正确使用晓晓、云希、Aria 等自然人声朗读。"
+          },
+          {
+            "label": "间隔重练更聪明，决策一眼可见",
+            "detail": "AI 会根据你的掌握情况动态调整每次重练的题量和间隔，右上角新增小巧提示，随时能看到 AI 为什么这样安排。"
+          },
+          {
+            "label": "防休眠改为默认关闭",
+            "detail": "不再在后台自动开启防休眠，减少无谓耗电；需要时仍可随时手动打开。"
+          },
+          {
+            "label": "浏览器插件与桌面端真正互通",
+            "detail": "保留好用的网站拦截与白名单功能，并与桌面端专注状态联动；登录凭证过期时也会自动协助续期。"
+          },
+          {
+            "label": "悬浮窗呼出更稳定",
+            "detail": "修复了让 AI 打开课表灵动岛等悬浮窗时提示成功却没弹出的问题。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "统一双轨版本管理体系、Whisper 防幻觉管线与 AI 自适应重练",
+        "summary": "建立 releases.json 单一真源与用户/开发者双轨日志自动生成，重构 Whisper Worker 解码与分段进度管线，接入 CUE AI 自适应调度与 Companion 本地联动。",
+        "categories": [
+          "版本与工程",
+          "AI 与学习",
+          "语音与转写",
+          "专注与扩展"
+        ],
+        "changes": {
+          "added": [
+            "建立单一真源版本管理体系（releases.json v2 + scripts/release-manager.mjs），一键同步 package.json、src-tauri/tauri.conf.json、src-tauri/Cargo.toml、RELEASE_NOTES.md（用户版）、CHANGELOG.md（开发者版）、docs/releases/INDEX.md 与 overlays/desktop-releases.generated.ts。",
+            "新增 GET /__desktop/v1/releases 本地接口，/update 页面支持“更新亮点（用户版）/ 开发者日志 / 网页端基线”三视图切换。",
+            "CUE 间隔重练接入 LLM 自适应调度（cue-practice.ts / cue-practice-ai.ts / cue-practice-controls.tsx），并在学习页右上角渲染紧凑 AI 决策胶囊。",
+            "本地 Whisper Worker 新增 18 秒分段处理（1.5s overlap）与 400ms 实时进度心跳，前端接入进度条与 AbortController 取消。",
+            "新增 docs/version-management.md 版本管理规范文档与 tests/release-manager.test.mjs 回归测试。"
+          ],
+          "changed": [
+            "重构 cue-answer-card.tsx、cue-ai-coach.tsx 与 schedule-control.tsx 语音入口视觉，移除高饱和 --brand 蓝底，统一中性黑白灰层级。",
+            "内置 Whisper 默认模型由 whisper-small 切换为 onnx-community/whisper-base，STT 配置升级至 jackyun_cue_stt_config_v3，默认语言改为 auto。",
+            "src/focus-db.cjs 将 auto_keep_awake 默认值改为 0，并新增 PRAGMA user_version < 2 一次性迁移关闭历史默认开启状态；focus/page.tsx 首次引导同步关闭。",
+            "JackYun Companion 扩展去除冗余云端强依赖，新增本地 Token 过期自动续期桥接与专注网站拦截联动。"
+          ],
+          "fixed": [
+            "修复本地 Whisper 英文口语被强行按中文解码引发的自回归复读幻觉，加入 RMS 静音裁剪、anti-hallucination 解码参数（condition_on_prev_tokens: false、no_repeat_ngram_size: 4、repetition_penalty: 1.15 等）与 n-gram 复读截断器；src/stt-api.cjs 同步增加 --condition-on-previous-text False。",
+            "修复桌面端 Edge Neural TTS 直连回退为系统默认语音的问题。",
+            "修复 Agent 调用 open_floating_window 缺少 preset 参数校验与窗口唤起失效问题。",
+            "修复 src-tauri/Cargo.toml 与 src/desktop-guard.cjs 中残留的 0.2.0 硬编码版本号漂移。"
+          ]
+        }
+      },
+      "breaking": false
+    },
+    {
+      "version": "0.3.10",
+      "date": "2026-12-10",
+      "channel": "stable",
+      "user": {
+        "title": "本地 AI 工作台、课表自动同步与灵动岛悬浮窗",
+        "summary": "把日常学习最常用的 AI 助手、课表提醒、专注控制和笔记库整合进桌面端，断网也能顺畅使用。",
+        "categories": [
+          "AI 复习",
+          "课表与专注",
+          "界面与体验"
+        ],
+        "highlights": [
+          {
+            "label": "独立本地 AI 与个人知识库",
+            "detail": "不用登录云端就能直接连接本机大模型，支持导入学习资料建立个人知识库，随时按快捷键呼出 AI 快问窗。"
+          },
+          {
+            "label": "课表自动同步与变动提醒",
+            "detail": "接入 SEIUE 课表后自动同步课程与作业截止时间，遇到换课、换教室或换老师会自动提醒。"
+          },
+          {
+            "label": "课表灵动岛与专注中心",
+            "detail": "新增顶部课表灵动岛、专注守护悬浮窗、本地笔记库和任务工作台，上课和自习一目了然。"
+          },
+          {
+            "label": "更新后一次重启即生效",
+            "detail": "清理了桌面端残留的旧网页缓存，升级版本后不再出现旧界面卡住或白屏报错。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "本地 AI 工具链、SEIUE 课表同步与专注中心升级",
+        "summary": "完善本地多模型路由、Agent 工具微内核、SEIUE 课表自动同步与多预设原生悬浮窗。",
+        "categories": [
+          "AI 与学习",
+          "专注与扩展",
+          "稳定性"
+        ],
+        "changes": {
+          "added": [
+            "内置本地 AI 工作台、知识库（kb-store.cjs）、MCP 工具管理（mcp-manager.cjs）与 Skills 扩展存储。",
+            "新增课表与专注中心（/focus）、本地笔记库（/notes）、任务工作台（/study/tasks）及多预设原生悬浮窗（/float/*）。",
+            "新增 SEIUE 课表自动同步守护进程（seiue-api.cjs）与调课/换教室/换老师变动检测。"
+          ],
+          "changed": [
+            "精简桌面端设置页分类，隐藏纯网页端菜单，补齐中英双语离线语言包与深邃黑曜石默认主题。",
+            "禁用桌面端旧版 PWA Service Worker 缓存，并对非静态路由注入 Cache-Control: no-store。"
+          ],
+          "fixed": [
+            "消除离线模式下 /studio、/beta 等路由的云端登录重定向陷阱，补齐 WKWebView ChunkLoadError 自动重载恢复。"
+          ]
+        }
+      },
+      "breaking": false
+    },
+    {
+      "version": "0.3.0",
+      "date": "2026-12-06",
+      "channel": "stable",
+      "user": {
+        "title": "本机数据库存储、插件中心与局域网协同",
+        "summary": "学习记录正式落盘到本机数据库，不用担心浏览器清缓存丢数据，同时上线轻量插件与局域网传文件。",
+        "categories": [
+          "数据安全",
+          "扩展与工具",
+          "界面与体验"
+        ],
+        "highlights": [
+          {
+            "label": "学习数据存本机，更稳更安全",
+            "detail": "CUE 卡片与复习记录支持直接存入本机数据库，并可一键全量备份与恢复。"
+          },
+          {
+            "label": "全新插件中心",
+            "detail": "内置番茄专注、防休眠、本地模型工作室、局域网同步听歌等实用小工具，按需开启。"
+          },
+          {
+            "label": "局域网互传更方便",
+            "detail": "同一局域网下的设备可以直接发现并同步内容，无需经过云端中转。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "SQLite 主源桥接、沙箱插件平台与局域网协同",
+        "summary": "完成 learning.sqlite 双向主源桥接、空源沙箱插件运行时（SDK v1.3.0）与零发现局域网协同主机。",
+        "categories": [
+          "架构与数据",
+          "专注与扩展",
+          "稳定性"
+        ],
+        "changes": {
+          "added": [
+            "实现 /schedule CUE 页面与 learning.sqlite 的双向主源桥接（desktop-schedule-sql-bridge.ts）及一体化备份恢复。",
+            "内置开放插件平台与空源沙箱隔离运行时（禁用 allow-same-origin，postMessage 能力桥接），附带 4 个示例插件。",
+            "新增多语言 Sidecar 运行时（sidecar-runtime.cjs）、零 CORS 本地 AI 桥接与 LocalDrop 局域网协同。"
+          ],
+          "changed": [
+            "将桌面端首页工作台升级为 Obsidian Bento 布局，并集成应用包内建插件启动同步。"
+          ],
+          "fixed": [
+            "修复 SQLite 退出刷盘、tar.gz 验签解包防 Zip-Slip 校验与 Dashboard 宽屏栅格挤压问题。"
+          ]
+        }
+      },
+      "breaking": false
+    },
+    {
+      "version": "0.2.0",
+      "date": "2026-12-05",
+      "channel": "beta",
+      "user": {
+        "title": "JackYun Desktop 首个桌面版",
+        "summary": "将 JackYun 学习工作台带到 macOS 桌面，启动更快、离线可用，不再受浏览器标签页限制。",
+        "categories": [
+          "基础体验"
+        ],
+        "highlights": [
+          {
+            "label": "原生 macOS 桌面应用",
+            "detail": "独立桌面窗口运行，支持本地离线打开学习工作台，摆脱浏览器内存占用与多标签干扰。"
+          },
+          {
+            "label": "安全的扩展更新与一键回退",
+            "detail": "安装界面包或模块前会自动校验完整性与签名，遇到异常可随时一键退回上一版本。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "JackYun Desktop 初始桌面底座",
+        "summary": "基于 Tauri 2（macOS Apple Silicon）与独立 Node 运行时封装 JackYun Portal，建立本地优先桌面架构。",
+        "categories": [
+          "架构与数据"
+        ],
+        "changes": {
+          "added": [
+            "搭建 Tauri 2 macOS 桌面外壳、本地会话鉴权守卫（desktop-guard.cjs）与独立 Next.js Portal 打包管线。",
+            "实现 Ed25519 软件包验签策略、SHA-256 完整性校验与版本一键回滚机制（package-store.cjs）。"
+          ],
+          "changed": [],
+          "fixed": []
+        }
+      },
+      "breaking": false
+    }
+  ]
+}

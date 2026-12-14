@@ -1,0 +1,117 @@
+JackYun Desktop End User License Agreement, Terms of Service, Privacy & AI Policy
+
+Document ID: JYD-TOP-2026-12-EN
+Effective Date: December 8, 2026
+Last Updated: December 8, 2026
+Applies To: JackYun Desktop (macOS and subsequent official desktop builds, embedded local services, SQLite database engine, plugin host, setup wizard, and official updates)
+Developer: JackYun Desktop Development Team ("we", "us")
+
+Notice Before Use
+
+This End User License Agreement, Terms of Service, Privacy & AI Policy ("Agreement") is a binding legal agreement between you ("you" or "User") and the JackYun Desktop Development Team governing your installation and use of JackYun Desktop and its bundled local components.
+
+Before checking "I agree" in the first-run setup wizard or using the software, please read this Agreement carefully, paying particular attention to:
+  (1) Local-first storage and your responsibility to maintain regular local backups;
+  (2) Limitations and hallucination risks of AI outputs (local LLMs, built-in offline speech recognition, and optional third-party APIs) for academic study and examinations;
+  (3) System permissions (Microphone, Notifications, Automation/Accessibility, Local Files) and how to revoke them at any time;
+  (4) Independent licenses and responsibility boundaries for third-party open-source software, model weights, and guided installers;
+  (5) Disclaimers, limitation of liability, governing law, and dispute resolution.
+
+If you do not agree to any part of this Agreement, please stop installation, close the setup wizard, and remove the application.
+
+Chapter 1. Definitions
+
+1.1 In this Agreement:
+  (a) "Software" or "JackYun Desktop" means the desktop application, native Tauri shell, embedded local web portal and loopback daemon, local SQLite storage engine, document parsers, AI gateway and agent tools, built-in offline speech recognition component, plugin host, and official updates.
+  (b) "User Data" means all data you create, import, or store in the Software, including CUE flashcards and review history, answer drafts and images, timetables, task lists, focus rules and logs, local Markdown notes, imported PDF/Office documents, AI chat history, and preferences.
+  (c) "Local-First Architecture" means the Software stores your primary data on your own device's local disk and SQLite databases without requiring cloud account registration or continuous internet access.
+  (d) "Local LLM Server" means an inference server you run locally on loopback addresses (127.0.0.1 / localhost), such as LM Studio, Ollama, llama.cpp, or MLX.
+  (e) "Built-in Offline Speech Engine" means the open-source speech-to-text component bundled with or cached locally by the Software (such as Transformers.js with OpenAI Whisper weights), along with optional local voice activity detection (VAD) and system text-to-speech (TTS).
+  (f) "Third-Party Cloud API" means an external AI or speech API hosted by an independent provider, enabled only when you explicitly enter its Base URL and API Key.
+  (g) "Third-Party Open-Source Components" means software, runtimes, or model weights governed by their respective licenses, including LM Studio, Ollama, Homebrew, Python 3, Node.js, Rust/Tauri, Next.js, React, and open-source model weights.
+
+Chapter 2. License Grant and Restrictions
+
+2.1 Limited License. Subject to this Agreement, we grant you a limited, non-exclusive, non-transferable, revocable license to install and run the Software on compatible personal devices for personal study, revision planning, note-taking, and non-commercial productivity.
+
+2.2 Restrictions. You agree not to:
+  (a) Use the Software in violation of applicable laws or regulations;
+  (b) Bypass or tamper with local data integrity checks, plugin signature verification, or permission sandboxes;
+  (c) Repackage, rebrand, resell, rent, or redistribute the Software commercially without prior written consent;
+  (d) Use bundled tools, local proxies, or plugins to perform unauthorized scraping, denial-of-service attacks, or malicious injection against third-party systems;
+  (e) Remove copyright notices, trademarks, or open-source license attributions.
+
+2.3 Academic Integrity. The Software and its AI features are study aids intended to help you understand concepts, identify gaps, and practice recall. You must not use them to violate exam rules or academic integrity policies of any school or exam board (including CAIE, Edexcel, IELTS, IB, AP, or others). You are solely responsible for compliance with academic honesty standards.
+
+Chapter 3. Minors and Guardian Guidance
+
+3.1 Users under 14 years of age must read this Agreement and complete initial setup and any third-party service configuration with the explicit consent and supervision of a parent or legal guardian. Users aged 14 to 18 should use the Software under guardian guidance.
+
+3.2 Because the Software operates local-first without cloud accounts, we do not collect names, ID numbers, addresses, school IDs, or biometric identifiers. If a minor enables a third-party cloud API, their guardian should review that provider's age requirements and privacy policy beforehand.
+
+Chapter 4. Local-First Privacy Policy
+
+4.1 Core Principle. Your data belongs to you, stays on your device by default, requires no cloud login, and communicates over the network only when you explicitly trigger it.
+
+4.2 Zero Telemetry Commitment. We do not run hidden background telemetry, do not upload your notes, flashcards, timetables, chat logs, or documents to our servers, and do not embed third-party ad SDKs or cross-app trackers.
+
+4.3 Explicit Network Boundaries. Network requests occur only in the following user-initiated cases:
+  (a) Local loopback (127.0.0.1 / localhost) between the desktop UI and local services or your local LM Studio / Ollama server (never leaves your device);
+  (b) Third-Party Cloud APIs only when you configure and select an external API profile;
+  (c) Open-source model weights and setup downloads only when you trigger Whisper caching (including optional mirror hosts such as hf-mirror) or click install in the setup wizard;
+  (d) LAN Sync only when you explicitly enable peer-to-peer sync with pairing credentials on your local network;
+  (e) Update checks only when you check for updates or configure an update feed.
+
+4.4 Credential Protection. When you enter a third-party API Key, the Software prioritizes OS-level encrypted storage (such as macOS Keychain) and displays only masked values in the UI. You remain responsible for safeguarding your keys and API billing limits.
+
+Chapter 5. System Permissions
+
+5.1 Least Privilege. The Software requests sensitive macOS permissions only when you activate the corresponding feature. You may revoke any permission at any time in System Settings -> Privacy & Security.
+
+5.2 Microphone & Speech Recognition. Microphone access is activated only when you start voice input or hands-free voice tutoring. By default, audio is transcribed locally in memory by the built-in Whisper engine and is not uploaded or permanently saved. Audio is sent externally only if you explicitly configure a third-party STT endpoint.
+
+5.3 Notifications, Focus Shield & Local Files. Desktop notifications remind you of study tasks and focus sessions. Focus Shield (Automation/Accessibility) is a self-discipline aid and cannot guarantee 100% enforcement across all OS updates or third-party apps; avoid blocking critical system or emergency apps. Local document parsing reads only files you explicitly select.
+
+Chapter 6. AI Features, Agent Tools & Academic Disclaimer
+
+6.1 No Guarantee of AI Accuracy. Local quantized models and cloud LLMs are probabilistic systems. Explanations, derivations, code, variant quiz questions, semantic diff highlights, Mark Scheme suggestions, FSRS interval recommendations, and mnemonics may contain errors, omissions, or hallucinations.
+
+6.2 Academic Disclaimer. All AI outputs are for study assistance only and do not constitute official grading standards, legal advice, or medical advice. For exams, coursework, and formal assessments, always verify against official syllabi, textbooks, official Mark Schemes, and your teachers.
+
+6.3 Agent Confirmation & Compliance. Write actions proposed by AI agents require your explicit confirmation before modifying local data. You agree to comply with applicable laws when using local or external AI models and to label AI-generated content if you publish it externally.
+
+Chapter 7. Third-Party Open-Source Software & Guided Setup
+
+7.1 All third-party tools and open-source model weights remain the property of their respective authors and are governed by their own licenses (MIT, Apache 2.0, BSD, etc.).
+
+7.2 Guided installation runs only after your explicit click, using official package managers (such as Homebrew) or opening official download pages. We are not liable for third-party service outages, license changes, or compatibility shifts.
+
+Chapter 8. Plugins and Sandbox
+
+8.1 Third-party or custom plugins are the responsibility of their respective authors. Review declared permissions and signatures before enabling external plugins.
+
+Chapter 9. Data Ownership, Open Export & Backup Responsibility
+
+9.1 You retain full ownership of all original notes, CUE cards, schedules, and study records you create. You may export your data at any time in open formats (JSON, Markdown, ICS) with no vendor lock-in.
+
+9.2 Backup Responsibility. Because we do not hold cloud copies of your data, you are solely responsible for backing up your device against hardware failure, accidental deletion, OS reinstallation, or loss. We strongly recommend regular exports via Settings -> Local Data or LAN Sync.
+
+Chapter 10. Intellectual Property
+
+10.1 All original code, interface design, and documentation of JackYun Desktop belong to the JackYun Desktop Development Team. Third-party textbooks, past papers, or Mark Schemes you import remain the copyright of their original publishers and must be used strictly for personal offline study.
+
+Chapter 11. Disclaimer of Warranties & Limitation of Liability
+
+11.1 The Software is provided "AS IS" and "AS AVAILABLE" without warranties of any kind, including implied warranties of merchantability, fitness for a particular purpose, exam performance, or uninterrupted operation.
+
+11.2 To the maximum extent permitted by law, we shall not be liable for indirect, incidental, consequential, or punitive damages, including lost data, exam outcomes, hardware issues, or third-party API charges. Nothing in this Agreement limits liability for personal injury, willful misconduct, gross negligence, or mandatory consumer rights that cannot be excluded by law.
+
+Chapter 12. Updates, Termination & Governing Law
+
+12.1 You may terminate this Agreement at any time by uninstalling the Software and removing its local data folder. We may update this Agreement as the Software evolves and will notify you in-app of material changes.
+
+12.2 Governing Law. This Agreement is governed by the laws of the People's Republic of China (excluding conflict-of-law rules), without depriving users residing elsewhere of mandatory local consumer or data protection rights. In the event of any discrepancy between the Simplified Chinese and English versions, the Simplified Chinese version (JYD-TOP-2026-12-ZH) shall prevail.
+
+Chapter 13. Contact
+
+For questions, privacy inquiries, or security reports, please visit Settings -> About inside JackYun Desktop to access the official project repository and feedback channels.

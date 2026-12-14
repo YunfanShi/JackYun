@@ -1,0 +1,99 @@
+# Developer Changelog · JackYun Desktop
+
+> 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
+
+- **Current Desktop Version**: `v0.4.1`
+- **Portal Base Version**: `v3.86.2`
+- **Last Updated**: 2026-12-14
+
+## [v0.4.1] - 2026-12-14
+
+### CUE 批量/AI 配图导入、智能分级 Whisper 路由与 AI 套件升级
+
+新增桌面端批量编号与 AI 识图 CUE 图片导入器，建立按硬件与场景自动分级的本地 Whisper 路由及内存释放机制，并整合 AI 工作台套件与 Companion v2.5.0 本地互通。
+
+#### Added
+- 新增 overlays/desktop-cue-batch-images.tsx 并在 CueManagerDialog（schedule-control.tsx）接入入口：支持学科/单元筛选、1-based 编号对照表一键复制、按文件名编号/CUE ID/关键词零 AI 成本自动归类，以及按需调用视觉/文本大模型批量匹配并写入 POST /__desktop/v1/cue-images。
+- overlays/desktop-local-whisper-stt.ts 新增 onnx-community/whisper-large-v3-turbo 与 whisper-medium，并实现按设备核心数/内存与场景（fast / accurate）自动路由的 resolveSmartWhisperModel 与全局持久化（jackyun_whisper_model，默认 auto）。
+- AI 工作台整合画布（desktop-ai-canvas.tsx）、知识库 RAG / 角色市场 / 实时语音（desktop-ai-chatgpt-suite.tsx）、长期记忆与多模型竞技场（desktop-ai-power-tools.tsx、src/ai-memory-store.cjs、src/ai-persona-store.cjs）。
+
+#### Changed
+- overlays/desktop-ai-everywhere.tsx 与 overlays/desktop-ai-workspace.tsx 接入 fast 语音档位；overlays/desktop-cue-answer-card.tsx 与 overlays/desktop-cue-ai-coach.tsx 接入 accurate 语音档位，并统一同步全局模型选择器。
+- src/stt-api.cjs 将模型代理缓存上限 MAX_CACHE_FILE_BYTES 提升至 1.5 GB（支持 large-v3-turbo / medium），并将本机 mlx_whisper CLI 默认模型升级为 mlx-community/whisper-large-v3-turbo（附加 --temperature 0）。
+- overlays/desktop-whisper-stt.worker.ts 对 heavy 模型（large/medium）启用 { encoder_model: 'q8', decoder_model_merged: 'q4' } 量化，并在切换模型前自动 dispose() 旧 pipeline 释放内存。
+- JackYun Companion 升级至 v2.5.0，内置多源开源净网规则与会话级临时暂停，全面直连 127.0.0.1:45817 桌面端服务，强化专注网页拦截、笔记剪藏与悬浮 AI 快问联动。
+
+#### Fixed
+- 修复 overlays/desktop-cue-ai-coach.tsx 旧版默认强制 zh-CN 导致英文口述触发中文复读幻觉的问题，迁移至 jackyun_cue_stt_config_v3 并默认 auto，同时补充静音过滤、峰值归一化与防循环清洗。
+- 修复 overlays/desktop-ai-power-tools.tsx 中 readAiStream 回调签名不匹配导致的 TypeScript 编译错误。
+- 更新 README.md、PROGRESS.md、docs/architecture.md 与双轨版本日志以对齐 v0.4.1 现状。
+
+## [v0.4.0] - 2026-12-12
+
+### 统一双轨版本管理体系、Whisper 防幻觉管线与 AI 自适应重练
+
+建立 releases.json 单一真源与用户/开发者双轨日志自动生成，重构 Whisper Worker 解码与分段进度管线，接入 CUE AI 自适应调度与 Companion 本地联动。
+
+#### Added
+- 建立单一真源版本管理体系（releases.json v2 + scripts/release-manager.mjs），一键同步 package.json、src-tauri/tauri.conf.json、src-tauri/Cargo.toml、RELEASE_NOTES.md（用户版）、CHANGELOG.md（开发者版）、docs/releases/INDEX.md 与 overlays/desktop-releases.generated.ts。
+- 新增 GET /__desktop/v1/releases 本地接口，/update 页面支持“更新亮点（用户版）/ 开发者日志 / 网页端基线”三视图切换。
+- CUE 间隔重练接入 LLM 自适应调度（cue-practice.ts / cue-practice-ai.ts / cue-practice-controls.tsx），并在学习页右上角渲染紧凑 AI 决策胶囊。
+- 本地 Whisper Worker 新增 18 秒分段处理（1.5s overlap）与 400ms 实时进度心跳，前端接入进度条与 AbortController 取消。
+- 新增 docs/version-management.md 版本管理规范文档与 tests/release-manager.test.mjs 回归测试。
+
+#### Changed
+- 重构 cue-answer-card.tsx、cue-ai-coach.tsx 与 schedule-control.tsx 语音入口视觉，移除高饱和 --brand 蓝底，统一中性黑白灰层级。
+- 内置 Whisper 默认模型由 whisper-small 切换为 onnx-community/whisper-base，STT 配置升级至 jackyun_cue_stt_config_v3，默认语言改为 auto。
+- src/focus-db.cjs 将 auto_keep_awake 默认值改为 0，并新增 PRAGMA user_version < 2 一次性迁移关闭历史默认开启状态；focus/page.tsx 首次引导同步关闭。
+- JackYun Companion 扩展去除冗余云端强依赖，新增本地 Token 过期自动续期桥接与专注网站拦截联动。
+
+#### Fixed
+- 修复本地 Whisper 英文口语被强行按中文解码引发的自回归复读幻觉，加入 RMS 静音裁剪、anti-hallucination 解码参数（condition_on_prev_tokens: false、no_repeat_ngram_size: 4、repetition_penalty: 1.15 等）与 n-gram 复读截断器；src/stt-api.cjs 同步增加 --condition-on-previous-text False。
+- 修复桌面端 Edge Neural TTS 直连回退为系统默认语音的问题。
+- 修复 Agent 调用 open_floating_window 缺少 preset 参数校验与窗口唤起失效问题。
+- 修复 src-tauri/Cargo.toml 与 src/desktop-guard.cjs 中残留的 0.2.0 硬编码版本号漂移。
+
+## [v0.3.10] - 2026-12-10
+
+### 本地 AI 工具链、SEIUE 课表同步与专注中心升级
+
+完善本地多模型路由、Agent 工具微内核、SEIUE 课表自动同步与多预设原生悬浮窗。
+
+#### Added
+- 内置本地 AI 工作台、知识库（kb-store.cjs）、MCP 工具管理（mcp-manager.cjs）与 Skills 扩展存储。
+- 新增课表与专注中心（/focus）、本地笔记库（/notes）、任务工作台（/study/tasks）及多预设原生悬浮窗（/float/*）。
+- 新增 SEIUE 课表自动同步守护进程（seiue-api.cjs）与调课/换教室/换老师变动检测。
+
+#### Changed
+- 精简桌面端设置页分类，隐藏纯网页端菜单，补齐中英双语离线语言包与深邃黑曜石默认主题。
+- 禁用桌面端旧版 PWA Service Worker 缓存，并对非静态路由注入 Cache-Control: no-store。
+
+#### Fixed
+- 消除离线模式下 /studio、/beta 等路由的云端登录重定向陷阱，补齐 WKWebView ChunkLoadError 自动重载恢复。
+
+## [v0.3.0] - 2026-12-06
+
+### SQLite 主源桥接、沙箱插件平台与局域网协同
+
+完成 learning.sqlite 双向主源桥接、空源沙箱插件运行时（SDK v1.3.0）与零发现局域网协同主机。
+
+#### Added
+- 实现 /schedule CUE 页面与 learning.sqlite 的双向主源桥接（desktop-schedule-sql-bridge.ts）及一体化备份恢复。
+- 内置开放插件平台与空源沙箱隔离运行时（禁用 allow-same-origin，postMessage 能力桥接），附带 4 个示例插件。
+- 新增多语言 Sidecar 运行时（sidecar-runtime.cjs）、零 CORS 本地 AI 桥接与 LocalDrop 局域网协同。
+
+#### Changed
+- 将桌面端首页工作台升级为 Obsidian Bento 布局，并集成应用包内建插件启动同步。
+
+#### Fixed
+- 修复 SQLite 退出刷盘、tar.gz 验签解包防 Zip-Slip 校验与 Dashboard 宽屏栅格挤压问题。
+
+## [v0.2.0] - 2026-12-05 (beta)
+
+### JackYun Desktop 初始桌面底座
+
+基于 Tauri 2（macOS Apple Silicon）与独立 Node 运行时封装 JackYun Portal，建立本地优先桌面架构。
+
+#### Added
+- 搭建 Tauri 2 macOS 桌面外壳、本地会话鉴权守卫（desktop-guard.cjs）与独立 Next.js Portal 打包管线。
+- 实现 Ed25519 软件包验签策略、SHA-256 完整性校验与版本一键回滚机制（package-store.cjs）。

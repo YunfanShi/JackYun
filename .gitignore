@@ -5,3 +5,5 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/resources/runtime/
 src-tauri/resources/portal/
+src-tauri/resources/plugins/
+**/.DS_Store

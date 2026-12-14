@@ -1,4 +1,4 @@
-import { cp, mkdir, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -23,35 +23,63 @@ await mkdir(join(resources, 'portal', '.next'), { recursive: true });
 await mkdir(join(resources, 'runtime'), { recursive: true });
 await cp(standalone, join(resources, 'portal'), { recursive: true, filter: (path) => !/^\.env(?:\.|$)/.test(basename(path)) });
 await cp(join(portal, '.next', 'static'), join(resources, 'portal', '.next', 'static'), { recursive: true });
-await cp(join(portal, 'public'), join(resources, 'portal', 'public'), { recursive: true });
-for (const file of [
-  'desktop-guard.cjs',
-  'cue-image-api.cjs',
-  'cue-image-store.cjs',
-  'workspace-store.cjs',
-  'learning-db.cjs',
-  'sql-api.cjs',
-  'lan-sync.cjs',
-  'package-signing.cjs',
-  'package-store.cjs',
-  'package-api.cjs',
-  'plugin-platform.cjs',
-  'power-api.cjs',
-  'sidecar-runtime.cjs',
-  'local-ai-bridge.cjs',
-  'remote-updater.cjs',
-  'portal-control.cjs',
-  'module-runtime.cjs',
-  'module-sdk.js',
-  'system-api.cjs',
-  'unified-backup.cjs',
-]) {
-  await cp(join(desktop, 'src', file), join(resources, 'portal', file));
+const downloadsDir = join(portal, 'public', 'downloads');
+const keptDownloads = new Set(['companion-release.json', 'companion-install.md']);
+try {
+  const rel = JSON.parse(await readFile(join(downloadsDir, 'companion-release.json'), 'utf8'));
+  for (const field of ['latestZip', 'previewZip']) {
+    if (typeof rel[field] === 'string' && rel[field].trim()) {
+      keptDownloads.add(basename(rel[field].trim()));
+    }
+  }
+} catch {}
+await cp(join(portal, 'public'), join(resources, 'portal', 'public'), {
+  recursive: true,
+  filter: (src) => {
+    if (src === downloadsDir) return true;
+    if (src.startsWith(downloadsDir + '/')) {
+      return keptDownloads.has(basename(src));
+    }
+    return true;
+  },
+});
+const { readdir } = await import('node:fs/promises');
+const srcEntries = await readdir(join(desktop, 'src'), { withFileTypes: true });
+for (const entry of srcEntries) {
+  if (!entry.isFile()) continue;
+  if (!entry.name.endsWith('.cjs') && !entry.name.endsWith('.js')) continue;
+  await cp(join(desktop, 'src', entry.name), join(resources, 'portal', entry.name));
+}
+await cp(join(desktop, 'releases.json'), join(resources, 'portal', 'releases.json')).catch(() => {});
+await cp(join(desktop, 'TERMS_OF_POLICY.txt'), join(resources, 'portal', 'TERMS_OF_POLICY.txt')).catch(() => {});
+await cp(join(desktop, 'TERMS_OF_POLICY.en.txt'), join(resources, 'portal', 'TERMS_OF_POLICY.en.txt')).catch(() => {});
+// Copy desktop runtime open-source node_modules (pdf-parse, mammoth, xlsx, openai, etc.)
+const desktopNm = join(desktop, 'node_modules');
+const portalNm = join(resources, 'portal', 'node_modules');
+await mkdir(portalNm, { recursive: true });
+const nmEntries = await readdir(desktopNm, { withFileTypes: true }).catch(() => []);
+for (const entry of nmEntries) {
+  if (!entry.isDirectory() || entry.name === '.bin' || entry.name === '@tauri-apps') continue;
+  if (entry.name.startsWith('@')) {
+    const scopeDir = join(desktopNm, entry.name);
+    const targetScope = join(portalNm, entry.name);
+    await mkdir(targetScope, { recursive: true });
+    const scoped = await readdir(scopeDir, { withFileTypes: true }).catch(() => []);
+    for (const sub of scoped) {
+      if (!sub.isDirectory()) continue;
+      const dest = join(targetScope, sub.name);
+      const exists = await stat(dest).then(() => true).catch(() => false);
+      if (!exists) await cp(join(scopeDir, sub.name), dest, { recursive: true });
+    }
+    continue;
+  }
+  const dest = join(portalNm, entry.name);
+  const exists = await stat(dest).then(() => true).catch(() => false);
+  if (!exists) await cp(join(desktopNm, entry.name), dest, { recursive: true });
 }
 await rm(join(resources, 'plugins'), { recursive: true, force: true });
 await mkdir(join(resources, 'plugins'), { recursive: true });
 const distPackagesDir = join(desktop, 'dist-packages');
-const { readdir } = await import('node:fs/promises');
 const distEntries = await readdir(distPackagesDir, { withFileTypes: true }).catch(() => []);
 for (const entry of distEntries) {
   if (!entry.isDirectory() || entry.name.startsWith('jackyun-portal-')) continue;

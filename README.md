@@ -1,40 +1,85 @@
 # JackYun Desktop
 
-JackYun 的独立 Mac 桌面项目。当前是开发预览版，不应存放敏感数据，也不代表所有网站功能已经离线可用。
+**JackYun Desktop** 是面向 macOS（Apple Silicon）的本地优先学习与 AI 工作台桌面应用，基于 **Tauri 2 + 内置独立 Node 运行时 + Next.js Standalone Portal** 构建。所有核心学习数据、CUE 图库、笔记、专注记录与本地 AI 会话均优先落盘在本机 SQLite 中，离线可用、响应迅速。
 
-网站源代码单独管理，版本固定在 [website-version.json](website-version.json)。当前固定的 GitHub `main` 提交为 `6e8ed228b4d3cb782340ba13a55a86763af019ac`（3.86.2）。`website/` 和 `dist-packages/` 是被 Git 忽略的本地构建副本，不会提交到本仓库。桌面设置适配存放在 `overlays/` 和 `scripts/adapt-portal.mjs`，不会修改上游仓库。
+- **当前桌面端版本**：`v0.4.1`（版本单一真源：[releases.json](./releases.json)）
+- **Portal 基线版本**：`jackyun-portal` `v3.86.2`（上游固定提交见 [website-version.json](./website-version.json)）
+- **更新日志**：面向用户的通俗亮点见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) · 面向开发者的技术变更见 [CHANGELOG.md](./CHANGELOG.md)
+- **开发进度与架构**：[PROGRESS.md](./PROGRESS.md) · [docs/architecture.md](./docs/architecture.md) · [docs/version-management.md](./docs/version-management.md)
 
-## 构建预览版
+> `website/` 和 `dist-packages/` 为本地构建副本（已加入 `.gitignore`）。所有桌面端适配与扩展页面均维护在 `overlays/` 与 `scripts/adapt-portal.mjs`，不直接修改上游仓库。
 
-需要 Apple 芯片 Mac、Xcode 命令行工具、Rust、Node 22+，以及可以独立运行的 macOS ARM64 Node 可执行文件。Homebrew Node 通常依赖其他动态库，不能直接随应用分发。
+---
+
+## 核心能力
+
+### 1. CUE 知识学习与批量 / AI 配图
+- **代码优先的间隔重练与 FSRS 调度**：日常排程由本地规则即时完成，仅在识别到学习瓶颈时按需触发 AI 辅助；学习页右上角实时显示距离自动重练的剩余题数，减少无谓 AI 调用与电脑发热。
+- **批量 / AI 智能导入 CUE 配图**（`overlays/desktop-cue-batch-images.tsx`）：
+  - 在 **知识 CUE 管理 → 导入** 中提供 1-based 编号对照表与一键复制。
+  - 支持拖入、多选或 `⌘V` 粘贴图片，按文件名编号（如 `1.png`、`02-a.jpg`、`cue3.webp`、`#4.png`）、CUE ID 或关键词零 AI 成本自动归类。
+  - 对未命名图片支持按需调用本地/云端视觉模型识图匹配，预览微调后一键写入独立 SQLite 图库（`cue-images.sqlite`）。
+- **答题卡语义批改与费曼语音陪练**：支持口述或打字作答、本地模型极速语义高亮对照与免动手全双工语音私教。
+
+### 2. 智能分级本地语音识别（Whisper STT）与神经语音朗读
+- **硬件 + 场景双维度自动分级**（`overlays/desktop-local-whisper-stt.ts`）：
+  - 默认 `auto`（智能分级）：高配机（≥ 8 核 & ≥ 8 GB 内存）在悬浮快问/日常对话自动用 `Whisper Small`，在 CUE 答题卡/语音陪练自动用 `Whisper Large v3 Turbo`；标准配置自动降档为 `Base` / `Small`，避免卡顿。
+  - 支持 `Large v3 Turbo`、`Medium`、`Small`、`Base`、`Tiny` 5 档本地 ONNX 模型（经本地 Node 代理缓存至磁盘，上限 1.5 GB），切换模型前自动 `dispose()` 释放旧内存；若本机安装 `mlx-whisper` 则自动优先走 Apple Silicon GPU。
+- **防幻觉与中英混说优化**（`overlays/desktop-whisper-stt.worker.ts`）：默认 `auto` 语言检测，内置 RMS 静音过滤、静音裁剪、峰值归一化、`condition_on_previous_text: false`、`temperature: 0`、`no_repeat_ngram_size: 4` 及重复片段清洗，根治说英文时抽搐输出重复中文的问题。
+
+### 3. 本地 AI 工作台与全页悬浮快问
+- **本地与云端统一接入**：零 CORS 自动探测本机 LM Studio / Ollama 服务及自定义云端 API 档案，支持任务级模型路由。
+- **完整工作台套件**：内置独立画布（`desktop-ai-canvas.tsx`）、本地知识库 RAG、长期记忆库（`ai-memory-store.cjs`）、角色市场（`ai-persona-store.cjs`）、多模型同题竞技场（`desktop-ai-power-tools.tsx`）、MCP 工具管理（`mcp-manager.cjs`）与 Agent 工具微内核（`agent-harness.cjs`）。
+- **随处悬浮快问（`⌘J`）与划词浮条**：在任意页面划词即可解释、制 CUE 卡或出变式题，支持切页/切卡自动隔离上下文，并可弹出原生置顶小窗。
+
+### 4. 专注中心、课表灵动岛与 JackYun Companion v2.4.1
+- **原生多预设悬浮窗**：提供课表灵动岛、专注守护、AI 快问、快捷指南等独立置顶小窗（`/float/*`）。
+- **SEIUE 课表自动同步与变动检测**：自动同步课程与截止时间，检测调课、换教室或换老师。
+- **JackYun Companion 浏览器扩展（`v2.4.1`）**：全面直连本机 `127.0.0.1:45817`，支持专注网页真拦截、网页笔记剪藏、悬浮 AI 快问互通与 SEIUE 登录态自动续期，不依赖外部网站跳转。
+
+### 5. 本地 SQLite 存储、沙箱插件平台与安全更新
+- **SQLite 主源与一体化备份**：学习状态（`learning.sqlite`）、CUE 图片（`cue-images.sqlite`）、专注数据（`focus.sqlite`）、Companion 收件箱（`companion-inbox.sqlite`）与插件隔离库均支持一键全量导出与导入前预览恢复。
+- **空源沙箱插件平台（SDK v1.3.0）**：禁用 `allow-same-origin`，通过 `postMessage` 能力桥接与独立模块存储运行插件，详见 [PLUGIN_SPEC.md](./PLUGIN_SPEC.md) 与 [docs/plugin-sdk.md](./docs/plugin-sdk.md)。
+- **Tauri 看门狗与验签热更新**：本地服务崩溃自动拉起与版本回退、滚动日志（`<app_data_dir>/logs/desktop.log`）、SHA-256 + Ed25519 验签更新包与网页热重启。
+
+---
+
+## 本地开发与构建
+
+环境要求：Apple Silicon Mac、Xcode Command Line Tools、Rust、Node 22+，以及独立的 macOS ARM64 Node 可执行文件（用于随应用打包）。
 
 ```sh
+# 1. 安装依赖并拉取固定基线 Portal
 npm ci
 npm run fetch:portal
 npm ci --prefix website/jackyun-portal
+
+# 2. 注入桌面端 overlays 并构建 Portal
 npm run build:portal
+
+# 3. 准备独立运行时与打包资源
 JACKYUN_NODE_BINARY=/path/to/official/node/bin/node npm run prepare:portal
+
+# 4. 启动 Tauri 开发模式
 npm run dev
 ```
 
-打包独立本地网页更新包与可交互示例模块（输出到 `dist-packages/`）：
+同步最新 Portal 构建到已打包的本地 `JackYun Desktop.app`（开发快速验证）：
 
 ```sh
-npm run pack:portal
-npm run pack:sample
+npm run build:portal && \
+JACKYUN_NODE_BINARY=/tmp/jackyun-portable-node npm run prepare:portal && \
+rsync -a --delete src-tauri/resources/portal/ "src-tauri/target/release/bundle/macos/JackYun Desktop.app/Contents/Resources/resources/portal/"
 ```
 
-`build:portal` 默认使用无效的云端占位地址进行预览，不会连接真实 Supabase；不能由此推断网站的云端功能或 AI 已经可用。`.env` 文件不会被准备脚本或打包脚本复制；公开的 Next.js 环境变量可能被编译进客户端，不得放入私密密钥。
+### 常用工程命令
 
-## 平台底座与当前能力
+```sh
+npm test                  # 运行自动化回归测试
+npm run version:status    # 检查版本单一真源与双轨文档是否同步
+npm run version:sync      # 从 releases.json 同步版本号与 CHANGELOG / RELEASE_NOTES
+npm run pack:portal       # 打包独立网页热更新包到 dist-packages/
+npm run pack:sample       # 打包示例沙箱模块到 dist-packages/
+```
 
-* **Tauri 进程守护与诊断恢复（`src-tauri/src/main.rs`）**：启动本地 Next.js standalone 服务并保留原有服务端能力；滚动记录子进程日志到 `<app_data_dir>/logs/desktop.log`；运行期内置崩溃自动拉起/回退看门狗（60 秒内最多 3 次防死循环）；端口冲突或启动失败时展示内置诊断恢复页；外部 `https://` 链接安全移交系统默认浏览器打开。
-* **统一版本化能力总线（`/__desktop/v1/*`）**：在每启动会话密钥与同源守卫下提供 `/__desktop/v1/health`、`/ __desktop/v1/diagnostics`、`/__desktop/v1/packages`、`/__desktop/v1/storage` 与 `/__desktop/v1/modules/<id>/*`（兼容保留旧 `/__desktop/cue-images`、`/ __desktop/packages`）。
-* **软件安装、独立更新与模块扩展运行时**：
-  * `src/package-store.cjs`、`src/package-api.cjs`、`src/portal-control.cjs` 与 `src/module-runtime.cjs` 支持网页主包与功能模块的本地安装、启停、更新、回退与卸载，严格校验 SHA-256、桌面核心版本兼容性与 `capabilities` / `permissions` 声明。
-  * `jackyun-portal` 更新后可仅热重启本地网页服务并刷新窗口（桌面窗口保持运行，不覆盖用户数据），启动失败时自动回退到上一版本或内置版本。
-  * 功能模块支持受控沙箱挂载（`/__desktop/v1/modules/<id>/<entry>`）与独立隔离 SQLite 存储（`<app_data_dir>/module-data/<id>/kv.sqlite`）；附带可交互示例模块 `examples/sample-notes-v1` / `v2` 用于端到端验证。
-* **CUE 图片与一体化备份（含导入前预览）**：CUE 学习界面支持选择或粘贴图片（SQLite 存储，备份上限 64 MB）；设置页支持手动学习快照、一体化桌面备份导出（含 CUE 图片、最新学习快照与模块数据）以及**导入前预览与自动快照保护**，原有 AI JSON 导入导出流程完全不变。
-* **安全边界与待办**：固定 `127.0.0.1:45817` 仅防其他网页跨域访问，不隔离本机同一用户的恶意进程；远程更新签名、主学习数据完全迁入 SQLite 及正式 DMG 公证留待后续阶段。
-
-运行 `npm test` 验证会话守卫、包存储、模块运行时、CUE 图片、学习快照与一体化备份。架构边界与实测验证报告见 [docs/architecture.md](docs/architecture.md) 与 [docs/feasibility-report.md](docs/feasibility-report.md)。
+> `build:portal` 默认使用离线占位地址，不会将 `.env` 或私密密钥打包进客户端。完整版本发布流程见 [docs/version-management.md](./docs/version-management.md)，数据盘点见 [docs/data-inventory.md](./docs/data-inventory.md)。
