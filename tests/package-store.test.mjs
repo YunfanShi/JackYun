@@ -33,6 +33,13 @@ test('installs immutable versions, rejects corruption, and rolls back', async ()
     assert.equal((await installPackage(store, one)).previous, null);
     assert.equal((await installPackage(store, two)).previous, '1.0.0');
     await assert.rejects(installPackage(store, two));
+    await writeFile(join(two, 'index.html'), 'refreshed second');
+    const manifestPath = join(two, 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.files['index.html'] = createHash('sha256').update('refreshed second').digest('hex');
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    assert.equal((await installPackage(store, two, { allowOverwriteSameVersion: true })).previous, '1.0.0');
+    assert.equal(await readFile(join(store, 'example/versions/1.1.0/index.html'), 'utf8'), 'refreshed second');
     const bad = await make('1.2.0', 'valid');
     await writeFile(join(bad, 'index.html'), 'modified');
     await assert.rejects(installPackage(store, bad), /checksum/);

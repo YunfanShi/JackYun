@@ -30,10 +30,11 @@ test('desktop server requires its session and rejects cross-origin requests', as
     assert.equal((await fetch(`${base}/__desktop_bootstrap?token=wrong`, { redirect: 'manual' })).status, 403);
     const bootstrap = await fetch(`${base}/__desktop_bootstrap?token=${secret}`, { redirect: 'manual' });
     assert.equal(bootstrap.status, 303);
-    assert.match(bootstrap.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+    assert.match(bootstrap.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
     const cookie = bootstrap.headers.get('set-cookie').split(';')[0];
     assert.equal(await (await fetch(`${base}/api/data`, { headers: { cookie } })).text(), 'private');
     assert.equal((await fetch(`${base}/api/data`, { headers: { cookie, origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await fetch(`${base}/api/data`, { headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status, 403);
     const badHost = await new Promise((resolve, reject) => { const req = http.get(`${base}/api/data`, { headers: { cookie, host: `localhost:${port}` } }, (response) => { response.resume(); resolve(response.statusCode); }); req.on('error', reject); });
     assert.equal(badHost, 403);
     assert.equal((await fetch(`${base}/api/data`, { headers: { cookie: `${cookie}; ${cookie}` } })).status, 403);
@@ -54,6 +55,8 @@ test('desktop server requires its session and rejects cross-origin requests', as
     // Packages API: gated by session cookie, supports install/list/uninstall and restart signal
     const sendPkg = (body, headers = {}) => fetch(`${base}/__desktop/packages`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
     assert.equal((await sendPkg({ action: 'list' })).status, 403);
+    const beforeOverview = await (await sendPkg({ action: 'list' }, { cookie })).json();
+    const beforeCount = beforeOverview.result.packages.length;
     const pkgSrc = join(dataDir, 'tmp-src');
     const pkgOut = join(dataDir, 'tmp-pkg');
     await mkdir(pkgSrc, { recursive: true });
@@ -62,8 +65,11 @@ test('desktop server requires its session and rejects cross-origin requests', as
     const installed = await (await sendPkg({ action: 'install', sourcePath: pkgOut }, { cookie })).json();
     assert.equal(installed.result.id, 'sample-api');
     const overview = await (await sendPkg({ action: 'list' }, { cookie })).json();
-    assert.equal(overview.result.packages.length, 1);
+    assert.equal(overview.result.packages.length, beforeCount + 1);
+    assert.ok(overview.result.packages.some((p) => p.id === 'sample-api'));
     assert.equal((await sendPkg({ action: 'uninstall', id: 'sample-api' }, { cookie })).status, 200);
+    const afterOverview = await (await sendPkg({ action: 'list' }, { cookie })).json();
+    assert.equal(afterOverview.result.packages.length, beforeCount);
     const restartSignal = once(child.stdout, 'data');
     assert.equal((await sendPkg({ action: 'restart-portal' }, { cookie })).status, 200);
     const [signalOut] = await Promise.race([restartSignal, new Promise((_, reject) => setTimeout(() => reject(new Error('restart signal timeout')), 2000))]);

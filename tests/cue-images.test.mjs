@@ -35,7 +35,7 @@ test('invalid backup does not partially insert images', async () => {
     const valid = { id: 'one', cueId: 'cue-1', dataUrl: png, createdAt: '2026-01-01T00:00:00.000Z' };
     assert.throws(() => store.restore({ version: 1, images: [valid, { ...valid, id: 'two', dataUrl: 'data:image/png;base64,AAAA' }] }));
     assert.deepEqual(store.list('cue-1'), []);
-    for (let i = 0; i < 6; i++) store.add('cue-full', png);
+    for (let i = 0; i < 50; i++) store.add('cue-full', png);
     assert.throws(() => store.add('cue-full', png), /最多/);
     assert.throws(() => store.restore({ version: 1, images: [valid, { ...valid, id: 'other', cueId: 'cue-full' }] }), /未导入/);
     assert.deepEqual(store.list('cue-1'), []);

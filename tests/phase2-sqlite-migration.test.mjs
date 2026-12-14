@@ -96,3 +96,50 @@ test('Phase 2: idempotent browser-to-SQLite migration, primary source guard, ful
     await rm(restoreDir, { recursive: true, force: true });
   }
 });
+
+test('SQL primary switching checkpoints the verified workspace and stale task snapshots cannot regress exports', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { readdir, readFile } = await import('node:fs/promises');
+  const { handleSqlApi } = require('../src/sql-api.cjs');
+  const dataDir = await mkdtemp(join(tmpdir(), 'jackyun-primary-checkpoint-'));
+  const previousDataDir = process.env.JACKYUN_DESKTOP_DATA_DIR;
+  process.env.JACKYUN_DESKTOP_DATA_DIR = dataDir;
+  let db;
+  try {
+    db = openLearningDb(dataDir);
+    const raw = JSON.stringify({ cues: [{ id: 'cue-a', subjectName: 'Math', prompt: 'Recall' }] });
+    db.migrateFromBrowserJson(raw);
+    db.createManualTasks([{ id: 'task-a', title: 'Latest task', date: '2026-12-12' }]);
+    const stale = JSON.parse(db.exportWorkspaceJson());
+    stale.manualTasks[0].title = 'Stale task';
+    stale.manualTasks[0].updatedAt = '2020-01-01T00:00:00Z';
+    db.syncFromWorkspaceJson(JSON.stringify(stale));
+    assert.equal(JSON.parse(db.exportWorkspaceJson()).manualTasks[0].title, 'Latest task');
+    openCueImages(dataDir).add('cue-a', samplePng);
+
+    const request = new EventEmitter();
+    request.method = 'POST';
+    request.headers = { 'content-type': 'application/json' };
+    let status;
+    let result;
+    handleSqlApi(request, {
+      writeHead(code) { status = code; },
+      end(body) { result = JSON.parse(body); },
+    });
+    request.emit('data', Buffer.from(JSON.stringify({ action: 'set-primary', mode: 'sqlite-primary' })));
+    request.emit('end');
+    assert.equal(status, 200, JSON.stringify(result));
+    assert.equal(result.result.mode, 'sqlite-primary');
+    const backupDir = join(dataDir, 'backups');
+    const file = (await readdir(backupDir)).find(name => name.startsWith('pre-source-switch-'));
+    assert.ok(file);
+    const archive = JSON.parse(await readFile(join(backupDir, file), 'utf8'));
+    assert.equal(JSON.parse(archive.learningDbRaw).manualTasks[0].title, 'Latest task');
+    assert.deepEqual(archive.cueImages, openCueImages(dataDir).backup());
+  } finally {
+    if (previousDataDir === undefined) delete process.env.JACKYUN_DESKTOP_DATA_DIR;
+    else process.env.JACKYUN_DESKTOP_DATA_DIR = previousDataDir;
+    db?.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
