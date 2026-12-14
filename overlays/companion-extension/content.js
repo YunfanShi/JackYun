@@ -695,9 +695,21 @@
   function maskSpoilerMessagesInChatGpt() {
     if (host !== 'chatgpt.com') return;
     const isSpoilerText = (raw) => raw.includes('【JackYun CUE') || raw.includes('--- 内部判分依据');
+    const isUnsafeContainer = (el) => {
+      if (!el || !(el instanceof Element)) return true;
+      if (el.matches('body, html, main, [data-app-shell-main-pane], [data-app-shell-frame], [data-thread-user-message-navigation-content], [data-mcp-app-scroll-host], [data-request-input-activity-root], [data-composer-body], [data-thread-scroll-footer], #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain, #jackyun-ai-automation-overlay')) {
+        return true;
+      }
+      if (el.querySelector('[data-composer-body], [data-thread-scroll-footer], [data-thread-user-message-navigation-content], [data-mcp-app-scroll-host], textarea, form, main')) {
+        return true;
+      }
+      return false;
+    };
+
     const candidates = new Set([
       ...document.querySelectorAll('[data-message-author-role="user"], [data-turn-role="user"], [data-message-role="user"], article[data-turn="user"]'),
     ]);
+
     // Fallback for ChatGPT codex-web where user bubbles don't carry data-message-author-role="user"
     const mainPane = document.querySelector('[data-app-shell-main-pane], main');
     if (mainPane) {
@@ -707,25 +719,34 @@
         const val = String(node.nodeValue || '');
         if (isSpoilerText(val)) {
           let container = node.parentElement;
-          while (container && container.parentElement && container.parentElement !== mainPane) {
-            if (container.closest('[data-composer-body], #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain, #jackyun-ai-automation-overlay')) {
-              container = null;
-              break;
+          if (container && !container.closest('[data-composer-body], #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain, #jackyun-ai-automation-overlay, [data-jackyun-spoiler-masked="1"]')) {
+            // Only climb at most 2 levels from inline/leaf element to the immediate user-message text wrapper,
+            // and NEVER climb into a layout/thread/turn-list container.
+            for (let depth = 0; depth < 2 && container; depth += 1) {
+              const parent = container.parentElement;
+              if (!parent || isUnsafeContainer(parent)) break;
+              const tag = container.tagName;
+              const isInlineOrLeaf = ['SPAN', 'P', 'STRONG', 'EM', 'CODE', 'PRE', 'LI'].includes(tag);
+              const curText = String(container.textContent || '');
+              const parentText = String(parent.textContent || '');
+              const parentHasBothMarkers = parentText.includes('【JackYun CUE') && parentText.includes('--- 内部判分依据');
+              const curHasBothMarkers = curText.includes('【JackYun CUE') && curText.includes('--- 内部判分依据');
+              if (!isInlineOrLeaf && curHasBothMarkers) break;
+              if (!isInlineOrLeaf && !parentHasBothMarkers) break;
+              if (parentText.length > curText.length + 1200) break;
+              container = parent;
             }
-            const parentText = String(container.parentElement.textContent || '');
-            // Stop climbing once parent includes much more than this user message (e.g. thread container)
-            if (parentText.length > String(container.textContent || '').length + 80) break;
-            container = container.parentElement;
-          }
-          if (container && container !== mainPane && !container.closest('[data-composer-body], #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain')) {
-            candidates.add(container);
+            if (container && !isUnsafeContainer(container)) {
+              candidates.add(container);
+            }
           }
         }
         node = walker.nextNode();
       }
     }
+
     candidates.forEach((bubble) => {
-      if (!bubble || bubble.dataset.jackyunSpoilerMasked === '1') return;
+      if (!bubble || isUnsafeContainer(bubble) || bubble.dataset.jackyunSpoilerMasked === '1') return;
       if (bubble.closest('[data-jackyun-spoiler-masked="1"]')) return;
       const raw = String(bubble.textContent || '');
       if (!isSpoilerText(raw)) return;
@@ -733,24 +754,26 @@
       const titleMatch = raw.match(/\[第\s*\d+\/\d+\s*题\][^\n]*/);
       const label = titleMatch ? titleMatch[0].trim() : 'JackYun CUE 考官题面';
       const dark = isChatGptDarkTheme();
-      const children = [...bubble.children];
-      if (children.length > 0) {
-        children.forEach((child) => { child.style.display = 'none'; });
-      } else {
-        // Pure text node inside bubble
-        const wrap = document.createElement('div');
-        wrap.textContent = raw;
-        wrap.style.display = 'none';
-        bubble.textContent = '';
-        bubble.appendChild(wrap);
-        children.push(wrap);
+      const hiddenNodes = [];
+      for (const child of [...bubble.childNodes]) {
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          if (child.classList?.contains('jackyun-spoiler-shield')) continue;
+          child.style.display = 'none';
+          hiddenNodes.push(child);
+        } else if (child.nodeType === Node.TEXT_NODE && String(child.nodeValue || '').trim()) {
+          const wrap = document.createElement('span');
+          wrap.textContent = child.nodeValue;
+          wrap.style.display = 'none';
+          bubble.replaceChild(wrap, child);
+          hiddenNodes.push(wrap);
+        }
       }
       const shield = document.createElement('div');
       shield.className = 'jackyun-spoiler-shield';
       shield.style.cssText = [
-        'display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:12px;font-size:12px;font-weight:600;',
+        'display:inline-flex;align-items:center;gap:8px;padding:6px 11px;border-radius:10px;font-size:12px;font-weight:600;line-height:1.35;max-width:100%;height:auto;align-self:flex-start;',
         dark
-          ? 'background:rgba(30,41,59,0.9);color:#e2e8f0;border:1px solid rgba(148,163,184,0.28);'
+          ? 'background:rgba(30,41,59,0.92);color:#e2e8f0;border:1px solid rgba(148,163,184,0.28);'
           : 'background:#f1f5f9;color:#1e293b;border:1px solid #cbd5e1;',
       ].join('');
       const textSpan = document.createElement('span');
@@ -759,13 +782,13 @@
       toggleBtn.type = 'button';
       toggleBtn.textContent = '查看原文';
       toggleBtn.style.cssText = [
-        'border:none;border-radius:6px;padding:2px 7px;font-size:11px;font-weight:600;cursor:pointer;',
+        'border:none;border-radius:6px;padding:2px 7px;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;',
         dark ? 'background:rgba(148,163,184,0.2);color:#f8fafc;' : 'background:#e2e8f0;color:#0f172a;',
       ].join('');
       let revealed = false;
       toggleBtn.addEventListener('click', () => {
         revealed = !revealed;
-        children.forEach((child) => { child.style.display = revealed ? '' : 'none'; });
+        hiddenNodes.forEach((node) => { node.style.display = revealed ? '' : 'none'; });
         toggleBtn.textContent = revealed ? '收起防剧透' : '查看原文';
       });
       shield.append(textSpan, toggleBtn);
