@@ -213,10 +213,12 @@
   }
 
   function providerSubmitControl(composer) {
-    const scopedRoot = composer.closest('form') || composer.parentElement?.parentElement || document;
+    const scopedRoot = composer.closest('form') || composer.closest('[data-composer-body]') || composer.parentElement?.parentElement || document;
     const controls = [...scopedRoot.querySelectorAll('button, [role="button"]'), ...document.querySelectorAll('button, [role="button"]')];
     if (host === 'chatgpt.com') {
-      return [...document.querySelectorAll('[data-testid="send-button"], [data-testid="composer-submit-button"], button[aria-label*="Send prompt" i]')]
+      return [...document.querySelectorAll(
+        '[data-testid="send-button"], [data-testid="composer-submit-button"], [data-composer-trailing-controls] button[aria-label="Send" i], [data-composer-body] button[aria-label="Send" i], button[aria-label="Send" i], button[aria-label*="Send prompt" i], button[aria-label="发送"]',
+      )]
         .filter(enabledControl).at(-1) || null;
     }
     if (host === 'chat.deepseek.com') {
@@ -232,16 +234,19 @@
   }
 
   async function submitPrompt(composer) {
-    const deadline = Date.now() + (host === 'chatgpt.com' ? 3000 : 1200);
+    const deadline = Date.now() + (host === 'chatgpt.com' ? 4500 : 1200);
     do {
       const submit = providerSubmitControl(composer);
       if (submit) {
         submit.click();
         return host === 'chatgpt.com' ? 'chatgpt-button' : 'button';
       }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 60));
     } while (Date.now() < deadline);
 
+    if (host === 'chatgpt.com' && composer.id === 'pending-conversation-input') {
+      composer.dispatchEvent(new Event('pending-input-submit', { cancelable: true }));
+    }
     const form = composer.closest('form');
     if (form && typeof form.requestSubmit === 'function') { form.requestSubmit(); return 'form'; }
     const eventOptions = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
@@ -253,6 +258,8 @@
 
   function aiComposer() {
     const selectors = [
+      '#pending-conversation-input', '[data-composer-input] textarea', '[data-composer-body] textarea',
+      '[data-composer-input] [contenteditable="true"]',
       '#prompt-textarea', 'textarea[data-testid*="composer"]', 'textarea[placeholder]',
       'div[contenteditable="true"][role="textbox"]', 'div[contenteditable="true"][data-lexical-editor="true"]',
       'rich-textarea div[contenteditable="true"]', 'textarea', 'div[contenteditable="true"]',
@@ -266,7 +273,7 @@
 
   function assistantResponses() {
     const selectors = {
-      'chatgpt.com': '[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"]',
+      'chatgpt.com': '[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], [data-turn-role="assistant"] .markdown, [data-turn-role="assistant"], article[data-turn="assistant"] .markdown, article[data-turn="assistant"]',
       'claude.ai': '[data-is-streaming="false"], .font-claude-response',
       'gemini.google.com': 'message-content .markdown, message-content',
       'chat.deepseek.com': '.ds-markdown',
@@ -313,11 +320,16 @@
   }
 
   function generationBusy() {
+    if (document.querySelector('[data-is-streaming="true"], [data-thread-streaming="true"], [data-testid="stop-button"], [data-composer-trailing-controls] button[aria-label*="Stop" i]')) {
+      return true;
+    }
     return [...document.querySelectorAll('button')].some((button) => {
       if (!button.getClientRects().length) return false;
-      const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('data-testid') || ''} ${button.textContent || ''}`.toLowerCase();
-      return /(stop generating|stop response|停止生成|停止回答|停止响应|cancel generation)/.test(label);
-    }) || Boolean(document.querySelector('[data-is-streaming="true"]'));
+      const aria = String(button.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (aria === 'stop' || aria === 'stop streaming') return true;
+      const label = `${aria} ${button.getAttribute('data-testid') || ''} ${button.textContent || ''}`.toLowerCase();
+      return /(stop generating|stop streaming|stop response|停止生成|停止回答|停止响应|cancel generation)/.test(label);
+    });
   }
 
   function visible(element) {
@@ -341,7 +353,7 @@
 
   function chatGptModelTrigger() {
     const composer = aiComposer();
-    const form = composer?.closest('form');
+    const form = composer?.closest('form') || composer?.closest('[data-composer-body]') || composer?.closest('[data-thread-scroll-footer]');
     const scope = form || composer?.parentElement?.parentElement || document;
     const candidates = [...scope.querySelectorAll('button, [role="button"]')].filter((element) => {
       if (!visible(element)) return false;
