@@ -1,0 +1,309 @@
+/* The HTML owns presentation; the portal owns validated, versioned Schedule persistence. */
+(function(){
+  'use strict';
+  const E=globalThis.PracticeEngine,$=id=>document.getElementById(id);
+  const escape=text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const labels={green:'✓ 正确且按时',yellow:'△ 正确但超时',red:'○ 错误 / 求助',pending:'待批改'};
+  const modeNames={normal:'普通',relaxed:'宽松',exam:'模考'};
+  const jsonPrompt='请根据我们聊天中已经确定的练习题，为每道题估计模考、普通和宽松三个限时。只返回一个合法 JSON 对象，不要使用 Markdown 代码围栏，不要包含答案、解析、提示或评分结论。保留原题顺序和题号，不要编造不存在的题；若题目缺失先向我询问。秒数必须是 10 至 86400 的整数，模考 ≤ 普通 ≤ 宽松，估计有不确定性时采用合理时间。格式严格如下：\n'+JSON.stringify({format:'jackyun-practice-v1',title:'练习名称',subject:'学科名称',questions:[{name:'第1题',type:'题目类型',text:'可选：原题文字，不能包含答案或提示',seconds:{exam:300,normal:360,relaxed:450}}]},null,2);
+  const contentNames={textbook:'TEXTBOOK 教材',homework:'HOMEWORK 作业',exam:'EXAM 考试',pastPaper:'PAST PAPER 历年卷',worksheet:'WORKSHEET 练习单',other:'OTHER 其他'};
+  const requestedSkill=new URLSearchParams(location.search).get('skill');const allowedSkills=['Definition Precision','State / Give','Describe Process','Explain Cause and Effect','Compare / Contrast','Scenario Application','Algorithm / Pseudocode','Trace / Debug'];
+  const contentLabel=s=>[contentNames[s.contentType],s.scope||'未填写名称',s.questionRange,s.unit,s.subsection].filter(Boolean).join(' · ');
+  let state=null,config=null,session=null,selectedType=0,ready=false,editing=null,releaseLock=null,editable=false,settingsDraft=null,nextSelection=false,nextTypeAll=false,pickerCourseId=null;
+  let saveNumber=0,lastSaved=0,saveFailed=false,lastTone=null,toneQuestion=null;
+  const requests=new Map();
+  const conflictNotices=new Set();
+  const notice=text=>{$('notice').textContent=text;};
+  const sound=name=>{void globalThis.PracticeAudio?.play(name,config||{});};
+  const cloud=new globalThis.PracticeCloud({
+    capture:()=>session?{session:E.settle(session,Date.now()),config}:null,
+    status:text=>{$('cloudStatus').textContent=text;$('cloudStatus').hidden=!text;},
+    available:payload=>{if(payload?.session&&!payload.session.finished){$('resumeCloud').hidden=false;$('resumeCloud').textContent='接续云端练习 · '+payload.session.subject;}},
+    lost:message=>{if(session&&!session.finished){session=E.settle(session,Date.now());current().startedAt=null;try{localStorage.setItem('jackyun_practice_recovery_'+session.id,JSON.stringify(session));}catch{}}editable=false;releaseLock?.();releaseLock=null;focus(false);for(const panel of document.querySelectorAll('dialog[open]')){panel.close();panel.hidden=true;}$('workspace').hidden=true;$('handoff').hidden=false;$('handoffMessage').textContent=message;notice(message);}
+  });
+  cloud.initialized=cloud.init();
+  function renderUnfinishedSessions(){const drafts=new Map((state?.practiceSessions||[]).filter(item=>!item.finished).map(item=>[item.id,item]));if(session&&!session.finished)drafts.set(session.id,session);const items=[...drafts.values()].sort((a,b)=>b.updatedAt-a.updatedAt);$('unfinishedSessions').hidden=!items.length;$('unfinishedRows').innerHTML=items.map(item=>`<button data-session="${escape(item.id)}"><strong>${escape(item.subject)} · 继续计时</strong><div class="small">${escape(item.date)} · ${item.questions.length} 题 · ${escape(contentLabel(item))}</div></button>`).join('');}
+  function applyExperience(){document.body.dataset.effects=String(config?.effects!==false);}
+  function feedback(name){if(config?.effects===false||matchMedia('(prefers-reduced-motion: reduce)').matches)return;const hero=$('hero');hero.classList.remove(name);void hero.offsetWidth;hero.classList.add(name);setTimeout(()=>hero.classList.remove(name),400);}
+  const format=ms=>{const secs=Math.floor(Math.max(0,ms)/1000);return (secs>=3600?Math.floor(secs/3600)+':':'')+String(Math.floor(secs/60)%60).padStart(2,'0')+':'+String(secs%60).padStart(2,'0');};
+  function send(message){parent.postMessage(message,location.origin);}
+  function save(extra={},cloudWrite=true){if(extra.session)for(const q of extra.session.questions){if(!q.firstAttempt&&q.result!=='pending')q.firstAttempt={result:q.result,elapsedMs:q.elapsedMs,limitSeconds:q.limitSeconds,blocked:q.blocked,...(q.training?{training:structuredClone(q.training)}:{})};}if(!ready||!editable&&extra.session)return;const requestId=++saveNumber;send({type:'practice-save',requestId,controllerId:cloud.token?cloud.owner:undefined,...extra});requests.set(requestId,Date.now());notice('正在保存…');if(cloudWrite&&extra.session)void cloud.persist();}
+  function checkpoint(cloudWrite=false){if(!session||!editable||session.finished)return;session=E.settle(session,Date.now());save({session},cloudWrite);}
+  function isIelts(){return !!session?.ieltsSection;}
+  function setupIelts(){return $('practiceKind').value==='ielts';}
+  function setupMixed(){return $('practiceKind').value==='mixed';}
+  function subjects(){return state.timetable?.courses||[];}
+  function course(id=session?.courseId||$('subject').value){return subjects().find(c=>c.id===id);}
+  function pauseForPanel(){if(session?.paper?.strict)return;if(session&&!session.finished&&current().startedAt!==null){session=E.toggle(session,Date.now());save({session});tick();}}
+  function openPanel(id){pauseForPanel();$(id).hidden=false;$(id).showModal();}
+  function closePanel(id){$(id).close();$(id).hidden=true;}
+  function quickTypes(list){const bases=list.filter(t=>/-basic-/.test(t.id));return [...bases,...list.filter(t=>!bases.includes(t))].slice(0,6);}
+  function fillSubjects(){const list=subjects(),options=list.map(c=>`<option value="${escape(c.id)}">${escape(c.name)}</option>`).join('');for(const id of ['subject','settingsSubject','nextSubject']){const previous=$(id).value;$(id).innerHTML=options;if(list.some(c=>c.id===previous))$(id).value=previous;}renderSetupTypes();}
+  function types(id){if(session?.ieltsSection)return E.ieltsParts(session.ieltsSection);if(!session&&setupIelts())return E.ieltsParts($('ieltsSection').value);const targetId=id??(session?.mixed?(nextSelection?pickerCourseId:current().courseId):session?.courseId||$('subject').value);if(!session&&setupIelts())return E.ieltsParts($('ieltsSection').value);if((!session&&setupMixed())||session?.mixed){const c=course(targetId);if(!c)return [];const familyName=session?.mixed&&current().courseId===targetId?current().presetFamily:config.courseBindings?.[targetId]?.family;const model=familyName?{...config,courseBindings:{...config.courseBindings,[targetId]:{family:familyName}}}:config;return E.courseTypes(model,c);}if(session&&!session.courseId)return config.subjects[session.subject]||E.presets(session.presetFamily||session.subject);const c=course(targetId);if(c){const model=session?.courseId===targetId&&session.presetFamily?{...config,courseBindings:{...config.courseBindings,[targetId]:{family:session.presetFamily}}}:config;return E.courseTypes(model,c);}return session?(config.courseTypes?.[E.courseKey(session.courseId,session.presetFamily)]||config.subjects[session.subject]||E.presets(session.presetFamily||session.subject)):[];}
+  function buttons(list,active,quick=false){const all=session?types():types($('subject').value);return list.map((t,i)=>`<button class="type ${active===t.id?'selected':''}" data-type="${all.findIndex(item=>item.id===t.id)}" title="${escape(t.description)}"><kbd>${quick?i+1:'·'}</kbd><b>${escape(t.name)}</b><small>${Math.round(t.seconds[session?.mode||$('mode').value]/6)/10} 分钟 · ${escape(t.description)}</small></button>`).join('');}
+  function renderSetupTypes(){if(!config)return;const ielts=setupIelts(),mixed=setupMixed();$('timingPresetHint').hidden=ielts;$('courseField').hidden=ielts;$('courseField').firstChild.textContent=mixed?'首题科目':'课表科目';$('modeField').hidden=ielts;$('ieltsSectionField').hidden=!ielts;$('ieltsHint').hidden=!ielts;$('setupMoreTypes').hidden=ielts;$('associateCourse').hidden=ielts;if(ielts){const section=$('ieltsSection').value,list=E.ieltsParts(section);selectedType=Math.max(0,Math.min(selectedType,list.length-1));$('ieltsHint').textContent={listening:'听力四个 Part 使用整场计时：30 分钟作答 + 2 分钟机考检查，不平均拆分。音频长度可能不同，可提前结束或继续记录超时。',reading:'阅读 3 个 Part，练习默认各 20 分钟，总计 60 分钟。实际考试可自行分配。',writing:'写作按 Task 计时：Task 1 为 20 分钟，Task 2 为 40 分钟。',speaking:'口语按 3 个 Part 计时，练习默认 5 / 4 / 5 分钟。Part 2 内提示准备 1 分钟、陈述 2 分钟和追问 1 分钟；实际考试由考官控制。'}[section];$('setupTypes').innerHTML=buttons(list,list[selectedType].id,true);$('typeSelection').textContent='起始部分：'+list[selectedType].name+' · 各部分独立保留用时';$('create').disabled=false;return;}const c=course($('subject').value),binding=c&&config.courseBindings?.[c.id],list=types($('subject').value);selectedType=Math.max(0,Math.min(selectedType,list.length-1));$('courseHint').textContent=(c?(binding?E.familyLabels[binding.family]+' · '+(binding.source==='auto'?'名称识别':'已手动关联'):'尚未识别，请关联考试科目'):'请先在 Schedule 导入或建立课表科目')+(mixed?' · 后续每题可单独选择科目和题型':'');$('setupTypes').innerHTML=list.length?buttons(quickTypes(list),list[selectedType].id,true):'<p class="empty-courses">'+(c?'此课表科目需要关联题型配置，设置一次后自动记住。':'课表暂无科目，请先返回 Schedule 设置课表。')+'</p>';$('typeSelection').textContent=list.length?'当前：'+list[selectedType].name+' · '+list.length+' 种题型':'';$('create').disabled=!list.length;$('setupMoreTypes').disabled=!list.length;$('associateCourse').hidden=!c||!!binding;}
+  function localLock(id){releaseLock?.();releaseLock=null;editable=false;if(!navigator.locks){notice('此浏览器不支持并发保护，请使用支持 Web Locks 的浏览器。');return false;}return new Promise(resolve=>{navigator.locks.request('jackyun:practice-session:'+id,{ifAvailable:true},async held=>{if(!held){notice('另一标签页正在编辑这次练习，请先关闭该页面。');resolve(false);return;}editable=true;resolve(true);await new Promise(release=>{releaseLock=release;});});});}
+  async function lock(id){if(!await localLock(id))return false;try{const result=await cloud.claim(id);cloud.claimed=result;return true;}catch(error){editable=false;releaseLock?.();releaseLock=null;notice(error.message);if(error.data?.payload){cloud.latest={payload:error.data.payload};$('resumeCloud').hidden=false;$('resumeCloud').textContent='接续已有云端练习';}return false;}}
+  function current(){return session.questions[session.index];}
+  function refreshFields(){const q=current();$('trainingEvidence').innerHTML=trainingEditor(q,'workspace');$('next').hidden=isIelts()&&session.index===session.questions.length-1;$('next').textContent=isIelts()?'下一个 Part / Task →':'下一题 →';$('questionLimit').disabled=isIelts();$('marksFields').hidden=isIelts();$('applyMarks').hidden=isIelts();$('questionName').value=q.name;$('questionLimit').value=q.limitSeconds/60;$('result').value=q.result;$('blocked').checked=q.blocked;for(const key of ['node','cause','retest','unit','subsection'])$(key).value=q[key]||'';const selected=types().find(t=>t.id===q.typeId);if(selected?.marks)$('pace').value=Math.round(selected.seconds[session.mode]/selected.marks/60*10000)/10000;$('workspaceTypeButton').textContent=(q.subjectName||session.subject)+' · '+q.typeName+' ▾';renderTypePicker();renderFocusTypes();}
+  function queueHtml(){return session.questions.map((q,i)=>`<button data-question="${i}" class="${session.index===i?'selected ':''}${E.status(q,Date.now())}" title="${escape(q.subjectName?q.subjectName+' · ': '')}${escape(q.name)} · ${escape(q.typeName)}">${isIelts()?escape(q.typeName):i+1}</button>`).join('');}
+  function renderWorkspace(){ $('setup').hidden=true;$('report').hidden=true;$('workspace').hidden=false;$('workspaceTypeButton').hidden=!!session.imported;$('focusTypeTrigger').hidden=!!session.imported;$('importQuestionText').hidden=!session.imported||!current().questionText;$('importQuestionText').textContent=session.imported?current().questionText||'':'';refreshFields();$('queue').innerHTML=queueHtml();applyExperience();tick();}
+  function focus(active){document.body.classList.toggle('focus',active);if($('focusTools'))$('focusTools').hidden=!active;if($('exitFocus'))$('exitFocus').hidden=!active;if($('focusTypeMenu'))$('focusTypeMenu').hidden=true;if($('focusTypeTrigger'))$('focusTypeTrigger').setAttribute('aria-expanded','false');for(const id of ['settings','history','questionInfo','typePicker','resetTimerDialog'])if($(id)?.open)closePanel(id);send({type:'practice-focus',focused:active});if(active){try{renderFocusTypes();}catch{}void $('hero')?.offsetHeight;$('toggle')?.focus();}else $('enterFocus')?.focus();}
+  function renderFocusTypes(){if(!session)return;$('focusTypeTrigger').textContent=(current().subjectName||session.subject)+' · '+current().typeName+' ▾';$('focusTypes').innerHTML=buttons(quickTypes(types()),current().typeId,true);}
+  function renderTypePicker(){pickerCourseId=session?.mixed&&nextSelection?$('nextSubject').value:pickerCourseId;let list=session?types():types($('subject').value);$('nextSubjectField').hidden=!(nextSelection&&session?.mixed);$('nextAssociateCourse').hidden=!(nextSelection&&session?.mixed&&!config.courseBindings?.[pickerCourseId]);if(nextSelection&&!nextTypeAll&&!$('typeSearch').value.trim())list=quickTypes(list);$('nextMoreTypes').hidden=!nextSelection||nextTypeAll;const targetQuestion=session?(session.mixed&&nextSelection?session.questions[session.index+1]:current()):null,active=session?targetQuestion?.typeId:list[selectedType]?.id,term=$('typeSearch').value.trim().toLowerCase();if(isIelts()){$('typePickerTitle').textContent='切换 Part / Task';$('types').innerHTML='<div class="types">'+buttons(list.filter(t=>(t.name+' '+t.description).toLowerCase().includes(term)),active)+'</div>';return;}$('types').innerHTML=['基础题型','特色题型'].map((title,i)=>{const group=list.filter(t=>(/-basic-/.test(t.id)?0:1)===i&&(!term||(t.name+' '+t.description).toLowerCase().includes(term)));return group.length?'<h3>'+title+'</h3><div class="types">'+buttons(group,active)+'</div>':'';}).join('')||'<p class="small">没有匹配题型，可以在设置中补充自己的题型。</p>';}
+  function showTypePicker(){if(!nextSelection)$('typePickerTitle').textContent='选择题型';$('typeSearch').value='';renderTypePicker();$('typePicker').hidden=false;$('typePicker').showModal();}
+  function questionWeight(q){return Math.max(1,Number(q?.weight)||Number(q?.baseLimitSeconds)||Number(q?.limitSeconds)||1);}
+  function effectiveLimitSeconds(sess,qIndex,now){
+    const q=sess.questions[qIndex];
+    if(!sess.paper||sess.paper.dynamicPacing===false)return q.limitSeconds;
+    const paperTotalMs=sess.paper.minutes*60000;
+    const curElapsed=E.elapsed(q,now);
+    const otherElapsedMs=sess.paper.strict
+      ? Math.max(0,Math.max(0,now-sess.paper.startedAt)-curElapsed)
+      : sess.questions.reduce((sum,item,idx)=>idx===qIndex?sum:sum+E.elapsed(item,now),0);
+    const poolMs=Math.max(0,paperTotalMs-otherElapsedMs);
+    let totalWeight=questionWeight(q);
+    for(let i=0;i<sess.questions.length;i++){
+      if(i===qIndex)continue;
+      if(E.elapsed(sess.questions[i],now)===0)totalWeight+=questionWeight(sess.questions[i]);
+    }
+    const shareSeconds=Math.round((poolMs*(questionWeight(q)/totalWeight))/1000);
+    return Math.max(10,Math.min(86400,shareSeconds));
+  }
+  function tick(){if(!session||session.finished)return;const now=Date.now(),q=current(),used=E.elapsed(q,now),total=E.report(session,now).totalMs;
+    const phase=E.ieltsPhase(session,now);$('ieltsPhase').hidden=!phase;$('ieltsPhase').textContent=phase;
+    const paperTotal = session.paper ? (session.paper.strict ? Math.max(0, now-session.paper.startedAt) : total) : 0;
+    if(session.paper && paperTotal >= session.paper.minutes*60000){
+      const paperLimitMs=session.paper.minutes*60000;
+      const endAt=session.paper.strict
+        ? Math.min(now,session.paper.startedAt+paperLimitMs)
+        : Math.max(q.startedAt??now,now-Math.max(0,paperTotal-paperLimitMs));
+      if(session.paper.dynamicPacing!==false)q.limitSeconds=effectiveLimitSeconds(session,session.index,endAt);
+      session=E.settle(session,endAt); current().startedAt=null; session.finished=true; session.updatedAt=now; save({session}); renderReport(); notice('整卷时间已结束，逐题用时已保存。'); return;
+    }
+    const dynLimit=effectiveLimitSeconds(session,session.index,now);
+    const remain=dynLimit*1000-used;
+    const isDynamic=Boolean(session.paper&&session.paper.dynamicPacing!==false);
+    const baseSec=q.baseLimitSeconds||q.limitSeconds;
+    $('totalTime').textContent=session.paper ? '剩余 '+format(session.paper.minutes*60000-paperTotal)+' / '+format(session.paper.minutes*60000) : format(total);$('clock').textContent=format(Math.abs(remain));$('clockLabel').textContent=remain<0?'已超时':isIelts()?'本部分剩余':isDynamic?'本题动态剩余':'本题剩余';$('used').textContent=isDynamic?('已用 '+format(used)+' / 动态 '+format(dynLimit*1000)+(baseSec!==dynLimit?'（原计划 '+format(baseSec*1000)+'）':'')):('已用 '+format(used)+' / '+format(q.limitSeconds*1000));$('questionLabel').textContent=(q.name===q.typeName?q.name:q.name+' · '+q.typeName)+' · '+(session.imported?(q.timingMode?modeNames[q.timingMode]:'待选择时间'):modeNames[session.mode]);$('toggle').hidden=Boolean(session.paper?.strict&&q.startedAt!==null);$('resetTimer').hidden=Boolean(session.paper);$('pauseAndNew').hidden=Boolean(session.paper?.strict);$('toggle').textContent=q.startedAt===null?'开始计时':'暂停计时';const runText=q.startedAt===null?(used>0?'Ⅱ 已暂停 · 时间已冻结':'○ 待开始 · 按空格开始'):(session.paper?.strict?'● 严格考试计时中 · 不可暂停':'● 正在计时 · 按空格暂停');if($('runStatus').textContent!==runText)$('runStatus').textContent=runText;$('toggle').setAttribute('aria-pressed',String(q.startedAt!==null));
+    const color=E.color(isDynamic?{...q,limitSeconds:dynLimit}:q,now,config),palettes={green:['#e9f5eb','#4a9b72','节奏很好，专注写清每一步。'],yellow:['#fff4da','#c3943c','还来得及，先抓住关键步骤。'],red:['#fdece7','#d17665','接近限时，检查结果并决定是否跳过。'],overtime:['#fff4da','#c3943c','已超时，时间继续记录。保留真实证据，稍后修复。']};
+    const toneLabels={green:'绿色 · 节奏充裕',yellow:'黄色 · 留意时间',red:'红色 · 即将到时',overtime:'黄色 · 已超时'};$('phaseStatus').textContent=toneLabels[color]+' · '+(remain<0?'超时 '+format(-remain):'剩余 '+Math.ceil(Math.max(0,remain)/(dynLimit*1000)*100)+'%');document.body.dataset.tone=color;document.body.dataset.running=String(q.startedAt!==null);
+    if(toneQuestion===q.id&&lastTone!==null&&lastTone!==color&&q.startedAt!==null&&color!=='green')sound(color);
+    toneQuestion=q.id;lastTone=color;$('focusStatus').hidden=!saveFailed;$('focusStatus').textContent=saveFailed?'保存未成功，请退出全屏查看提示并导出记录。':'';
+    const [wash,ring,message]=palettes[color];$('hero').style.setProperty('--wash',wash);$('hero').style.setProperty('--ring',ring);$('dial').style.setProperty('--progress',Math.max(0,remain/(dynLimit*1000)*100)+'%');$('dial').setAttribute('aria-valuenow',String(Math.round(Math.max(0,remain/(dynLimit*1000)*100))));$('encouragement').textContent=isIelts()?(remain<=0?'本部分时间已到，可结束或继续记录真实用时。':'按当前 Part / Task 保持节奏，切换时已有用时保留。'):message;$('stuckHint').hidden=isIelts()||used<90000;
+  }
+  function update(field,value){if(!editable||!session)return;session=E.settle(session,Date.now());current()[field]=value;session.updatedAt=Date.now();save({session});if(session.finished)renderReport();else{$('queue').innerHTML=queueHtml();tick();}}
+  function selectType(index){if(!session||session.finished||!editable)return;const type=types()[index];if(!type)return;if(isIelts()){switchTo(index);return;}session=E.changeType(session,type,Date.now());refreshFields();$('queue').innerHTML=queueHtml();save({session});tick();notice('题型已更正，已有用时保留，剩余时间按新时限计算。');}
+  function next(){if(!session||session.finished||!editable)return;if(session.paper){if(session.index+1>=session.questions.length){notice('已是最后一题，可以结束并查看报告。');return;}switchTo(session.index+1);return;}if(session.imported){if(session.index+1>=session.questions.length){notice('已是最后一题，可结束并查看报告。');return;}switchTo(session.index+1);if(current().timingMode===null)chooseImportedTiming();return;}if(isIelts()){if(session.index+1<session.questions.length)switchTo(session.index+1);else notice('已是最后一个 Part / Task，可结束并查看报告。');return;}if(session.questions.length>=300){notice('单次最多 300 题，请结束并开启新练习。');return;}pauseForPanel();nextSelection=true;nextTypeAll=false;const target=session.questions[session.index+1];pickerCourseId=session.mixed?(target?.courseId||current().courseId||$('subject').value):null;$('nextSubject').value=pickerCourseId||'';$('typePickerTitle').textContent=session.mixed?'下一题 · 选择科目和题型后开始':'下一题 · 选择题型后立即开始';showTypePicker();}
+  function startNext(index){const type=types()[index];if(!type||!editable)return;const now=Date.now(),target=session.index+1,selectedCourse=session.mixed?course($('nextSubject').value):null;session=E.settle(session,now);current().startedAt=null;
+    if(target<session.questions.length){session.index=target;}else{session.questions.push(E.question(target,type,session.mode));session.index=target;}
+    if(E.elapsed(current(),now)===0){current().typeId=type.id;current().typeName=type.name;current().limitSeconds=type.seconds[session.mode];if(session.mixed&&selectedCourse){current().subjectName=selectedCourse.name;current().courseId=selectedCourse.id;current().presetFamily=config.courseBindings?.[selectedCourse.id]?.family;}}
+    current().startedAt=now;nextSelection=false;closePanel('typePicker');renderWorkspace();feedback('question-arrive');sound('next');save({session});
+  }
+  function toggle(){if(!session||session.finished||!editable)return;if(session.paper?.strict&&current().startedAt!==null){notice('严格模式不能暂停。');return;}if(session.imported&&current().timingMode===null){chooseImportedTiming();return;}session=E.toggle(session,Date.now());tick();feedback('action-feedback');sound(current().startedAt===null?'pause':'start');save({session});}
+  function resetElapsed(group){if(!session||session.finished||!editable)return;const now=Date.now();session=group?E.resetSession(session,now):E.resetQuestion(session,session.index,now);save({session});closePanel('resetTimerDialog');renderWorkspace();notice(group?'本组全部计时已清零；答案、批改与首次作答记录已保留。':'本题计时已清零；答案、批改与首次作答记录已保留。');}
+  function switchTo(index){if(!editable||index<0||index>=session.questions.length)return;const now=Date.now();if(session.paper?.dynamicPacing!==false){current().limitSeconds=effectiveLimitSeconds(session,session.index,now);}if(session.imported){session=E.settle(session,now);current().startedAt=null;}session=E.switchQuestion(session,index,now);if(session.paper?.dynamicPacing!==false){current().limitSeconds=effectiveLimitSeconds(session,session.index,now);}renderWorkspace();save({session});}
+  function trainingEditor(q,place){
+    const t=(q.firstAttempt?q.firstAttempt.training:q.training)||{},locked=!!q.firstAttempt||!editable,prefix='training-'+place;
+    const select=(key,label,options)=>`<label>${label}<select id="${prefix}-${key}" aria-label="${label}" data-training="${key}"><option value="">未记录</option>${options.map(([value,name])=>`<option value="${value}" ${t[key]===value?'selected':''}>${name}</option>`).join('')}</select></label>`;
+    return `<details style="margin-top:16px" data-training-editor="${place}"><summary>独立解题训练证据 · ${q.firstAttempt?'首次快照':'可选填写'}</summary><p class="small">请在首次批改前填写；结果保存时固定首次证据。未填写不算零提示，旧记录保持未知。提示来自你实际使用的 AI、老师或资料，不由计时器自动生成。</p><fieldset ${locked?'disabled':''} style="border:0;padding:0"><div class="grid">${select('kind','题目类型',[['basic','基础题'],['variant','变式题'],['unfamiliar','陌生综合题']])}${select('firstStep','独立建立有效第一步',[['yes','能，已写出有效关系'],['no','不能，尚无有效关系']])}<label>无进展卡题 分钟<input data-training="stuckMs" type="number" min="0" max="1440" step="0.1" value="${t.stuckMs===undefined?'':t.stuckMs/60000}"></label>${select('decision','卡题决策',[['progress','有进展，继续'],['skip','写下关系，标记并跳题'],['repeat','无进展重复计算']])}${select('lossCause','失分原因',[['none','无失分'],['knowledge','不会做或理解不足'],['time','本来会做但时间不够'],['both','知识和时间两者']])}</div><label class="check" style="margin-top:10px"><input data-training-zero type="checkbox" ${Array.isArray(t.hints)&&t.hints.length===0?'checked':''} ${t.hints?.length?'disabled':''}>明确本题未使用任何提示</label><div class="grid"><label>实际已查看的提示层级<select data-training-level aria-label="实际已查看的提示层级"><option value="1">1 概念或公式</option><option value="2">2 关键关系或适用条件</option><option value="3">3 局部步骤</option><option value="4">4 完整解析（主动请求）</option></select></label><button type="button" data-training-hint>记录一次已实际查看的提示</button></div></fieldset><p class="small">${t.hints===undefined?'提示使用情况未知':`已记录 ${t.hints.length} 次实际提示；最高 ${Math.max(0,...t.hints.map(h=>h.level))} 级。任何提示后的正确不算无提示独立完成。`}</p>${q.firstAttempt?'<p class="small">首次证据已固定；新的独立验证请另开一道题，不覆盖原题。</p>':''}</details>`;
+  }
+  function trainingQuestion(root){return root.dataset.trainingEditor==='report'?session.questions[editing]:current();}
+  function saveTraining(root,change){if(!editable||!session)return;const q=trainingQuestion(root);if(q.firstAttempt){notice('首次训练证据已固定，请用另一道题验证。');return;}q.training={...(q.training||{})};change(q.training);session.updatedAt=Date.now();save({session});if(root.dataset.trainingEditor==='report')diagnosis(editing);else {$('trainingEvidence').innerHTML=trainingEditor(q,'workspace');$('trainingEvidence').querySelector('details').open=true;}}
+  document.addEventListener('change',event=>{const root=event.target.closest('[data-training-editor]');if(!root)return;const field=event.target.dataset.training;if(field)saveTraining(root,t=>{const value=event.target.value;if(value==='')delete t[field];else t[field]=field==='stuckMs'?Number(value)*60000:value;});else if(event.target.hasAttribute('data-training-zero'))saveTraining(root,t=>{if(event.target.checked)t.hints=[];else delete t.hints;});});
+  document.addEventListener('click',event=>{const button=event.target.closest('[data-training-hint]');if(!button)return;const root=button.closest('[data-training-editor]'),level=Number(root.querySelector('[data-training-level]').value);saveTraining(root,t=>{if((t.hints?.length||0)>=100){notice('本题提示记录已达上限。');return;}t.hints=[...(t.hints||[]),{id:crypto.randomUUID(),level,at:new Date().toISOString()}];});});
+  function diagnosis(index){editing=index;const q=session.questions[index];$('diagnosisEditor').innerHTML=`<h3>${escape(q.name)}</h3>${trainingEditor(q,'report')}<div class="grid"><label>单元<input data-diagnosis="unit" maxlength="200" value="${escape(q.unit||'')}" placeholder="留空沿用本次单元"></label><label>小节 可选<input data-diagnosis="subsection" maxlength="200" value="${escape(q.subsection||'')}" placeholder="留空沿用本次小节"></label><label>Knowledge Node<input data-diagnosis="node" maxlength="200" value="${escape(q.node)}"></label><label>Root Cause<input list="rootCauseVocabulary" data-diagnosis="cause" maxlength="200" value="${escape(q.cause)}" placeholder="最高影响的主要卡点"></label></div><label>Retest<input data-diagnosis="retest" maxlength="200" value="${escape(q.retest)}" placeholder="另一道未见题"></label><label class="check" style="margin-top:12px"><input data-diagnosis="blocked" type="checkbox" ${q.blocked?'checked':''}>无从下手（自动判为 ○）</label>`;}
+  function renderReport(){const r=E.report(session,Date.now());$('setup').hidden=true;$('workspace').hidden=true;$('report').hidden=false;$('reportMeta').textContent=session.date+' · '+session.subject+' · '+modeNames[session.mode]+' · '+contentLabel(session);const judged=r.questions.length-r.counts.pending;
+    $('metrics').innerHTML=[['有效用时',format(r.totalMs)],['按时正确率',judged?Math.round(r.counts.green/judged*100)+'%':'待批改'],['超时题',r.questions.filter(q=>q.elapsedMs>q.limitSeconds*1000).length],['未批改',r.counts.pending]].map(([name,value])=>`<div class="metric"><span class="small">${name}</span><strong>${value}</strong></div>`).join('');
+    $('weaknesses').innerHTML=r.weaknesses.length?'<h3>优先修复</h3>'+r.weaknesses.slice(0,2).map(g=>`<div class="learn"><b>${escape(g.name)}</b> · ${g.slow} 题超时 / ${g.failed} 题错误或求助<p class="small">${g.failed?'定位知识点与根因，先修一个小能力。':'定位最慢步骤，减少无效尝试，保持完整过程。'}换未见同类型题独立验证；${g.count<3?'样本较少，这是本次线索，不能直接判定长期薄弱。':'结合历史记录确认是否重复。'}</p></div>`).join(''):'<p>本次暂无已判定的薄弱项；批改完再检查。</p>';
+    $('reportRows').innerHTML=r.questions.map(q=>{const i=session.questions.indexOf(q),status=E.status(q,Date.now());return `<tr><td>${escape(q.name)}<div class="small">${escape(q.subjectName||session.subject)} · ${escape(q.typeName)}</div><div class="small">${escape(q.unit||session.unit||'未填写单元')} ${escape(q.subsection||session.subsection||'')}</div></td><td>${format(q.elapsedMs)} / ${format(q.limitSeconds*1000)}</td><td class="status-${status}">${labels[status]}${q.firstAttempt?'<div class="small">首次结果保留；右侧为后续复核</div>':''}</td><td><select aria-label="${escape(q.name)}结果" data-result="${i}" ${editable?'':'disabled'}>${[['pending','待批改'],['correct','正确'],['wrong','错误 / 无思路'],['help','求助 / 看解析']].map(([v,label])=>`<option value="${v}" ${q.result===v?'selected':''}>${label}</option>`).join('')}</select></td><td>${(q.firstAttempt?.elapsedMs??q.elapsedMs)>(q.firstAttempt?.limitSeconds??q.limitSeconds)*1000?'超时 '+format(q.elapsedMs-q.limitSeconds*1000):'按时'}<div class="small">${escape(q.cause||'未填写卡点')}</div></td></tr>`;}).join('');$('reportQueue').innerHTML=queueHtml();if(editing!==null)diagnosis(editing);$('scheduleRetest').disabled=!editable||r.counts.pending>0;
+  }
+  function history(){const list=state.practiceSessions||[];$('historyRows').innerHTML=list.length?list.slice().sort((a,b)=>b.updatedAt-a.updatedAt).map(s=>`<button data-session="${escape(s.id)}"><strong>${escape(s.subject)} · ${s.finished?'查看报告':'恢复草稿'}</strong><div class="small">${escape(s.date)} · ${s.questions.length} 题 · ${escape(contentLabel(s))}</div></button>`).join(''):'<p class="small">暂无练习记录。</p>';openPanel('history');}
+  function settings(tab='course',courseId){if(isIelts()||!session&&setupIelts())tab='feedback';document.querySelectorAll('[data-settings-tab]').forEach(b=>b.hidden=(isIelts()||!session&&setupIelts())&&b.dataset.settingsTab!=='feedback');$('settingsSubject').closest('label').hidden=isIelts()||!session&&setupIelts();settingsDraft=structuredClone(config);$('settingsSubject').value=courseId||session?.courseId||$('subject').value;$('greenThreshold').value=config.green;$('redThreshold').value=config.red;$('effectsEnabled').checked=config.effects!==false;$('soundEnabled').checked=config.sound!==false;$('soundVolume').value=(config.volume??.25)*100;$('settingsNotice').textContent='';loadBinding();settingTab(tab);openPanel('settings');}
+  function settingTab(tab){document.querySelectorAll('[data-settings-panel]').forEach(p=>p.hidden=p.dataset.settingsPanel!==tab);document.querySelectorAll('[data-settings-tab]').forEach(b=>{const selected=b.dataset.settingsTab===tab;b.classList.toggle('selected',selected);b.setAttribute('aria-selected',String(selected));});}
+  function draftTypes(){const id=$('settingsSubject').value,c=course(id),binding=settingsDraft?.courseBindings?.[id];if(!c||!binding)return [];const key=E.courseKey(id,binding.family);settingsDraft.courseTypes[key]??=E.courseTypes(settingsDraft,c);return settingsDraft.courseTypes[key];}
+  function loadBinding(){const c=course($('settingsSubject').value),binding=settingsDraft.courseBindings?.[c?.id];$('presetFamily').innerHTML='<option value="">请选择考试科目配置</option>'+Object.entries(E.familyLabels).map(([key,label])=>`<option value="${key}">${escape(label)}</option>`).join('');$('presetFamily').value=binding?.family||'';$('presetFamily').disabled=!c;$('bindingHint').textContent=c?(binding?'关联 '+c.name+' → '+E.familyLabels[binding.family]:'无法从名称识别 '+c.name+'，请选择对应考试科目，保存后记住。'):'请先建立课表科目';renderSettingRows();}
+  function renderSettingRows(){const term=$('settingsFilter').value.trim().toLowerCase();$('settingRows').innerHTML=draftTypes().map((t,i)=>({t,i})).filter(({t})=>!term||(t.name+' '+t.description).toLowerCase().includes(term)).map(({t,i})=>`<div class="setting-row"><span><b>${escape(t.name)}</b><small class="small" style="display:block">${escape(t.description)}</small></span>${E.modes.map(mode=>`<label><span class="small">${modeNames[mode]}</span><input aria-label="${escape(t.name)} ${modeNames[mode]} 分钟" type="number" min="0.167" max="1440" step="any" data-time="${i}" data-mode="${mode}" value="${t.seconds[mode]/60}"></label>`).join('')}</div>`).join('')||'<p class="small">先在科目关联中选择配置，或更换搜索词。</p>';}
+  window.addEventListener('message',event=>{if(event.source!==parent||event.origin!==location.origin)return;const m=event.data;
+    if(m.type==='practice-exit-focus'){focus(false);return;}
+    if(m.type==='practice-state'){state=m.state;renderUnfinishedSessions();if(!ready){const upgraded=E.upgradeConfig(state.practiceTimerConfig||{subjects:{},green:30,red:10});config=upgraded.config;const bound=E.bindCourses(config,subjects());config=bound.config;ready=true;fillSubjects();notice('已就绪');if(!state.practiceTimerConfig||upgraded.changed||bound.changed)save({config});if(allowedSkills.includes(requestedSkill))notice('本次训练目标：'+requestedSkill+'。请选择相应题型与另一道未见题；开始前不要查看 MS。');if(m.requestedSession)void openSession(m.requestedSession);else if((state.practiceSessions||[]).some(s=>!s.finished)){notice('发现未完成练习，可在主页点击继续。');}}else if(m.remote){if(session&&cloud.mode!=='cloud'){const incoming=state.practiceSessions?.find(s=>s.id===session.id);if(incoming&&incoming.updatedAt>session.updatedAt){if(current().startedAt!==null){session=E.toggle(session,Date.now());}editable=false;notice('检测到其他设备更新，请导出本地内容并重新打开记录。');}}} }
+    if(m.type==='practice-saved'){requests.delete(m.requestId);lastSaved=Date.now();saveFailed=false;applyExperience();if(m.conflictPending){if(!conflictNotices.has(m.sessionId)){conflictNotices.add(m.sessionId);notice('这次练习与另一份记录有冲突，计时会继续；进度已暂存在本机恢复副本，请结束后导出并核对。');}}else notice(m.localOnly?'仅保存在本机，尚未同步；完成练习后会加入 Schedule 同步队列。':m.cloudPending?'本机已保存，云端同步待确认。':'已保存到本机，云端同步中。');if(session){state.practiceSessions=[...(state.practiceSessions||[]).filter(s=>s.id!==session.id),structuredClone(session)];}}
+    if(m.type==='practice-control-lost'){cloud.lose('另一设备已接管，本设备已退出计时。');return;}
+    if(m.type==='practice-error'){saveFailed=true;requests.delete(m.requestId);if(session&&!session.finished&&current().startedAt!==null)session=E.toggle(session,Date.now());notice(m.error+' 可先导出 JSON 保留内容。');tick();}
+  });
+  function chooseImportedTiming(){if(!session?.imported||!editable)return;pauseForPanel();$('importTimingQuestion').textContent=current().name+' · '+current().typeName;$('importTimingChoices').innerHTML=['exam','normal','relaxed'].map(mode=>'<button type="button" data-import-mode="'+mode+'">'+modeNames[mode]+' · '+format(current().timingOptions[mode]*1000)+'</button>').join('');$('importTiming').hidden=false;$('importTiming').showModal();}
+  $('openJsonImport').onclick=()=>{$('jsonImportError').textContent='';$('jsonPromptText').value=jsonPrompt;openPanel('jsonImport');};
+  $('closeJsonImport').onclick=()=>closePanel('jsonImport');$('closeImportTiming').onclick=()=>closePanel('importTiming');
+  for(const id of ['jsonImport','importTiming'])$(id).addEventListener('close',()=>{$(id).hidden=true;});
+  $('copyJsonPrompt').onclick=async()=>{try{await navigator.clipboard.writeText(jsonPrompt);$('jsonImportError').textContent='要求已复制，请发给 ChatGPT。';}catch{$('jsonPromptText').parentElement.open=true;$('jsonPromptText').focus();$('jsonPromptText').select();$('jsonImportError').textContent='无法自动复制，已选中要求，请手动复制。';}};
+  $('jsonFile').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;if(file.size>600000){$('jsonImportError').textContent='文件过大，请分成多次练习。';return;}try{$('jsonInput').value=await file.text();$('jsonImportError').textContent='文件已读取，请检查内容。';}catch{$('jsonImportError').textContent='无法读取文件。';}};
+  $('startJsonImport').onclick=async()=>{if(!ready)return;let data;try{data=E.parseImport($('jsonInput').value);}catch(error){$('jsonImportError').textContent=error.message;return;}const candidate=E.importedSession(data,Date.now());$('startJsonImport').disabled=true;try{if(!await lock(candidate.id))return;session=candidate;editing=null;$('backup').hidden=false;closePanel('jsonImport');renderWorkspace();save({session});notice('导入成功。开始每道题前请选择时间档位。');}finally{$('startJsonImport').disabled=false;}};
+  $('importTimingChoices').onclick=event=>{const mode=event.target.closest('[data-import-mode]')?.dataset.importMode;if(!session?.imported||!editable||!['exam','normal','relaxed'].includes(mode)||current().timingMode!==null)return;current().timingMode=mode;current().limitSeconds=current().timingOptions[mode];current().startedAt=Date.now();session.updatedAt=Date.now();closePanel('importTiming');renderWorkspace();save({session});};
+  $('practiceKind').onchange=$('ieltsSection').onchange=()=>{selectedType=0;renderSetupTypes();};$('nextSubject').onchange=()=>{pickerCourseId=$('nextSubject').value;$('typeSearch').value='';renderTypePicker();};$('nextAssociateCourse').onclick=()=>{const id=pickerCourseId;closePanel('typePicker');settings('course',id);};
+  $('subject').onchange=()=>{selectedType=0;renderSetupTypes();};$('mode').onchange=renderSetupTypes;$('setupTypes').onclick=event=>{const b=event.target.closest('[data-type]');if(b){selectedType=Number(b.dataset.type);renderSetupTypes();}};
+  $('create').onclick=async()=>{if(!types($('subject').value).length)return;if(!contentNames[$('contentType').value]||!$('scope').value.trim()){notice('请先选择练习内容类型，再填写具体名称。');$('contentType').value?$('scope').focus():$('contentType').focus();return;}const id=crypto.randomUUID();if(!await lock(id))return;const ielts=setupIelts(),mixed=setupMixed(),section=$('ieltsSection').value,mode=ielts?'exam':$('mode').value,list=types($('subject').value),selectedCourse=course($('subject').value),question=E.question(0,list[selectedType],mode);if(mixed){question.subjectName=selectedCourse.name;question.courseId=selectedCourse.id;question.presetFamily=config.courseBindings?.[selectedCourse.id]?.family;}session={id,date:new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date()),subject:ielts?'IELTS '+E.ieltsSections[section]:mixed?'混合练习':selectedCourse.name,...(mixed?{mixed:true}:ielts?{presetFamily:'ielts',ieltsSection:section}:{courseId:$('subject').value,presetFamily:config.courseBindings[$('subject').value].family}),source:$('source').value,independent:$('independent').checked,scope:$('scope').value.trim(),contentType:$('contentType').value,mode,index:ielts?selectedType:0,updatedAt:Date.now(),finished:false,questions:ielts?list.map((t,i)=>({...E.question(i,t,mode),name:t.name})): [question]};editing=null;$('backup').hidden=false;renderWorkspace();save({session});};
+  $('enterFocus').onclick=()=>focus(true);$('exitFocus').onclick=()=>focus(false);
+  $('focusTypeTrigger').onclick=()=>{const hidden=$('focusTypeMenu').hidden;$('focusTypeMenu').hidden=!hidden;$('focusTypeTrigger').setAttribute('aria-expanded',String(hidden));};
+  $('focusTypes').onclick=event=>{const b=event.target.closest('[data-type]');if(b){selectType(Number(b.dataset.type));$('focusTypeMenu').hidden=true;$('focusTypeTrigger').setAttribute('aria-expanded','false');$('toggle').focus();}};
+  $('toggle').onclick=toggle;$('resetTimer').onclick=()=>openPanel('resetTimerDialog');$('closeResetTimer').onclick=()=>closePanel('resetTimerDialog');$('resetCurrentTime').onclick=()=>resetElapsed(false);$('resetGroupTime').onclick=()=>resetElapsed(true);$('pauseAndNew').onclick=async()=>{if(!session||session.finished||!editable)return;const button=$('pauseAndNew');button.disabled=true;notice('正在保存并暂停本次练习…');if(document.body.classList.contains('focus'))focus(false);session=E.settle(session,Date.now());current().startedAt=null;save({session});state.practiceSessions=[...(state.practiceSessions||[]).filter(item=>item.id!==session.id),structuredClone(session)];await cloud.release();releaseLock?.();releaseLock=null;editable=false;session=null;$('workspace').hidden=true;$('report').hidden=true;$('setup').hidden=false;renderSetupTypes();renderUnfinishedSessions();notice('本次练习已暂停并保存，可在主页点击未完成的计时器继续。');button.disabled=false;};$('next').onclick=next;$('queue').onclick=event=>{const b=event.target.closest('[data-question]');if(b)switchTo(Number(b.dataset.question));};$('types').onclick=event=>{const b=event.target.closest('[data-type]');if(!b)return;if(session&&nextSelection){startNext(Number(b.dataset.type));return;}if(session)selectType(Number(b.dataset.type));else{selectedType=Number(b.dataset.type);renderSetupTypes();}closePanel('typePicker');};
+  $('finish').onclick=()=>{if(!editable)return;if(document.body.classList.contains('focus'))focus(false);const now=Date.now();if(session.paper?.dynamicPacing!==false){current().limitSeconds=effectiveLimitSeconds(session,session.index,now);}session=E.settle(session,now);current().startedAt=null;session.finished=true;sound('finish');save({session});void cloud.release();renderReport();};
+  $('questionName').onchange=event=>update('name',event.target.value.trim()||'第 '+(session.index+1)+' 题');
+  $('questionLimit').onchange=event=>{if(E.elapsed(current(),Date.now())>0){notice('已计时的题保留原时限，请在开始下一题前调整。');refreshFields();return;}const seconds=Number(event.target.value)*60;if(!Number.isFinite(seconds)||seconds<10||seconds>86400){notice('限时范围为 10 秒至 24 小时。');refreshFields();return;}update('limitSeconds',seconds);};
+  $('applyMarks').onclick=()=>{const marks=Number($('marks').value),pace=Number($('pace').value);if(E.elapsed(current(),Date.now())>0){notice('分值限时须在本题计时前设置。');return;}if(marks>0&&marks<=100&&pace>=.1&&pace<=10){update('limitSeconds',Math.max(10,Math.round(marks*pace*60)));refreshFields();}else notice('请填写有效分值和每分用时。');};
+  $('result').onchange=event=>{if(event.target.value==='correct')current().blocked=false;update('result',event.target.value);};$('blocked').onchange=event=>{if(event.target.checked)current().result='wrong';update('blocked',event.target.checked);$('result').value=current().result;};for(const key of ['node','cause','retest'])$(key).onchange=event=>update(key,event.target.value);
+  $('reportRows').onchange=event=>{if(event.target.dataset.result===undefined||!editable)return;const q=session.questions[Number(event.target.dataset.result)];q.result=event.target.value;if(q.result==='correct')q.blocked=false;session.updatedAt=Date.now();save({session});renderReport();};
+  $('reportQueue').onclick=event=>{const b=event.target.closest('[data-question]');if(b)diagnosis(Number(b.dataset.question));};$('diagnosisEditor').onchange=event=>{const field=event.target.dataset.diagnosis;if(!field||!editable)return;const q=session.questions[editing];q[field]=field==='blocked'?event.target.checked:event.target.value;if(field==='blocked'&&q.blocked)q.result='wrong';session.updatedAt=Date.now();save({session});renderReport();};
+  function parsePaperTemplate(text, fallbackCount) {
+    const raw = String(text || '').trim();
+    if (!raw) return Array.from({length: fallbackCount}, () => ({ typeName: '试卷题目', weight: 1 }));
+    const segments = raw.split(/[,，;；\n]+/).map(s => s.trim()).filter(Boolean);
+    const descriptors = [];
+    for (const seg of segments) {
+      const match = seg.match(/^(.+?)(?:[×*xX]\s*(\d+))?(?:\s*[（(]\s*(\d+(?:\.\d+)?)\s*(?:分|m|marks?)?\s*[）)])?$/);
+      if (!match) continue;
+      const typeName = match[1].trim() || '试卷题目';
+      const count = match[2] ? Math.max(1, Math.min(300, Number(match[2]))) : 1;
+      const weight = match[3] ? Math.max(0.5, Number(match[3])) : 1;
+      for (let i = 0; i < count && descriptors.length < 300; i++) {
+        descriptors.push({ typeName, weight });
+      }
+    }
+    return descriptors.length ? descriptors : Array.from({length: fallbackCount}, () => ({ typeName: '试卷题目', weight: 1 }));
+  }
+  function allocatePaperSeconds(descriptors, totalSeconds) {
+    const totalWeight = descriptors.reduce((sum, d) => sum + d.weight, 0) || descriptors.length;
+    let accWeight = 0;
+    let prevSec = 0;
+    const rawSecs = descriptors.map(d => {
+      accWeight += d.weight;
+      const curSec = Math.round((accWeight / totalWeight) * totalSeconds);
+      const sec = Math.max(10, curSec - prevSec);
+      prevSec = curSec;
+      return sec;
+    });
+    let diff = totalSeconds - rawSecs.reduce((a, b) => a + b, 0);
+    for (let i = rawSecs.length - 1; i >= 0 && diff !== 0; i--) {
+      if (diff > 0) { rawSecs[i] += diff; diff = 0; }
+      else if (rawSecs[i] > 10) {
+        const take = Math.min(rawSecs[i] - 10, -diff);
+        rawSecs[i] -= take;
+        diff += take;
+      }
+    }
+    return rawSecs;
+  }
+  async function startPaper(paper) {
+    if(!ready || !paper || !Number.isInteger(paper.minutes) || paper.minutes<1 || paper.minutes>1440) { paperError.textContent='计时器尚未准备好，或试卷时长无效。'; return; }
+    const descriptors = parsePaperTemplate(paper.template, Number(paper.questionCount) || 1);
+    const questionCount = descriptors.length;
+    if(questionCount<1 || questionCount>300 || paper.minutes*60/questionCount<10) { paperError.textContent='题数需在 1–300 之间，且平均每题不少于 10 秒。'; return; }
+    if(session&&!session.finished){paperError.textContent='请先结束当前逐题练习，再开始整卷考试。';return;}
+    const id=crypto.randomUUID();
+    if(!await lock(id)){paperError.textContent=$('notice').textContent || '无法创建计时，请重试。';return;}
+    const now=Date.now(), total=paper.minutes*60;
+    const allocated = allocatePaperSeconds(descriptors, total);
+    const questions=descriptors.map((desc,i)=>{
+      const seconds=allocated[i];
+      const type={id:'paper-q-'+i,name:desc.typeName,seconds:{exam:seconds,normal:seconds,relaxed:seconds}};
+      const q=E.question(i,type,'exam');
+      q.baseLimitSeconds=seconds;
+      q.weight=desc.weight;
+      return q;
+    });
+    questions[0].startedAt=now;
+    session={id,date:new Intl.DateTimeFormat('sv-SE').format(new Date()),subject:String(paper.title).slice(0,100),scope:String(paper.title).slice(0,200),contentType:'pastPaper',source:'C',mode:'exam',independent:false,index:0,updatedAt:now,finished:false,questions,paper:{minutes:paper.minutes,marks:paper.marks,strict:paper.strict===true,startedAt:now,dynamicPacing:paper.dynamicPacing!==false}};
+    editing=null;paperPanel.hidden=true;$('backup').hidden=false;renderWorkspace();save({session});
+  }
+  const paperExamButton = document.createElement('button');
+  paperExamButton.type = 'button';
+  paperExamButton.textContent = '选择试卷并开始整卷考试 →';
+  paperExamButton.className = 'primary';
+  paperExamButton.hidden = true;
+  paperExamButton.style.marginTop = '12px';
+  const paperPanel = document.createElement('section');
+  paperPanel.className = 'card';
+  paperPanel.hidden = true;
+  paperPanel.innerHTML = `<h2>整卷考试设置</h2><label>试卷<select id="paperPreset"></select></label><div class="grid"><label>总时长（分钟）<input id="paperMinutes" type="number" min="1" max="1440"></label><label>总分<input id="paperMarks" type="number" min="1" max="1000"></label><label>题目数量（与模板联动）<input id="paperCount" type="number" min="1" max="300"></label></div><label>题型配时模板（格式：题型×题数(分值)，逗号分隔，可自由编辑）<input id="paperTemplate" type="text" placeholder="如：基础短题×4(5分), 常规计算×4(8分), 压轴综合×2(11分)"></label><label class="check"><input id="paperDynamic" type="checkbox" checked>动态按剩余时间重算每题配时（提前做完自动补给后续题目，超时自动收紧）</label><label class="check"><input id="paperStrict" type="checkbox">严格模式（不能暂停，离开或切窗仍按真实时间流逝）</label><p class="small" id="paperTemplateHint">每题初始建议时间按题型分值加权分配，总和严格等于整卷时长；开启「动态配时」后，每切到下一题会按整卷剩余时间与剩余题型权重实时重算，同时保留原计划与真实逐题用时。</p><p id="paperError" role="alert"></p><div class="actions"><button type="button" id="paperStart" class="primary">开始考试</button><button type="button" id="paperCancel">返回练习设置</button></div>`;
+  $('setup').append(paperPanel);
+  const paperError = $('paperError');
+  const papers = [
+    ...['P1','P2','P3','P4','M1','M2','M3','S1','S2','S3','FP1','FP2','FP3'].map(name=>({title:`Edexcel IAL 数学 ${name}`,minutes:90,marks:75,count:10,template:'基础短题×4(5分), 常规计算×4(8分), 压轴综合×2(11分)'})),
+    ...['9702 物理','9701 化学','9700 生物'].flatMap(subject=>[
+      ['P1 · 选择题','scienceMCQ',40,'选择题×40(1分)'],
+      ['P2 · 结构题','scienceAS',10,'概念简答×3(4分), 计算分析×4(7分), 综合推理×3(10分)'],
+      ['P3 · 实验','sciencePractical',2,'实验一×1(20分), 实验二×1(20分)'],
+      ['P4 · 结构题','scienceA2',10,'基础分析×3(6分), 推导计算×4(10分), 综合大题×3(14分)'],
+      ['P5 · 实验设计','sciencePlanning',2,'实验设计×1(15分), 数据分析×1(15分)']
+    ].map(([name,id,count,template])=>({title:`CAIE ${subject} ${name}`,minutes:E.papers[id].minutes,marks:E.papers[id].marks,count,template}))),
+    ...[
+      ['P1','csTheory',10,'概念简答×4(4分), 原理分析×4(8分), 综合结构题×2(13分)'],
+      ['P2','csAlgorithm',8,'基础跟踪×3(5分), 伪代码设计×3(10分), 综合算法×2(15分)'],
+      ['P3','csTheory',10,'概念简答×4(4分), 系统分析×4(8分), 综合大题×2(13分)'],
+      ['P4','csPractical',3,'任务一×1(20分), 任务二×1(25分), 任务三×1(30分)']
+    ].map(([name,id,count,template])=>({title:`CAIE 9618 计算机 ${name}`,minutes:E.papers[id].minutes,marks:E.papers[id].marks,count,template})),
+    ...[
+      ['P1 · 选择题','econMCQ',30,'选择题×30(1分)'],
+      ['P2','economics',3,'数据分析×1(20分), 论述题A×1(20分), 论述题B×1(20分)'],
+      ['P3 · 选择题','econA2MCQ',30,'选择题×30(1分)'],
+      ['P4','economics',3,'数据分析×1(20分), 论述题A×1(20分), 论述题B×1(20分)']
+    ].map(([name,id,count,template])=>({title:`CAIE 9708 经济 ${name}`,minutes:E.papers[id].minutes,marks:E.papers[id].marks,count,template})),
+    ...[
+      ['P1','businessAS',4,'概念简答×2(5分), 论述题×2(15分)'],
+      ['P2','businessData',4,'案例简答×2(8分), 案例分析×2(12分)'],
+      ['P3','businessDecision',4,'数据决策×2(10分), 战略评估×2(20分)'],
+      ['P4','businessStrategy',2,'战略论文一×1(20分), 战略论文二×1(20分)']
+    ].map(([name,id,count,template])=>({title:`CAIE 9609 商务 ${name}`,minutes:E.papers[id].minutes,marks:E.papers[id].marks,count,template})),
+  ];
+  $('paperPreset').innerHTML=papers.map((paper,index)=>`<option value="${index}">${escape(paper.title)} · ${paper.minutes} 分钟 · ${paper.marks} 分</option>`).join('')+'<option value="custom">自定义试卷</option>';
+  function selectPaper(){const paper=papers[Number($('paperPreset').value)];if(!paper){$('paperTemplate').value='基础题×4(5分), 综合题×4(10分)';return;}$('paperMinutes').value=paper.minutes;$('paperMarks').value=paper.marks;$('paperCount').value=paper.count;$('paperTemplate').value=paper.template||'';}
+  $('paperPreset').onchange=selectPaper;
+  $('paperTemplate').oninput=()=>{const parsed=parsePaperTemplate($('paperTemplate').value,Number($('paperCount').value)||1);if(parsed.length)$('paperCount').value=parsed.length;};
+  $('paperCount').onchange=()=>{const n=Math.max(1,Math.min(300,Number($('paperCount').value)||1));const parsed=parsePaperTemplate($('paperTemplate').value,n);if(parsed.length!==n)$('paperTemplate').value=`试卷题目×${n}(1分)`;};
+  selectPaper();
+  paperExamButton.onclick = () => {paperPanel.hidden=false;paperPanel.scrollIntoView({block:'nearest'});$('paperPreset').focus();};
+  $('paperCancel').onclick=()=>{paperPanel.hidden=true;paperExamButton.focus();};
+  $('paperStart').onclick=()=>{
+    const preset=papers[Number($('paperPreset').value)];
+    paperError.textContent='';
+    void startPaper({title:$('paperPreset').value==='custom'?'自定义试卷':preset.title,minutes:Number($('paperMinutes').value),marks:Number($('paperMarks').value),questionCount:Number($('paperCount').value),template:$('paperTemplate').value,dynamicPacing:$('paperDynamic').checked,strict:$('paperStrict').checked}).catch(error=>{paperError.textContent=error.message||'无法开始考试，请重试。';});
+  };
+  $('contentType').parentElement.insertAdjacentElement('afterend', paperExamButton);
+  $('contentType').onchange=()=>{
+    $('scope').disabled=!$('contentType').value;
+    paperExamButton.hidden = $('contentType').value !== 'pastPaper';
+    if(paperExamButton.hidden)paperPanel.hidden=true;
+  };
+  $('editContent').onclick=()=>{if(!editable){notice('当前记录正在另一页面编辑，请重新打开后修改。');return;}$('editContentType').value=session.contentType||'';$('editScope').value=session.scope;$('editQuestionRange').value=session.questionRange||'';$('editUnit').value=session.unit||'';$('editSubsection').value=session.subsection||'';$('editSource').value=session.source;$('editIndependent').checked=session.independent;openPanel('contentEditor');};
+  $('closeContentEditor').onclick=()=>closePanel('contentEditor');
+  $('saveContent').onclick=()=>{if(!editable||!session)return;if(!contentNames[$('editContentType').value]||!$('editScope').value.trim()){notice('请选择内容类型并填写具体名称。');$('editScope').focus();return;}session={...session,contentType:$('editContentType').value,scope:$('editScope').value.trim(),questionRange:$('editQuestionRange').value.trim(),unit:$('editUnit').value.trim(),subsection:$('editSubsection').value.trim(),source:$('editSource').value,independent:$('editIndependent').checked,updatedAt:Date.now()};save({session});closePanel('contentEditor');renderReport();};
+  $('newSession').onclick=()=>{void cloud.release();releaseLock?.();releaseLock=null;editable=false;session=null;editing=null;$('report').hidden=true;$('workspace').hidden=true;$('setup').hidden=false;renderSetupTypes();renderUnfinishedSessions();};
+  $('scheduleRetest').onclick=()=>{send({type:'practice-retest',requestId:++saveNumber,sessionId:session.id});notice('正在加入 Schedule 新题复测…');};
+  $('backup').onclick=()=>{if(session)$('export').click();};
+  $('export').onclick=()=>{const blob=new Blob([JSON.stringify({session,report:E.report(session,Date.now())},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='practice-'+session.date+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  $('settingsButton').onclick=()=>{if(ready)settings();};$('closeSettings').onclick=()=>closePanel('settings');$('historyButton').onclick=()=>{if(ready)history();};$('closeHistory').onclick=()=>closePanel('history');
+  async function openSession(id){const found=state.practiceSessions.find(s=>s.id===id);if(!found)return;if(session&&!session.finished){session=E.settle(session,Date.now());current().startedAt=null;save({session});await cloud.release();}if(!await lock(found.id))return;const inherited=cloud.claimed?.payload?.session?.id===id?cloud.claimed.payload.session:null;session=structuredClone(inherited||found);const now=Date.now();if(inherited){config=E.bindCourses(E.upgradeConfig(cloud.claimed.payload.config||config).config,subjects()).config;const offset=now-cloud.claimed.serverNow;for(const q of session.questions)if(q.startedAt!==null)q.startedAt+=offset;session=E.settle(session,now-Math.max(0,cloud.claimed.serverNow-(cloud.claimed.countUntil??cloud.claimed.serverNow)));}let strictExpired=false;session.questions.forEach(q=>{if(!session.paper?.strict)q.startedAt=null;if(!q.firstAttempt&&q.result!=='pending')q.firstAttempt={result:q.result,elapsedMs:q.elapsedMs,limitSeconds:q.limitSeconds,blocked:q.blocked,...(q.training?{training:structuredClone(q.training)}:{})};});if(!session.finished&&session.paper?.strict){const endAt=session.paper.startedAt+session.paper.minutes*60000;if(now>=endAt){session=E.settle(session,endAt);session.questions.forEach(q=>{q.startedAt=null;});session.finished=true;strictExpired=true;}else{if(current().startedAt===null)current().startedAt=now;}}session.updatedAt=now;editing=null;if(session.finished){renderReport();if(strictExpired)save({session});}else{renderWorkspace();save({session});}closePanel('history');notice(strictExpired?'严格模式整卷时间已在离开期间结束，已按到期时刻结算并保存记录。':session.finished?'原始用时保留，可补批改。':session.paper?.strict?'严格考试进行中：已按真实经过时间同步整卷剩余时长（不可暂停）。':'已接续保存的用时，当前暂停；按空格继续。');$('backup').hidden=false;}
+  $('historyRows').onclick=event=>{const b=event.target.closest('[data-session]');if(b)void openSession(b.dataset.session);};$('unfinishedRows').onclick=event=>{const b=event.target.closest('[data-session]');if(b)void openSession(b.dataset.session);};
+  $('settingsSubject').onchange=loadBinding;$('settingRows').onchange=event=>{if(!event.target.dataset.mode)return;const value=Number(event.target.value)*60;draftTypes()[Number(event.target.dataset.time)].seconds[event.target.dataset.mode]=value;};
+  $('addType').onclick=()=>{const name=$('customType').value.trim();if(!name||!draftTypes().length){$('settingsNotice').textContent='请先关联考试科目配置，再新增题型。';return;}if(draftTypes().length>=80){$('settingsNotice').textContent='每科最多 80 种题型。';return;}draftTypes().push({id:crypto.randomUUID(),name,description:$('customDescription').value,seconds:{relaxed:900,normal:720,exam:600}});$('customType').value='';$('customDescription').value='';renderSettingRows();};
+  $('previewSound').onclick=()=>{void globalThis.PracticeAudio?.play('start',{sound:true,volume:Number($('soundVolume').value)/100});};
+  $('saveSettings').onclick=()=>{const green=Number($('greenThreshold').value),red=Number($('redThreshold').value);if(!(red>0&&green>red&&green<100)){$('settingsNotice').textContent='阈值必须满足 0 < 红色 < 黄色 < 100。';return;}for(const list of [...Object.values(settingsDraft.subjects),...Object.values(settingsDraft.courseTypes||{})])for(const t of list)for(const mode of E.modes)if(!Number.isFinite(t.seconds[mode])||t.seconds[mode]<10||t.seconds[mode]>86400){$('settingsNotice').textContent='每档时间需为 10 秒至 24 小时。';return;}config={...settingsDraft,subjects:Object.fromEntries(Object.entries(settingsDraft.subjects).filter(([,list])=>list.length)),green,red,effects:$('effectsEnabled').checked,sound:$('soundEnabled').checked,volume:Number($('soundVolume').value)/100};applyExperience();save({config});fillSubjects();if(session&&!session.finished)refreshFields();closePanel('settings');};
+  window.addEventListener('keydown',event=>{if(document.querySelector('dialog[open]')){if(nextSelection&&/^[1-6]$/.test(event.key)&&!event.target.closest('input,textarea,select')){event.preventDefault();startNext(types().findIndex(t=>t.id===quickTypes(types())[Number(event.key)-1]?.id));}return;}if(document.body.classList.contains('focus')&&event.key==='Escape'){event.preventDefault();focus(false);return;}if(document.body.classList.contains('focus')&&event.key==='Tab'){const controls=[...$('hero').querySelectorAll('button,a')].filter(el=>!el.disabled&&el.getClientRects().length);const first=controls[0],last=controls.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}return;}if(event.repeat||event.ctrlKey||event.altKey||event.metaKey||event.target.closest('input,textarea,select,[contenteditable]')||!session||session.finished||!$('settings').hidden||!$('history').hidden)return;if(event.code==='Space'){event.preventDefault();toggle();}else if(event.key==='ArrowRight'){event.preventDefault();next();}else if(!session.imported&&/^[1-6]$/.test(event.key)){event.preventDefault();selectType(types().findIndex(t=>t.id===quickTypes(types())[Number(event.key)-1]?.id));}});
+
+  $('workspaceSettingsButton').onclick=()=>settings('timing');$('associateCourse').onclick=()=>settings('course');
+  $('setupMoreTypes').onclick=showTypePicker;$('workspaceTypeButton').onclick=showTypePicker;$('focusMoreTypes').onclick=showTypePicker;
+  $('nextMoreTypes').onclick=()=>{nextTypeAll=true;renderTypePicker();};$('typeSearch').oninput=renderTypePicker;$('closeTypePicker').onclick=()=>{nextSelection=false;closePanel('typePicker');};
+  for(const key of ['unit','subsection'])$(key).onchange=()=>update(key,$(key).value);
+  $('questionInfoButton').onclick=()=>{refreshFields();openPanel('questionInfo');};$('closeQuestionInfo').onclick=()=>closePanel('questionInfo');
+  $('settingsFilter').oninput=renderSettingRows;
+  document.querySelectorAll('[data-settings-tab]').forEach(b=>b.onclick=()=>settingTab(b.dataset.settingsTab));
+  $('presetFamily').onchange=()=>{const c=course($('settingsSubject').value),key=$('presetFamily').value;if(!c)return;if(!key)delete settingsDraft.courseBindings[c.id];else settingsDraft.courseBindings[c.id]={family:key,name:c.name,source:'manual'};loadBinding();};
+  for(const id of ['settings','history','questionInfo','typePicker','resetTimerDialog']){$(id).addEventListener('close',()=>{$(id).hidden=true;if(id==='settings')settingsDraft=null;if(id==='typePicker')nextSelection=false;});$(id).addEventListener('click',event=>{if(event.target!==$(id))return;const r=$(id).getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closePanel(id);});}
+  setInterval(()=>{tick();cloud.minute();if(requests.size&&Date.now()-Math.min(...requests.values())>15000)notice('保存尚未确认，请暂缓关闭页面；可结束练习后导出 JSON。');},250);
+  setInterval(()=>{if(session&&!session.finished&&current().startedAt!==null&&!saveFailed)checkpoint();},5000);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)checkpoint(true);});
+  window.addEventListener('pagehide',()=>{releaseLock?.();releaseLock=null;});
+  window.addEventListener('beforeunload',event=>{if(session&&!session.finished||requests.size||saveFailed){event.preventDefault();event.returnValue='';}});
+  async function resumeCloud(){await cloud.initialized;const payload=cloud.latest?.payload;if(!payload?.session)return;state.practiceSessions=[...(state.practiceSessions||[]).filter(s=>s.id!==payload.session.id),payload.session];$('handoff').hidden=true;await openSession(payload.session.id);}
+  $('resumeCloud').onclick=()=>{if(ready)void resumeCloud();};$('reclaim').onclick=async()=>{try{cloud.latest=await cloud.request();await resumeCloud();}catch(error){notice(error.message);}};
+  if(parent===window){notice('请从 Schedule 或时间管理进入练习计时器，以启用记录保存。');}else send({type:'practice-ready'});
+})();

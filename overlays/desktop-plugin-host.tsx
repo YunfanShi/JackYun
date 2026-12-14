@@ -1,94 +1,50 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import DesktopPluginSdkFrame, { type DesktopPluginRecord } from './desktop-plugin-sdk-frame';
+import type { DesktopPluginRecord } from './desktop-plugin-sdk-frame';
 import { useLanguage } from '@/components/language-provider';
 import { DESKTOP_I18N } from '@/lib/desktop-i18n';
+import DesktopAiEverywhere from '@/components/ai/desktop-ai-everywhere';
 
 export const PLUGINS_CHANGED_EVENT = 'jackyun-plugins-changed';
 export const OPEN_PLUGIN_LAUNCHER_EVENT = 'jackyun-open-plugin-launcher';
 export const OPEN_GUIDE_FLOAT_EVENT = 'jackyun-open-guide-float';
 
-const GUIDE_DISMISSED_KEY = 'jackyun_desktop_guide_dismissed_v1';
+async function openNativeWindow(payload: Record<string, unknown>) {
+  try {
+    await fetch('/__desktop/v1/windows', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Quiet
+  }
+}
 
-interface LocalAiServerInfo {
+type CommandItem = {
   id: string;
-  name: string;
-  port: number;
-  online: boolean;
-  models: string[];
-}
-
-function FloatingWidgetCard({ plugin }: { plugin: DesktopPluginRecord }) {
-  const { lang } = useLanguage();
-  const [expanded, setExpanded] = useState(false);
-  const [badge, setBadge] = useState<{ text: string; running?: boolean }>({
-    text: plugin.id.includes('pomodoro') ? '25:00 Focus' : plugin.ui?.title || plugin.name,
-    running: false,
-  });
-
-  const parts = badge.text.match(/^(\d{2}:\d{2})\s+(.+)$/);
-
-  return (
-    <div className="pointer-events-auto relative flex flex-col items-end">
-      <button
-        type="button"
-        onClick={() => setExpanded((prev) => !prev)}
-        className="group flex items-center gap-2.5 rounded-xl border border-white/[0.11] bg-[#16161a]/92 px-4 py-2 text-zinc-100 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-all hover:border-white/[0.22] hover:bg-[#1c1c21]"
-        title={plugin.name}
-      >
-        {badge.running && (
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
-        )}
-        {parts ? (
-          <>
-            <span className="font-mono text-[15px] font-medium tracking-[-0.02em] text-[#f4f4f5] tabular-nums">
-              {parts[1]}
-            </span>
-            <span className="text-[11px] font-medium text-[#8b8b94]">{parts[2]}</span>
-          </>
-        ) : (
-          <span className="text-xs font-medium tracking-tight text-[#f4f4f5]">{badge.text}</span>
-        )}
-      </button>
-
-      <div
-        className={`mt-2 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#111113]/96 shadow-[0_28px_72px_rgba(0,0,0,0.6)] backdrop-blur-2xl transition-all duration-200 origin-top-right ${
-          expanded ? 'h-[262px] w-[288px] opacity-100 scale-100' : 'pointer-events-none h-0 w-0 opacity-0 scale-95'
-        }`}
-      >
-        <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-2 text-xs text-zinc-300">
-          <span className="truncate font-medium tracking-tight">{plugin.name}</span>
-          <button
-            type="button"
-            onClick={() => setExpanded(false)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
-          >
-            {lang === 'en' ? 'Collapse' : '收起'}
-          </button>
-        </div>
-        <DesktopPluginSdkFrame
-          plugin={plugin}
-          className="h-[226px] w-full border-0 bg-transparent"
-          onWidgetBadge={setBadge}
-        />
-      </div>
-    </div>
-  );
-}
+  group: 'system' | 'nav' | 'plugin';
+  title: string;
+  subtitle: string;
+  icon: string;
+  shortcut?: string;
+  keywords: string;
+  plugin?: DesktopPluginRecord;
+  run: () => void | Promise<void>;
+};
 
 export default function DesktopPluginHost() {
   const router = useRouter();
-  const { lang, setLanguage } = useLanguage();
-  const t = DESKTOP_I18N[lang === 'en' ? 'en' : 'zh'];
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const t = DESKTOP_I18N[isEn ? 'en' : 'zh'];
   const [plugins, setPlugins] = useState<DesktopPluginRecord[]>([]);
   const [launcherOpen, setLauncherOpen] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
-  const [aiProbing, setAiProbing] = useState(false);
-  const [aiServers, setAiServers] = useState<LocalAiServerInfo[] | null>(null);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const loadPlugins = useCallback(async () => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
@@ -106,47 +62,33 @@ export default function DesktopPluginHost() {
     }
   }, []);
 
-  const probeLocalAi = useCallback(async () => {
-    setAiProbing(true);
-    try {
-      const res = await fetch('/__desktop/v1/local-ai/discover');
-      const data = await res.json().catch(() => ({}));
-      setAiServers(Array.isArray(data?.result?.servers) ? data.result.servers : []);
-    } catch {
-      setAiServers([]);
-    } finally {
-      setAiProbing(false);
-    }
-  }, []);
-
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     void loadPlugins();
-    try {
-      if (!localStorage.getItem(GUIDE_DISMISSED_KEY)) {
-        const timer = setTimeout(() => setGuideOpen(true), 1800);
-        return () => clearTimeout(timer);
-      }
-    } catch {
-      // Ignore storage errors
-    }
   }, [loadPlugins]);
+
+  useEffect(() => {
+    if (launcherOpen) {
+      setQuery('');
+      setActiveIdx(0);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [launcherOpen]);
 
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     const onChanged = () => void loadPlugins();
     const onOpenLauncher = () => setLauncherOpen(true);
     const onOpenGuide = () => {
-      setGuideOpen(true);
-      void probeLocalAi();
+      void openNativeWindow({ action: 'toggle', preset: 'guide' });
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'p') {
+      const lower = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && (lower === 'k' || (event.shiftKey && lower === 'p'))) {
         event.preventDefault();
         setLauncherOpen((prev) => !prev);
       } else if (event.key === 'Escape') {
         setLauncherOpen(false);
-        setGuideOpen(false);
       }
     };
     window.addEventListener(PLUGINS_CHANGED_EVENT, onChanged);
@@ -159,330 +101,419 @@ export default function DesktopPluginHost() {
       window.removeEventListener(OPEN_GUIDE_FLOAT_EVENT, onOpenGuide);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [loadPlugins, probeLocalAi]);
+  }, [loadPlugins]);
 
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      if (!dragRef.current) return;
-      setOffset({
-        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-      });
-    };
-    const onUp = () => {
-      dragRef.current = null;
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, []);
-
-  if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return null;
-
-  const activeWidgets = plugins.filter((p) => p.enabled && p.ui?.surface === 'widget');
-
-  const togglePlugin = async (plugin: DesktopPluginRecord) => {
+  const togglePlugin = useCallback(async (plugin: DesktopPluginRecord) => {
+    const nextEnabled = !plugin.enabled;
     try {
       await fetch('/__desktop/v1/packages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'toggle', id: plugin.id, enabled: !plugin.enabled }),
+        body: JSON.stringify({ action: 'toggle', id: plugin.id, enabled: nextEnabled }),
       });
+      if (plugin.ui?.surface === 'widget') {
+        if (nextEnabled) {
+          await openNativeWindow({
+            action: 'open-plugin',
+            pluginId: plugin.id,
+            title: plugin.name,
+            width: 320,
+            height: 290,
+          });
+        } else {
+          await openNativeWindow({ action: 'close', id: `float-plugin-${plugin.id}` });
+        }
+      }
       window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
     } catch {
       // Handled quietly
     }
-  };
+  }, []);
 
-  const dismissGuidePermanently = () => {
-    try {
-      localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
-    } catch {
-      // Ignore
+  const commands = useMemo<CommandItem[]>(() => {
+    const closeAnd = (fn: () => void | Promise<void>) => () => {
+      setLauncherOpen(false);
+      void fn();
+    };
+
+    const applyTheme = (theme: 'light' | 'gray' | 'dark') => {
+      try {
+        localStorage.setItem('jackyun_theme', theme);
+        const key = 'jackyun_settings_appearance_preferences';
+        const saved = JSON.parse(localStorage.getItem(key) || '{}') as Record<string, unknown>;
+        localStorage.setItem(key, JSON.stringify({ ...saved, theme }));
+        localStorage.setItem(`${key}__updated_at`, new Date().toISOString());
+      } catch {
+        // Ignore storage errors
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+      document.querySelectorAll('iframe').forEach((frame) => {
+        frame.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, '*');
+      });
+    };
+
+    const systemCommands: CommandItem[] = [
+      {
+        id: 'sys-island',
+        group: 'system',
+        title: isEn ? 'Toggle Dynamic Island' : '显示 / 隐藏课表灵动岛',
+        subtitle: isEn ? 'Top-center floating timetable & live activity bar' : '顶部居中课表与任务实时活动浮岛',
+        icon: 'picture_in_picture_alt',
+        shortcut: '⌘⇧T',
+        keywords: 'island timetable float 灵动岛 悬浮窗 课表',
+        run: closeAnd(() => openNativeWindow({ action: 'toggle', preset: 'timetable' })),
+      },
+      {
+        id: 'sys-ai-quick',
+        group: 'system',
+        title: isEn ? 'AI Quick Float Window' : 'AI 悬浮快问窗',
+        subtitle: isEn ? 'Always-on-top instant AI assistant' : '置顶轻量 AI 问答小窗',
+        icon: 'auto_awesome',
+        shortcut: '⌘⇧A',
+        keywords: 'ai quick float chat 快问 悬浮',
+        run: closeAnd(() => openNativeWindow({ action: 'toggle', preset: 'ai-quick' })),
+      },
+      {
+        id: 'sys-focus-25',
+        group: 'system',
+        title: isEn ? 'Start 25m Pomodoro Focus' : '开启 25 分钟番茄专注',
+        subtitle: isEn ? 'Quick 25-minute focus sprint with Dynamic Island' : '启动 25 分钟轻量番茄专注并同步灵动岛',
+        icon: 'timer',
+        keywords: 'focus pomodoro 25 sprint 专注 番茄 25分钟',
+        run: closeAnd(async () => {
+          await fetch('/__desktop/v1/focus', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'start', minutes: 25, label: isEn ? 'Pomodoro 25m' : '番茄专注 25m' }),
+          }).catch(() => {});
+          await openNativeWindow({ action: 'open', preset: 'timetable' });
+        }),
+      },
+      {
+        id: 'sys-focus-45',
+        group: 'system',
+        title: isEn ? 'Start 45m Deep Focus + Island' : '开启 45 分钟深度专注（联动灵动岛）',
+        subtitle: isEn ? 'Activates Focus Shield & Keep-Awake automatically' : '启动专注管控、防休眠并唤出灵动岛',
+        icon: 'shield',
+        keywords: 'focus shield 45 deep 专注 深度',
+        run: closeAnd(async () => {
+          await fetch('/__desktop/v1/focus', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'start', minutes: 45, label: isEn ? 'Deep Focus 45m' : '深度专注 45m' }),
+          }).catch(() => {});
+          await openNativeWindow({ action: 'open', preset: 'timetable' });
+        }),
+      },
+      {
+        id: 'sys-focus-stop',
+        group: 'system',
+        title: isEn ? 'Stop Active Focus Session' : '结束当前专注会话',
+        subtitle: isEn ? 'End active focus timer & release Focus Shield' : '停止进行中的专注倒计时并解除应用拦截',
+        icon: 'stop_circle',
+        keywords: 'focus stop end cancel 停止 结束 专注',
+        run: closeAnd(async () => {
+          await fetch('/__desktop/v1/focus', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'stop' }),
+          }).catch(() => {});
+        }),
+      },
+      {
+        id: 'sys-theme-light',
+        group: 'system',
+        title: isEn ? 'Switch Theme: Light' : '切换主题：浅色模式',
+        subtitle: isEn ? 'Apply Light theme across workspace & embedded pages' : '一键应用浅色主题并同步所有内嵌页面',
+        icon: 'light_mode',
+        keywords: 'theme light white appearance 主题 浅色 亮色 白色',
+        run: closeAnd(() => applyTheme('light')),
+      },
+      {
+        id: 'sys-theme-gray',
+        group: 'system',
+        title: isEn ? 'Switch Theme: Gray' : '切换主题：深灰模式',
+        subtitle: isEn ? 'Apply low-glare Gray theme across workspace & embedded pages' : '一键应用护眼深灰主题并同步所有内嵌页面',
+        icon: 'contrast',
+        keywords: 'theme gray grey appearance 主题 深灰 灰色',
+        run: closeAnd(() => applyTheme('gray')),
+      },
+      {
+        id: 'sys-theme-dark',
+        group: 'system',
+        title: isEn ? 'Switch Theme: Dark' : '切换主题：纯黑模式',
+        subtitle: isEn ? 'Apply Dark theme across workspace & embedded pages' : '一键应用纯黑主题并同步所有内嵌页面',
+        icon: 'dark_mode',
+        keywords: 'theme dark black night appearance 主题 纯黑 黑色 深色 暗黑',
+        run: closeAnd(() => applyTheme('dark')),
+      },
+      {
+        id: 'sys-power',
+        group: 'system',
+        title: isEn ? 'Toggle macOS Keep-Awake (Caffeinate)' : '切换 macOS 系统防休眠（Caffeinate）',
+        subtitle: isEn ? 'Prevent display and system sleep during study' : '学习或长任务期间保持屏幕常亮不休眠',
+        icon: 'bolt',
+        keywords: 'power caffeinate awake sleep 防休眠 常亮 电源',
+        run: closeAnd(async () => {
+          await fetch('/__desktop/v1/diagnostics', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'toggle-power' }),
+          }).catch(() => {});
+        }),
+      },
+      {
+        id: 'sys-new-window',
+        group: 'system',
+        title: isEn ? 'Open New Workspace Window' : '新建独立工作台窗口',
+        subtitle: isEn ? 'Multi-window macOS workspace' : '多窗口并行查看笔记、AI 与课表',
+        icon: 'open_in_new',
+        shortcut: '⌘N',
+        keywords: 'new window multi workspace 新建 窗口',
+        run: closeAnd(() => openNativeWindow({ action: 'new-window', path: '/dashboard', title: 'JackYun Desktop' })),
+      },
+      {
+        id: 'sys-finder-data',
+        group: 'system',
+        title: isEn ? 'Reveal Data Folder in Finder' : '在 Finder 中打开本地数据目录',
+        subtitle: isEn ? 'Inspect local SQLite databases & logs' : '查看本地 SQLite 数据库与运行日志',
+        icon: 'folder_open',
+        keywords: 'finder data dir sqlite logs 目录 数据 日志',
+        run: closeAnd(async () => {
+          await fetch('/__desktop/v1/diagnostics', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'open-data-dir' }),
+          }).catch(() => {});
+        }),
+      },
+      {
+        id: 'sys-float-guard',
+        group: 'system',
+        title: isEn ? 'Toggle Focus Guard Window' : '显示 / 隐藏专注守护窗',
+        subtitle: isEn ? 'Floating app-blocking status monitor' : '置顶应用拦截与专注状态窗',
+        icon: 'security',
+        shortcut: '⌘⇧F',
+        keywords: 'guard focus window 守护 专注',
+        run: closeAnd(() => openNativeWindow({ action: 'toggle', preset: 'focus-guard' })),
+      },
+      {
+        id: 'sys-float-pomo',
+        group: 'system',
+        title: isEn ? 'Toggle Floating Pomodoro' : '显示 / 隐藏悬浮番茄钟',
+        subtitle: isEn ? 'Compact Pomodoro timer widget' : '桌面迷你番茄计时小窗',
+        icon: 'timer',
+        shortcut: '⌘⇧O',
+        keywords: 'pomodoro timer 番茄钟 计时',
+        run: closeAnd(() => openNativeWindow({ action: 'toggle', preset: 'pomodoro' })),
+      },
+      {
+        id: 'sys-reload-page',
+        group: 'system',
+        title: isEn ? 'Reload Current Page' : '重新加载当前页面',
+        subtitle: isEn ? 'Refresh view while keeping all local SQLite data intact' : '刷新当前模块视图（本地数据完全保留）',
+        icon: 'refresh',
+        keywords: 'reload refresh 刷新 重载',
+        run: closeAnd(() => window.location.reload()),
+      },
+    ];
+
+    const navCommands: CommandItem[] = [
+      { id: 'nav-dash', group: 'nav', title: isEn ? 'Today’s Dashboard' : '今日工作台', subtitle: '/dashboard', icon: 'space_dashboard', shortcut: '⌘1', keywords: 'dashboard home 首页 工作台', run: closeAnd(() => router.push('/dashboard')) },
+      { id: 'nav-ai', group: 'nav', title: 'JackYun AI Studio', subtitle: '/ai', icon: 'auto_awesome', shortcut: '⌘2', keywords: 'ai chat llm whisper agent 模型 对话', run: closeAnd(() => router.push('/ai')) },
+      { id: 'nav-focus', group: 'nav', title: isEn ? 'Timetable & Focus Center' : '课表与专注中心', subtitle: '/focus', icon: 'shield', shortcut: '⌘3', keywords: 'focus timetable schedule 课表 专注', run: closeAnd(() => router.push('/focus')) },
+      { id: 'nav-schedule', group: 'nav', title: isEn ? 'Schedule & CUE Bank' : '日程与 CUE 错题库', subtitle: '/schedule', icon: 'tune', shortcut: '⌘4', keywords: 'schedule cue review 错题 复习 日程', run: closeAnd(() => router.push('/schedule')) },
+      { id: 'nav-plugins', group: 'nav', title: isEn ? 'Plugin Platform' : '插件与微内核中心', subtitle: '/plugins', icon: 'extension', shortcut: '⌘5', keywords: 'plugins extension 插件 扩展', run: closeAnd(() => router.push('/plugins')) },
+      { id: 'nav-tasks', group: 'nav', title: isEn ? 'Task Workbench' : '任务工作台', subtitle: '/study/tasks', icon: 'checklist', shortcut: '⌘6', keywords: 'tasks todo stopwatch 任务 计时 四象限', run: closeAnd(() => router.push('/study/tasks')) },
+      { id: 'nav-notes', group: 'nav', title: isEn ? 'Local Notes Vault' : '本地笔记库', subtitle: '/notes', icon: 'description', shortcut: '⌘7', keywords: 'notes markdown latex 笔记', run: closeAnd(() => router.push('/notes')) },
+      { id: 'nav-practice-timer', group: 'nav', title: isEn ? 'Practice Timer' : '练习倒计时', subtitle: '/practice-timer', icon: 'hourglass_bottom', keywords: 'practice timer exam countdown 练习 倒计时 模考 计时', run: closeAnd(() => router.push('/practice-timer')) },
+      { id: 'nav-countdown', group: 'nav', title: isEn ? 'Countdown' : '倒计时', subtitle: '/countdown', icon: 'schedule', keywords: 'countdown timer 倒计时', run: closeAnd(() => router.push('/countdown')) },
+      { id: 'nav-igcountdown', group: 'nav', title: isEn ? 'Exam Countdown' : '考试倒计时', subtitle: '/igcountdown', icon: 'event_available', keywords: 'igcountdown igcse alevel exam 考试 倒计时', run: closeAnd(() => router.push('/igcountdown')) },
+      { id: 'nav-vocab', group: 'nav', title: isEn ? 'Vocab Vault' : '词汇宝库', subtitle: '/vocab', icon: 'translate', keywords: 'vocab vocabulary words 词汇 单词 背词', run: closeAnd(() => router.push('/vocab')) },
+      { id: 'nav-review', group: 'nav', title: isEn ? 'Spaced Review' : '间隔复习', subtitle: '/review', icon: 'history_edu', keywords: 'review spaced repetition anki 复习 记忆 错题', run: closeAnd(() => router.push('/review')) },
+      { id: 'nav-md2word', group: 'nav', title: isEn ? 'Markdown to Word' : 'Markdown 转 Word', subtitle: '/md2word', icon: 'article', keywords: 'md2word markdown docx export word 转换 导出 批量', run: closeAnd(() => router.push('/md2word')) },
+      { id: 'nav-settings', group: 'nav', title: isEn ? 'Settings & System Diagnostics' : '偏好设置与系统诊断', subtitle: '/settings', icon: 'settings', shortcut: '⌘,', keywords: 'settings diagnostics system backup lan 设置 诊断 备份 局域网', run: closeAnd(() => router.push('/settings')) },
+    ];
+
+    const pluginCommands: CommandItem[] = plugins.map((plugin) => ({
+      id: `plugin-${plugin.id}`,
+      group: 'plugin',
+      title: plugin.name,
+      subtitle: `${plugin.ui?.surface === 'widget' ? t.surfaceWidget : t.surfaceWorkspace} · v${plugin.version}`,
+      icon: plugin.ui?.surface === 'widget' ? 'picture_in_picture_alt' : 'extension',
+      keywords: `${plugin.name} ${plugin.id} plugin widget 插件`,
+      plugin,
+      run: closeAnd(() => {
+        if (plugin.ui?.surface === 'widget') {
+          void openNativeWindow({
+            action: 'open-plugin',
+            pluginId: plugin.id,
+            title: plugin.name,
+            width: 320,
+            height: 290,
+          });
+        } else {
+          router.push(`/plugins?open=${encodeURIComponent(plugin.id)}`);
+        }
+      }),
+    }));
+
+    return [...systemCommands, ...navCommands, ...pluginCommands];
+  }, [isEn, plugins, router, t.surfaceWidget, t.surfaceWorkspace]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return commands;
+    return commands.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.subtitle.toLowerCase().includes(q) ||
+        item.keywords.toLowerCase().includes(q),
+    );
+  }, [commands, query]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return null;
+
+  const handlePaletteKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((prev) => (filtered.length > 0 ? (prev + 1) % filtered.length : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((prev) => (filtered.length > 0 ? (prev - 1 + filtered.length) % filtered.length : 0));
+    } else if (e.key === 'Enter' && filtered[activeIdx]) {
+      e.preventDefault();
+      void filtered[activeIdx].run();
     }
-    setGuideOpen(false);
   };
 
   return (
     <>
-      {/* Draggable Top-Right Floating Widget Dock */}
-      {activeWidgets.length > 0 && (
-        <div
-          aria-label={t.surfaceWidget}
-          style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
-          className="pointer-events-none fixed right-6 top-[76px] z-[65] flex flex-col items-end gap-2"
-        >
-          <div
-            onPointerDown={(e) => {
-              dragRef.current = { startX: e.clientX, startY: e.clientY, origX: offset.x, origY: offset.y };
-            }}
-            className="pointer-events-auto flex cursor-grab items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-zinc-500 opacity-50 transition-opacity hover:opacity-100 active:cursor-grabbing"
-          >
-            <span>⋮⋮</span>
-          </div>
-          {activeWidgets.map((widget) => (
-            <FloatingWidgetCard key={`${widget.id}@${widget.version}`} plugin={widget} />
-          ))}
-        </div>
-      )}
-
-      {/* Floating Setup & Permissions Guide Drawer */}
-      {guideOpen && (
-        <div
-          role="dialog"
-          aria-modal="false"
-          aria-label={t.guideTitle}
-          className="fixed bottom-6 right-6 z-[90] w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-[0_24px_72px_rgba(0,0,0,0.45)] backdrop-blur-2xl"
-        >
-          <div className="flex items-start justify-between gap-3 border-b border-[var(--card-border)] px-5 py-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                <h2 className="text-sm font-semibold tracking-tight text-[var(--foreground)]">{t.guideTitle}</h2>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-[var(--muted-foreground)]">{t.guideSubtitle}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setGuideOpen(false)}
-              className="shrink-0 rounded-lg border border-[var(--card-border)] px-2.5 py-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            >
-              {t.guideClose}
-            </button>
-          </div>
-
-          <div className="max-h-[62vh] space-y-3 overflow-y-auto p-4">
-            {/* Step 1: Local AI Detection */}
-            <div className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5">
-              <div className="text-xs font-semibold text-[var(--foreground)]">{t.guideStep1Title}</div>
-              <p className="mt-1 text-[11px] leading-5 text-[var(--muted-foreground)]">{t.guideStep1Desc}</p>
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={aiProbing}
-                  onClick={() => void probeLocalAi()}
-                  className="rounded-lg bg-[var(--foreground)] px-3 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 disabled:opacity-50"
-                >
-                  {aiProbing ? '…' : t.guideStep1Action}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGuideOpen(false);
-                    router.push('/plugins?open=local-llm-studio');
-                  }}
-                  className="rounded-lg border border-[var(--card-border)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/25"
-                >
-                  {t.guideStep1Open}
-                </button>
-              </div>
-              {aiServers && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {aiServers.map((s) => (
-                    <span
-                      key={s.id}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
-                        s.online
-                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
-                          : 'border-[var(--card-border)] text-[var(--muted-foreground)]'
-                      }`}
-                    >
-                      <span className={`h-1.5 w-1.5 rounded-full ${s.online ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
-                      <span>
-                        {s.name} :{s.port} {s.online ? `(${s.models.length})` : ''}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Step 2: Core Study Plugins */}
-            <div className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5">
-              <div className="text-xs font-semibold text-[var(--foreground)]">{t.guideStep2Title}</div>
-              <p className="mt-1 text-[11px] leading-5 text-[var(--muted-foreground)]">{t.guideStep2Desc}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setGuideOpen(false);
-                  router.push('/plugins?tab=discover');
-                }}
-                className="mt-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/25"
-              >
-                {t.guideStep2Action} →
-              </button>
-            </div>
-
-            {/* Step 3: Campus Direct File Drop & Permissions */}
-            <div className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5">
-              <div className="text-xs font-semibold text-[var(--foreground)]">{t.guideStep3Title}</div>
-              <p className="mt-1 text-[11px] leading-5 text-[var(--muted-foreground)]">{t.guideStep3Desc}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setGuideOpen(false);
-                  router.push('/plugins?tab=discover');
-                }}
-                className="mt-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/25"
-              >
-                {t.guideStep3Action} →
-              </button>
-            </div>
-
-            {/* Step 4: Instant Language Switch */}
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--foreground)]">{t.guideLangTitle}</div>
-                <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">{t.guideLangDesc}</p>
-              </div>
-              <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-0.5">
-                {[
-                  { id: 'zh' as const, label: '中文' },
-                  { id: 'en' as const, label: 'EN' },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setLanguage(opt.id)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      lang === opt.id
-                        ? 'bg-[var(--foreground)] text-[var(--background)]'
-                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between border-t border-[var(--card-border)] px-5 py-3 text-xs">
-            <button
-              type="button"
-              onClick={dismissGuidePermanently}
-              className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            >
-              {t.guideDismiss}
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuideOpen(false)}
-              className="rounded-lg bg-[var(--foreground)] px-3.5 py-1.5 font-semibold text-[var(--background)]"
-            >
-              {t.guideClose}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Plugin Launcher Modal (⌘⇧P) */}
+      {/* macOS Spotlight-style Global Command Palette (⌘K / ⌘⇧P) */}
       {launcherOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={t.launcherTitle}
-          className="fixed inset-0 z-[95] flex items-start justify-center bg-black/60 p-4 pt-[12vh] backdrop-blur-md"
+          aria-label={isEn ? 'Command Palette' : '全局命令面板'}
+          className="fixed inset-0 z-[95] flex items-start justify-center bg-black/55 p-4 pt-[11vh] backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setLauncherOpen(false);
           }}
         >
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-[0_24px_72px_rgba(0,0,0,0.55)]">
-            <div className="flex items-center justify-between border-b border-[var(--card-border)] px-5 py-3.5">
-              <div>
-                <p className="text-sm font-semibold tracking-tight text-[var(--foreground)]">{t.launcherTitle}</p>
-                <p className="text-[11px] text-[var(--muted-foreground)]">{t.launcherSubtitle}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLauncherOpen(false)}
-                className="rounded-lg border border-[var(--card-border)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              >
+          <div className="jy-modal-in jy-glass w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--card-border)] shadow-[0_28px_80px_rgba(0,0,0,0.58)]">
+            <div className="flex items-center gap-3 border-b border-[var(--card-border)] px-4 py-3">
+              <span className="material-icons-round text-lg text-[var(--muted-foreground)]">search</span>
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handlePaletteKeyDown}
+                placeholder={isEn ? 'Search pages, macOS controls, floating windows, plugins…' : '搜索功能模块、灵动岛、系统防休眠、Finder 或插件…'}
+                className="min-w-0 flex-1 bg-transparent text-sm text-[var(--foreground)] outline-none placeholder:text-[var(--muted-foreground)]"
+              />
+              <kbd className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
                 ESC
-              </button>
+              </kbd>
             </div>
-            <div className="max-h-[55vh] overflow-y-auto p-3">
-              {plugins.length === 0 ? (
+
+            <div className="max-h-[54vh] overflow-y-auto p-2.5">
+              {filtered.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--card-border)] p-8 text-center text-xs text-[var(--muted-foreground)]">
-                  {t.launcherEmpty}
+                  {isEn ? 'No matching commands or plugins' : '未找到匹配的命令或插件'}
                 </div>
               ) : (
-                <div className="space-y-1.5">
-                  {plugins.map((plugin) => (
-                    <div
-                      key={plugin.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5 transition-colors hover:border-[var(--foreground)]/20"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLauncherOpen(false);
-                          router.push(`/plugins?open=${encodeURIComponent(plugin.id)}`);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                      >
-                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--card-border)] bg-[var(--card)] text-xs font-semibold text-[var(--foreground)]">
-                          <span className="material-icons-round text-base">
-                            {plugin.ui?.surface === 'widget' ? 'timer' : 'extension'}
-                          </span>
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-medium text-[var(--foreground)]">{plugin.name}</div>
-                          <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                            {plugin.ui?.surface === 'widget' ? t.surfaceWidget : t.surfaceWorkspace} · v{plugin.version}
-                          </div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={plugin.enabled}
-                        onClick={() => void togglePlugin(plugin)}
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                          plugin.enabled ? 'bg-[var(--foreground)]' : 'bg-[var(--muted-foreground)]/30'
+                <div className="space-y-1">
+                  {filtered.map((item, idx) => {
+                    const isSelected = idx === activeIdx;
+                    return (
+                      <div
+                        key={item.id}
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 transition-colors ${
+                          isSelected
+                            ? 'bg-[var(--foreground)]/[0.08] text-[var(--foreground)]'
+                            : 'text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.04]'
                         }`}
                       >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform ${
-                            plugin.enabled
-                              ? 'translate-x-[18px] bg-[var(--background)]'
-                              : 'translate-x-1 bg-white'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          type="button"
+                          onClick={() => void item.run()}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        >
+                          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]">
+                            <span className="material-icons-round text-base">{item.icon}</span>
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-medium">{item.title}</div>
+                            <div className="truncate text-[11px] text-[var(--muted-foreground)]">{item.subtitle}</div>
+                          </div>
+                        </button>
+
+                        {item.plugin ? (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={item.plugin.enabled}
+                            onClick={() => void togglePlugin(item.plugin!)}
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              item.plugin.enabled ? 'bg-[var(--foreground)]' : 'bg-[var(--muted-foreground)]/30'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform ${
+                                item.plugin.enabled
+                                  ? 'translate-x-[18px] bg-[var(--background)]'
+                                  : 'translate-x-1 bg-white'
+                              }`}
+                            />
+                          </button>
+                        ) : item.shortcut ? (
+                          <kbd className="shrink-0 rounded-md border border-[var(--card-border)] bg-[var(--background)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                            {item.shortcut}
+                          </kbd>
+                        ) : null}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
-            <div className="flex items-center justify-between border-t border-[var(--card-border)] px-5 py-3 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setLauncherOpen(false);
-                  router.push('/plugins');
-                }}
-                className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              >
-                {t.launcherOpenPlatform} →
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLauncherOpen(false);
-                  router.push('/plugins?tab=creator');
-                }}
-                className="rounded-lg bg-[var(--foreground)] px-3 py-1.5 font-semibold text-[var(--background)] hover:opacity-90"
-              >
-                {t.tabCreator}
-              </button>
+
+            <div className="flex items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 py-2.5 text-[11px] text-[var(--muted-foreground)]">
+              <span>↑↓ {isEn ? 'Navigate' : '选择'} · ↵ {isEn ? 'Run' : '执行'} · ⌘K / ⌘⇧P</span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLauncherOpen(false);
+                    router.push('/settings');
+                  }}
+                  className="hover:text-[var(--foreground)]"
+                >
+                  {isEn ? 'System Health' : '系统健康'} →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLauncherOpen(false);
+                    router.push('/plugins?tab=creator');
+                  }}
+                  className="font-medium text-[var(--foreground)] hover:underline"
+                >
+                  {t.tabCreator}
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
+      <DesktopAiEverywhere />
     </>
   );
 }

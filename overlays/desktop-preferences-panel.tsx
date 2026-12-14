@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { workspaceStorage } from '@/lib/sync/repository';
 import type { SettingsKey } from '@/actions/settings';
 import { PREFERENCES_CHANGED } from '@/lib/page-preferences';
+import { useLanguage } from '@/components/language-provider';
 
 interface Field {
   key: string;
@@ -30,31 +31,73 @@ export default function CloudPreferencesPanel({
   fields: Field[];
   quickSets?: QuickSet[];
 }) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const initialRef = useRef(initialValue);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [value, setValue] = useState<Record<string, unknown>>(initialValue);
   const [status, setStatus] = useState('');
   const localKey = `jackyun_settings_${sectionKey}`;
 
   useEffect(() => {
-    const base = initialRef.current;
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    };
+  }, []);
+
+  function showStatus(msg: string) {
+    setStatus(msg);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatus(''), 2500);
+  }
+
+  function readStoredRaw(): Record<string, unknown> {
     try {
       const local = workspaceStorage.getItem(localKey);
       if (local) {
-        const saved = { ...base, ...JSON.parse(local) };
-        if (sectionKey === 'appearance_preferences') {
-          const currentTheme = workspaceStorage.getItem('jackyun_theme');
-          const fullscreen = workspaceStorage.getItem('show_fullscreen_btn');
-          if (currentTheme === 'light' || currentTheme === 'gray' || currentTheme === 'dark') {
-            saved.theme = currentTheme;
-          }
-          if (fullscreen !== null) saved.showFullscreen = fullscreen !== 'false';
+        const parsed = JSON.parse(local);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
         }
-        queueMicrotask(() => setValue(saved));
-        return;
       }
     } catch {
-      // Keep defaults
+      // Ignore malformed storage
     }
+    return {};
+  }
+
+  function readMergedState(): Record<string, unknown> {
+    const saved: Record<string, unknown> = { ...initialRef.current, ...readStoredRaw() };
+    if (sectionKey === 'appearance_preferences') {
+      const currentTheme = workspaceStorage.getItem('jackyun_theme');
+      const fullscreen = workspaceStorage.getItem('show_fullscreen_btn');
+      if (currentTheme === 'light' || currentTheme === 'gray' || currentTheme === 'dark') {
+        saved.theme = currentTheme;
+      }
+      if (fullscreen !== null) saved.showFullscreen = fullscreen !== 'false';
+    }
+    return saved;
+  }
+
+  useEffect(() => {
+    const sync = () => {
+      const saved = readMergedState();
+      setValue(saved);
+    };
+    queueMicrotask(sync);
+    window.addEventListener(PREFERENCES_CHANGED, sync);
+    window.addEventListener('storage', sync);
+    if (sectionKey === 'learning_preferences') {
+      window.addEventListener('jackyun-learning-preferences', sync);
+    }
+    return () => {
+      window.removeEventListener(PREFERENCES_CHANGED, sync);
+      window.removeEventListener('storage', sync);
+      if (sectionKey === 'learning_preferences') {
+        window.removeEventListener('jackyun-learning-preferences', sync);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localKey, sectionKey]);
 
   function applyAppearance(next: Record<string, unknown>) {
@@ -76,51 +119,54 @@ export default function CloudPreferencesPanel({
     window.dispatchEvent(new StorageEvent('storage', { key: 'show_fullscreen_btn', newValue: String(showFullscreen) }));
   }
 
-  function persist(next: Record<string, unknown>) {
+  function persistPatch(patch: Record<string, unknown>, savedLabel?: string) {
+    const latestRaw = readStoredRaw();
+    const merged: Record<string, unknown> = { ...latestRaw, ...patch };
+    const validated: Record<string, unknown> = { ...initialRef.current, ...merged };
     for (const field of fields) {
       if (field.type === 'number') {
-        const num = Number(next[field.key]);
+        const num = Number(validated[field.key]);
         if (!Number.isFinite(num) || num < (field.min ?? -Infinity) || num > (field.max ?? Infinity)) {
-          setStatus(`${field.label}需在 ${field.min}～${field.max} 之间`);
+          showStatus(isEn ? `${field.label} must be between ${field.min} and ${field.max}` : `${field.label}需在 ${field.min}～${field.max} 之间`);
           return;
         }
       }
     }
     try {
-      workspaceStorage.setItem(localKey, JSON.stringify(next));
+      workspaceStorage.setItem(localKey, JSON.stringify(merged));
     } catch {
-      setStatus('本地存储不可用，未能保存');
+      showStatus(isEn ? 'Local storage unavailable; failed to save' : '本地存储不可用，未能保存');
       return;
     }
-    applyAppearance(next);
+    setValue(validated);
+    applyAppearance(validated);
     if (sectionKey === 'learning_preferences') {
       window.dispatchEvent(new Event('jackyun-learning-preferences'));
     }
     window.dispatchEvent(new Event(PREFERENCES_CHANGED));
-    setStatus('已即时保存');
+    showStatus(savedLabel || (isEn ? 'Saved' : '已即时保存'));
   }
 
   function updateField(key: string, nextVal: unknown) {
-    setValue((prev) => {
-      const next = { ...prev, [key]: nextVal };
-      persist(next);
-      return next;
-    });
+    persistPatch({ [key]: nextVal });
   }
 
   function applyQuickSet(values: Record<string, unknown>) {
-    setValue((prev) => {
-      const next = { ...prev, ...values };
-      persist(next);
-      return next;
-    });
+    persistPatch(values);
   }
+
+  function resetDefaults() {
+    const patch = Object.fromEntries(fields.map((f) => [f.key, initialRef.current[f.key]]));
+    persistPatch(patch, isEn ? 'Restored defaults' : '已恢复默认设置');
+  }
+
+  const isModified = fields.some((f) => value[f.key] !== initialRef.current[f.key]);
 
   return (
     <div className="divide-y divide-[var(--card-border)]">
       {quickSets.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
-          <span className="text-xs font-medium text-[var(--muted-foreground)]">预设方案</span>
+          <span className="text-xs font-medium text-[var(--muted-foreground)]">{isEn ? 'Presets' : '预设方案'}</span>
           <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-1">
             {quickSets.map((item) => (
               <button
@@ -227,9 +273,22 @@ export default function CloudPreferencesPanel({
         );
       })}
 
-      {status && (
-        <div className="pt-3 text-right text-[11px] font-medium text-[var(--muted-foreground)]">
-          {status}
+      {(status || isModified) && (
+        <div className="flex items-center justify-between gap-3 pt-3">
+          {isModified ? (
+            <button
+              type="button"
+              onClick={resetDefaults}
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--background)] hover:text-[var(--foreground)]"
+            >
+              {isEn ? 'Reset to defaults' : '恢复默认'}
+            </button>
+          ) : (
+            <span />
+          )}
+          <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+            {status}
+          </span>
         </div>
       )}
     </div>

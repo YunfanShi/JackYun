@@ -6,130 +6,232 @@
   <title>Pomodoro Focus</title>
   <script src="/__desktop/v1/sdk.js"></script>
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: dark;
+      --accent: #fb7185;
+      --accent-soft: rgba(251, 113, 133, 0.16);
+      --bg: #09090b;
+      --card: rgba(255, 255, 255, 0.045);
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f4f4f5;
+      --muted: #8b8b94;
+    }
+    body.break-mode {
+      --accent: #34d399;
+      --accent-soft: rgba(52, 211, 153, 0.16);
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 14px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
-      background: transparent;
-      color: #f4f4f5;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+      background: radial-gradient(120% 70% at 50% 0%, var(--accent-soft) 0%, var(--bg) 62%);
+      color: var(--text);
       user-select: none;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      -webkit-font-smoothing: antialiased;
     }
-    .top {
+    .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
-    .mode-pill {
+    .pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 11px;
-      font-weight: 500;
-      letter-spacing: 0.04em;
-      padding: 3px 9px;
+      padding: 4px 10px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      color: #d4d4d8;
+      background: var(--card);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: #e4e4e7;
     }
     .dot {
       width: 6px;
       height: 6px;
       border-radius: 999px;
-      background: #a1a1aa;
+      background: #71717a;
+      transition: background-color 200ms ease, box-shadow 200ms ease;
     }
-    .dot.active { background: #34d399; }
-    .sessions {
+    .dot.active {
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+    .stats {
       font-size: 11px;
-      color: #71717a;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .ring-wrap {
+      position: relative;
+      width: 174px;
+      height: 174px;
+      margin: 2px auto;
+      display: grid;
+      place-items: center;
+    }
+    .ring-svg {
+      position: absolute;
+      inset: 0;
+      transform: rotate(-90deg);
+      filter: drop-shadow(0 0 12px var(--accent-soft));
+    }
+    .ring-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.08);
+      stroke-width: 7;
+    }
+    .ring-progress {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 7;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 450ms cubic-bezier(0.32, 0.72, 0, 1), stroke 250ms ease;
+    }
+    .ring-center {
+      position: relative;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
     }
     .clock {
-      margin: 14px 0 14px;
-      font-size: 42px;
+      font-size: 38px;
       font-weight: 600;
       letter-spacing: -0.04em;
       font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+    .sub-status {
+      font-size: 10.5px;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .task-input {
+      width: 100%;
+      border: 1px solid var(--border);
+      background: var(--card);
+      border-radius: 11px;
+      padding: 8px 11px;
+      font-size: 12px;
+      color: var(--text);
+      outline: none;
       text-align: center;
-      color: #f4f4f5;
+      transition: border-color 160ms ease;
+    }
+    .task-input::placeholder { color: #63636e; }
+    .task-input:focus { border-color: var(--accent); }
+    .presets {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card);
+      color: #d4d4d8;
+      transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+    }
+    button:hover { border-color: rgba(255, 255, 255, 0.22); color: #fff; }
+    button:active { transform: scale(0.97); }
+    .preset.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #fff;
     }
     .controls {
       display: flex;
       gap: 8px;
     }
-    button {
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 10px;
-      padding: 8px 14px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: opacity 0.15s ease, border-color 0.15s ease;
-      background: #1a1a1f;
-      color: #e4e4e7;
-    }
-    button:hover { border-color: rgba(255, 255, 255, 0.22); }
     .primary {
+      flex: 1;
       background: #f4f4f5;
       color: #09090b;
       border-color: #f4f4f5;
-      flex: 1;
+      padding: 10px 14px;
+      font-size: 12.5px;
     }
-    .presets {
-      margin-top: 10px;
-      display: flex;
-      gap: 6px;
-    }
-    .preset {
-      flex: 1;
-      padding: 5px 8px;
-      font-size: 11px;
-      font-weight: 500;
-      border-radius: 8px;
-      background: transparent;
-      border-color: rgba(255, 255, 255, 0.07);
-      color: #8b8b94;
-    }
-    .preset.active {
-      background: rgba(255, 255, 255, 0.09);
-      border-color: rgba(255, 255, 255, 0.16);
-      color: #f4f4f5;
+    .primary:hover { background: #fff; color: #09090b; }
+    .island-btn {
+      padding: 10px 12px;
+      color: var(--accent);
+      border-color: var(--accent-soft);
     }
   </style>
 </head>
 <body>
-  <div class="top">
-    <span class="mode-pill"><span id="dot" class="dot"></span><span id="modeLabel">Focus</span></span>
-    <span id="sessions" class="sessions">今日 0 轮</span>
+  <div class="header">
+    <span class="pill"><span id="dot" class="dot"></span><span id="modeLabel">专注</span></span>
+    <span id="sessions" class="stats">今日 0 轮 · 0m</span>
   </div>
-  <div id="clock" class="clock">25:00</div>
+
+  <div class="ring-wrap">
+    <svg class="ring-svg" width="174" height="174" viewBox="0 0 174 174">
+      <circle class="ring-track" cx="87" cy="87" r="78" />
+      <circle id="ringProgress" class="ring-progress" cx="87" cy="87" r="78" />
+    </svg>
+    <div class="ring-center">
+      <div id="clock" class="clock">25:00</div>
+      <div id="subStatus" class="sub-status">READY</div>
+    </div>
+  </div>
+
+  <input id="taskInput" class="task-input" type="text" maxlength="40" placeholder="专注目标（同步到灵动岛）" />
+
+  <div class="presets">
+    <button class="preset" data-min="15" data-mode="focus" type="button">15m</button>
+    <button class="preset active" data-min="25" data-mode="focus" type="button">25m</button>
+    <button class="preset" data-min="45" data-mode="focus" type="button">45m</button>
+    <button class="preset" data-min="5" data-mode="break" type="button">5m 休</button>
+  </div>
+
   <div class="controls">
     <button id="toggleBtn" class="primary" type="button">开始专注</button>
     <button id="resetBtn" type="button">重置</button>
+    <button id="islandBtn" class="island-btn" type="button" title="唤出顶部灵动岛">岛</button>
   </div>
-  <div class="presets">
-    <button class="preset active" data-min="25" data-mode="focus" type="button">25m</button>
-    <button class="preset" data-min="50" data-mode="focus" type="button">50m</button>
-    <button class="preset" data-min="5" data-mode="break" type="button">5m Break</button>
-  </div>
+
   <script>
     (function () {
+      var sdk = window.JackYunDesktop;
+      var CIRCUMFERENCE = 2 * Math.PI * 78;
+      var lang = (new URLSearchParams(location.search).get('lang') === 'en') ? 'en' : 'zh';
       var mode = 'focus';
       var durationSec = 25 * 60;
       var remainingSec = durationSec;
       var running = false;
       var timer = null;
       var completed = 0;
+      var totalMinutes = 0;
 
       var clockEl = document.getElementById('clock');
       var modeLabel = document.getElementById('modeLabel');
+      var subStatus = document.getElementById('subStatus');
       var dotEl = document.getElementById('dot');
       var sessionsEl = document.getElementById('sessions');
       var toggleBtn = document.getElementById('toggleBtn');
       var resetBtn = document.getElementById('resetBtn');
+      var islandBtn = document.getElementById('islandBtn');
+      var taskInput = document.getElementById('taskInput');
+      var ringEl = document.getElementById('ringProgress');
       var presetBtns = Array.prototype.slice.call(document.querySelectorAll('.preset'));
+
+      ringEl.style.strokeDasharray = String(CIRCUMFERENCE);
 
       function fmt(sec) {
         var m = Math.floor(sec / 60);
@@ -137,26 +239,81 @@
         return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
       }
 
-      function syncPill() {
-        var label = fmt(remainingSec) + (mode === 'focus' ? ' Focus' : ' Break');
+      function playChime() {
         try {
-          window.parent.postMessage({ type: 'jackyun-widget-badge', text: label, running: running }, '*');
+          var Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          var ctx = new Ctx();
+          [523.25, 659.25, 783.99].forEach(function (freq, idx) {
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.0001, ctx.currentTime + idx * 0.14);
+            gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + idx * 0.14 + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + idx * 0.14 + 0.55);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + idx * 0.14);
+            osc.stop(ctx.currentTime + idx * 0.14 + 0.58);
+          });
         } catch (e) {}
       }
 
+      function syncIsland(summonNow) {
+        if (!sdk || !sdk.island) return;
+        if (!running) {
+          sdk.island.clear('pomodoro').catch(function () {});
+          return;
+        }
+        var pct = durationSec > 0 ? Math.round(((durationSec - remainingSec) / durationSec) * 100) : 0;
+        var task = (taskInput.value || '').trim();
+        var title = task || (mode === 'focus' ? (lang === 'en' ? 'Deep Focus' : '番茄专注') : (lang === 'en' ? 'Short Break' : '课间休息'));
+        sdk.island.publish({
+          source: 'pomodoro',
+          label: fmt(remainingSec) + ' · ' + title,
+          subtitle: mode === 'focus' ? (lang === 'en' ? 'Pomodoro Focus' : '番茄钟专注') : (lang === 'en' ? 'Break' : '短暂休息'),
+          pct: pct,
+          accent: mode === 'focus' ? '#fb7185' : '#34d399',
+          icon: 'timer',
+          path: '/plugins?open=pomodoro-focus',
+          summon: Boolean(summonNow),
+        }).catch(function () {});
+      }
+
       function render() {
+        var en = lang === 'en';
+        document.body.classList.toggle('break-mode', mode === 'break');
         clockEl.textContent = fmt(remainingSec);
-        modeLabel.textContent = mode === 'focus' ? 'Focus' : 'Break';
+        modeLabel.textContent = mode === 'focus' ? (en ? 'Focus' : '专注') : (en ? 'Break' : '休息');
+        subStatus.textContent = running ? (en ? 'IN PROGRESS' : '计时中') : (en ? 'READY' : '就绪');
         dotEl.className = 'dot' + (running ? ' active' : '');
-        toggleBtn.textContent = running ? '暂停' : (mode === 'focus' ? '开始专注' : '开始休息');
-        sessionsEl.textContent = '今日 ' + completed + ' 轮';
-        syncPill();
+        toggleBtn.textContent = running
+          ? (en ? 'Pause' : '暂停')
+          : (mode === 'focus' ? (en ? 'Start Focus' : '开始专注') : (en ? 'Start Break' : '开始休息'));
+        resetBtn.textContent = en ? 'Reset' : '重置';
+        islandBtn.textContent = en ? 'Island' : '灵动岛';
+        taskInput.placeholder = en ? 'Focus goal (syncs to Island)' : '专注目标（同步到灵动岛）';
+        sessionsEl.textContent = en
+          ? ('Today ' + completed + ' · ' + totalMinutes + 'm')
+          : ('今日 ' + completed + ' 轮 · ' + totalMinutes + 'm');
+
+        var progress = durationSec > 0 ? (durationSec - remainingSec) / durationSec : 0;
+        ringEl.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, progress))));
+
+        try {
+          window.parent.postMessage({
+            type: 'jackyun-widget-badge',
+            text: fmt(remainingSec) + (mode === 'focus' ? ' Focus' : ' Break'),
+            running: running,
+          }, '*');
+        } catch (e) {}
       }
 
       function saveStats() {
-        if (window.JackYunDesktop && window.JackYunDesktop.storage) {
+        if (sdk && sdk.storage) {
           var key = 'focus-' + new Date().toISOString().slice(0, 10);
-          window.JackYunDesktop.storage.set(key, { completed: completed, updatedAt: Date.now() }).catch(function () {});
+          sdk.storage.set(key, { completed: completed, totalMinutes: totalMinutes, updatedAt: Date.now() }).catch(function () {});
         }
       }
 
@@ -164,22 +321,38 @@
         if (remainingSec > 0) {
           remainingSec -= 1;
           render();
+          if (remainingSec % 5 === 0 || remainingSec <= 10) syncIsland(false);
           return;
         }
         clearInterval(timer);
         timer = null;
         running = false;
+        playChime();
         if (mode === 'focus') {
           completed += 1;
+          totalMinutes += Math.round(durationSec / 60);
           saveStats();
+          if (sdk && sdk.system && sdk.system.notify) {
+            sdk.system.notify(
+              lang === 'en' ? 'Pomodoro Complete' : '番茄专注已完成',
+              lang === 'en' ? 'Great session! Time for a 5-minute break.' : '太棒了！已完成一轮专注，休息 5 分钟吧。'
+            ).catch(function () {});
+          }
           mode = 'break';
           durationSec = 5 * 60;
           remainingSec = durationSec;
         } else {
+          if (sdk && sdk.system && sdk.system.notify) {
+            sdk.system.notify(
+              lang === 'en' ? 'Break Finished' : '休息结束',
+              lang === 'en' ? 'Ready for the next focus block.' : '准备好开始下一轮专注了。'
+            ).catch(function () {});
+          }
           mode = 'focus';
           durationSec = 25 * 60;
           remainingSec = durationSec;
         }
+        syncIsland(false);
         render();
       }
 
@@ -188,9 +361,11 @@
           clearInterval(timer);
           timer = null;
           running = false;
+          syncIsland(false);
         } else {
           running = true;
           timer = setInterval(tick, 1000);
+          syncIsland(true);
         }
         render();
       });
@@ -200,7 +375,12 @@
         timer = null;
         running = false;
         remainingSec = durationSec;
+        syncIsland(false);
         render();
+      });
+
+      islandBtn.addEventListener('click', function () {
+        if (sdk && sdk.island) sdk.island.summon().catch(function () {});
       });
 
       presetBtns.forEach(function (btn) {
@@ -212,19 +392,33 @@
           durationSec = Number(btn.getAttribute('data-min') || 25) * 60;
           remainingSec = durationSec;
           presetBtns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+          syncIsland(false);
           render();
         });
       });
 
-      if (window.JackYunDesktop && window.JackYunDesktop.storage) {
+      if (sdk && sdk.i18n && sdk.i18n.onChange) {
+        sdk.i18n.onChange(function (nextLang) {
+          lang = nextLang === 'en' ? 'en' : 'zh';
+          render();
+        });
+      }
+
+      if (sdk && sdk.storage) {
         var todayKey = 'focus-' + new Date().toISOString().slice(0, 10);
-        window.JackYunDesktop.storage.get(todayKey).then(function (res) {
-          if (res && res.value && typeof res.value.completed === 'number') {
-            completed = res.value.completed;
+        sdk.storage.get(todayKey).then(function (res) {
+          if (res && res.value) {
+            if (typeof res.value.completed === 'number') completed = res.value.completed;
+            if (typeof res.value.totalMinutes === 'number') totalMinutes = res.value.totalMinutes;
             render();
           }
         }).catch(function () {});
       }
+
+      window.addEventListener('beforeunload', function () {
+        if (sdk && sdk.island) sdk.island.clear('pomodoro').catch(function () {});
+      });
+
       render();
     })();
   </script>

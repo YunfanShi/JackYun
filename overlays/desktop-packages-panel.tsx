@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLanguage } from '@/components/language-provider';
 
 type InstalledPackage = {
   id: string;
@@ -80,12 +81,23 @@ function buildSandboxedSrcDoc(rawHtml: string, sdkScript: string): string {
 }
 
 export default function DesktopPackagesPanel() {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [overview, setOverview] = useState<PackageOverview | null>(null);
   const [sourcePath, setSourcePath] = useState('');
   const [pkgPreview, setPkgPreview] = useState<PackagePreview | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
+  const [remoteInfo, setRemoteInfo] = useState<{
+    tagName?: string;
+    releaseVersion?: string;
+    releaseNotes?: string;
+    htmlUrl?: string | null;
+    coreUpdateAvailable?: boolean;
+    coreAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
+    portalAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
+  } | null>(null);
   const [activeModule, setActiveModule] = useState<ActiveModuleState | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -101,9 +113,9 @@ export default function DesktopPackagesPanel() {
 
   useEffect(() => {
     void refresh().catch((error: unknown) => {
-      setMessage(error instanceof Error ? error.message : '读取软件包信息失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Failed to load package info' : '读取软件包信息失败'));
     });
-  }, [refresh]);
+  }, [refresh, isEn]);
 
   // Strict postMessage capability bridge for the opaque-origin (no allow-same-origin) module iframe
   useEffect(() => {
@@ -132,6 +144,12 @@ export default function DesktopPackagesPanel() {
             });
           } else if (msg.channel === 'lan') {
             response = await fetch(`/__desktop/v1/modules/${currentModuleId}/lan`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(msg.body || {}),
+            });
+          } else if (msg.channel === 'ai' || msg.channel === 'power' || msg.channel === 'backend') {
+            response = await fetch(`/__desktop/v1/modules/${encodeURIComponent(currentModuleId)}/${msg.channel}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(msg.body || {}),
@@ -179,8 +197,8 @@ export default function DesktopPackagesPanel() {
     setMessage('');
     try {
       const [htmlRes, sdkRes] = await Promise.all([fetch(pkg.mountUrl), fetch('/__desktop/v1/sdk.js')]);
-      if (!htmlRes.ok) throw new Error('无法加载模块界面资源');
-      if (!sdkRes.ok) throw new Error('无法加载桌面扩展 SDK');
+      if (!htmlRes.ok) throw new Error(isEn ? 'Unable to load module UI assets' : '无法加载模块界面资源');
+      if (!sdkRes.ok) throw new Error(isEn ? 'Unable to load Desktop extension SDK' : '无法加载桌面扩展 SDK');
       const [rawHtml, sdkScript] = await Promise.all([htmlRes.text(), sdkRes.text()]);
       setActiveModule({
         id: pkg.id,
@@ -189,7 +207,7 @@ export default function DesktopPackagesPanel() {
         srcDoc: buildSandboxedSrcDoc(rawHtml, sdkScript),
       });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '打开模块失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Failed to open module' : '打开模块失败'));
     } finally {
       setBusy(false);
     }
@@ -203,9 +221,9 @@ export default function DesktopPackagesPanel() {
       const next = !overview.securityPolicy.requireSignature;
       await callPackages({ action: 'set-security-policy', requireSignature: next });
       await refresh();
-      setMessage(next ? '已开启严格签名模式：未通过 Ed25519 验签的软件包将被拒绝安装。' : '已切换为开发预览模式：允许安装本地未签名包。');
+      setMessage(next ? (isEn ? 'Strict signature verification enabled.' : '已开启严格签名模式：未通过 Ed25519 验签的软件包将被拒绝安装。') : (isEn ? 'Developer preview mode enabled (unsigned packages allowed).' : '已切换为开发预览模式：允许安装本地未签名包。'));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '更新安全策略失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Failed to update security policy' : '更新安全策略失败'));
     } finally {
       setBusy(false);
     }
@@ -213,7 +231,7 @@ export default function DesktopPackagesPanel() {
 
   async function handlePreview() {
     if (!sourcePath.trim()) {
-      setMessage('请输入本地软件包目录路径（包含 manifest.json）。');
+      setMessage(isEn ? 'Enter a local package directory path (containing manifest.json).' : '请输入本地软件包目录路径（包含 manifest.json）。');
       return;
     }
     setBusy(true);
@@ -222,42 +240,70 @@ export default function DesktopPackagesPanel() {
     try {
       const res = await callPackages<PackagePreview>({ action: 'preview', sourcePath: sourcePath.trim() });
       setPkgPreview(res);
-      setMessage(res.canInstall ? '预校验通过，请核对权限与签名状态后确认安装。' : '该软件包未通过兼容性、完整性或签名检查，已阻止安装。');
+      setMessage(res.canInstall ? (isEn ? 'Pre-check passed. Review permissions and signature before installing.' : '预校验通过，请核对权限与签名状态后确认安装。') : (isEn ? 'Package failed compatibility, integrity, or signature checks.' : '该软件包未通过兼容性、完整性或签名检查，已阻止安装。'));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '预览失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Preview failed' : '预览失败'));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleClearCacheAndReload() {
+    setBusy(true);
+    setMessage(isEn ? 'Clearing stale caches and reloading…' : '正在清理旧页面缓存并强制刷新到最新版本…');
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => !k.toLowerCase().includes('transformers'))
+            .map((k) => caches.delete(k)),
+        );
+      }
+      window.location.reload();
+    } catch {
+      window.location.reload();
     }
   }
 
   async function handleCheckRemote() {
     setBusy(true);
     setMessage('');
+    setRemoteInfo(null);
     try {
       const res = await callPackages<{
         ok: boolean;
         offline?: boolean;
         hasRelease?: boolean;
         tagName?: string;
+        releaseVersion?: string;
+        releaseNotes?: string;
+        htmlUrl?: string | null;
         coreUpdateAvailable?: boolean;
-        portalAssets?: Array<{ name: string }>;
+        coreAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
+        portalAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
         moduleAssets?: Array<{ name: string }>;
         message?: string;
         error?: string;
       }>({ action: 'check-remote-updates' });
       if (!res.ok) {
-        setMessage(res.error || (res.offline ? '当前处于离线状态，无法检查远程更新。' : '检查远程更新失败'));
+        setMessage(res.error || (res.offline ? (isEn ? 'Offline: cannot check remote updates.' : '当前处于离线状态，无法检查远程更新。') : (isEn ? 'Failed to check remote updates' : '检查远程更新失败')));
       } else if (!res.hasRelease) {
-        setMessage(res.message || '远程仓库尚未发布正式 Release。');
+        setMessage(res.message || (isEn ? 'No official release published yet.' : '远程仓库尚未发布正式 Release。'));
       } else {
+        setRemoteInfo(res);
         setMessage(
-          `发现远端版本 ${res.tagName}：` +
-            `${res.coreUpdateAvailable ? '桌面核心有更新（需重启应用）' : '桌面核心已是最新'}；` +
-            `网页包资产 ${res.portalAssets?.length ?? 0} 个，模块资产 ${res.moduleAssets?.length ?? 0} 个。`,
+          isEn
+            ? `Found release ${res.tagName}: ${res.coreUpdateAvailable ? 'Desktop update available' : 'Desktop client is up to date'}; ${res.portalAssets?.length ?? 0} portal asset(s), ${res.moduleAssets?.length ?? 0} module(s).`
+            : `发现远端版本 ${res.tagName}：${res.coreUpdateAvailable ? '桌面客户端有新版本可下载' : '桌面客户端已是最新版本'}；网页包 ${res.portalAssets?.length ?? 0} 个，模块 ${res.moduleAssets?.length ?? 0} 个。`,
         );
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '检查远程更新失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Failed to check remote updates' : '检查远程更新失败'));
     } finally {
       setBusy(false);
     }
@@ -265,7 +311,7 @@ export default function DesktopPackagesPanel() {
 
   async function handleInstall() {
     if (!sourcePath.trim()) {
-      setMessage('请输入本地软件包目录路径（包含 manifest.json）。');
+      setMessage(isEn ? 'Enter a local package directory path (containing manifest.json).' : '请输入本地软件包目录路径（包含 manifest.json）。');
       return;
     }
     setBusy(true);
@@ -282,12 +328,20 @@ export default function DesktopPackagesPanel() {
       await refresh();
       if (res.restartRequired) {
         setRestartPending(true);
-        setMessage(`已安装网页更新包 ${res.id} v${res.version}，点击“重启网页服务”生效（桌面窗口保持运行，用户数据不受影响）。`);
+        setMessage(
+          isEn
+            ? `Installed UI bundle ${res.id} v${res.version}. Click "Restart Local UI Service" to apply (window stays open, local data untouched).`
+            : `已安装界面更新包 ${res.id} v${res.version}，点击“重启本地界面服务”生效（桌面窗口保持运行，用户数据不受影响）。`,
+        );
       } else {
-        setMessage(`已安装本地模块 ${res.id} v${res.version}${res.previous ? `（原版本 v${res.previous} 已保留）` : ''}。`);
+        setMessage(
+          isEn
+            ? `Installed local module ${res.id} v${res.version}${res.previous ? ` (previous v${res.previous} kept)` : ''}.`
+            : `已安装本地模块 ${res.id} v${res.version}${res.previous ? `（原版本 v${res.previous} 已保留）` : ''}。`,
+        );
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '安装失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Installation failed' : '安装失败'));
     } finally {
       setBusy(false);
     }
@@ -299,9 +353,9 @@ export default function DesktopPackagesPanel() {
     try {
       await callPackages({ action: 'toggle', id: pkg.id, enabled: !pkg.enabled });
       await refresh();
-      setMessage(`${pkg.id} 已${pkg.enabled ? '停用' : '启用'}。`);
+      setMessage(isEn ? `${pkg.id} ${pkg.enabled ? 'disabled' : 'enabled'}.` : `${pkg.id} 已${pkg.enabled ? '停用' : '启用'}。`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '状态切换失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Failed to toggle status' : '状态切换失败'));
     } finally {
       setBusy(false);
     }
@@ -318,12 +372,12 @@ export default function DesktopPackagesPanel() {
       await refresh();
       if (res.restartRequired) {
         setRestartPending(true);
-        setMessage(`已回退网页包至 v${res.active}，点击“重启网页服务”立即生效。`);
+        setMessage(isEn ? `Rolled back UI bundle to v${res.active}. Click "Restart Local UI Service" to apply.` : `已回退界面包至 v${res.active}，点击“重启本地界面服务”立即生效。`);
       } else {
-        setMessage(`已将 ${pkg.id} 回退到 v${res.active}。`);
+        setMessage(isEn ? `Rolled back ${pkg.id} to v${res.active}.` : `已将 ${pkg.id} 回退到 v${res.active}。`);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '回退失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Rollback failed' : '回退失败'));
     } finally {
       setBusy(false);
     }
@@ -336,14 +390,14 @@ export default function DesktopPackagesPanel() {
       if (pkg.id === 'jackyun-portal') {
         await callPackages({ action: 'reset-portal' });
         setRestartPending(true);
-        setMessage('已重置为随应用内置的网页版本，点击“重启网页服务”生效。');
+        setMessage(isEn ? 'Reset to bundled app UI build. Click "Restart Local UI Service" to apply.' : '已恢复为应用内置界面版本，点击“重启本地界面服务”生效。');
       } else {
         await callPackages({ action: 'uninstall', id: pkg.id });
-        setMessage(`已卸载 ${pkg.id}（个人学习数据与图片未受影响）。`);
+        setMessage(isEn ? `Uninstalled ${pkg.id} (personal study data and images were kept).` : `已卸载 ${pkg.id}（个人学习数据与图片未受影响）。`);
       }
       await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '卸载失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Uninstall failed' : '卸载失败'));
     } finally {
       setBusy(false);
     }
@@ -351,44 +405,107 @@ export default function DesktopPackagesPanel() {
 
   async function handleRestartPortal() {
     setBusy(true);
-    setMessage('正在重启本地网页服务，桌面窗口将自动刷新...');
+    setMessage(isEn ? 'Restarting local UI service; the desktop window will reload automatically…' : '正在重启本地界面服务，桌面窗口将自动刷新…');
     try {
       await callPackages({ action: 'restart-portal' });
     } catch (error) {
       setBusy(false);
-      setMessage(error instanceof Error ? error.message : '重启请求失败');
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Restart request failed' : '重启请求失败'));
     }
   }
 
   return (
     <div className="mt-4 rounded-xl border border-[var(--card-border)] p-4">
-      <h3 className="font-semibold">软件安装、独立更新与沙箱扩展</h3>
-      <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-        支持安装前清单/权限预览、Ed25519 验签策略、GitHub Releases 远程检查与空源沙箱模块运行；更新、回退与卸载均不触碰个人数据。
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-semibold">{isEn ? 'App Updates, Cache & Sandboxed Extensions' : '客户端更新、缓存与沙箱扩展'}</h3>
+          <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+            {isEn
+              ? 'Legacy PWA SW cache is disabled on Desktop (updates apply on 1st launch). Check GitHub Releases, preview changelogs, or clear cache.'
+              : '已禁用桌面端 PWA 旧缓存（更新后一次重启即生效）；支持 GitHub Releases 检查、更新日志预览与一键清缓存热重载。'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleCheckRemote()}
+            className="rounded-xl bg-[var(--brand)] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:text-[#202124]"
+          >
+            {busy ? (isEn ? 'Checking…' : '检查中…') : (isEn ? 'Check for Updates' : '检查客户端更新')}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleClearCacheAndReload()}
+            className="rounded-xl border border-[var(--card-border)] px-3 py-1.5 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            {isEn ? 'Clear Cache & Reload' : '清缓存并热重载'}
+          </button>
+        </div>
+      </div>
+
+      {remoteInfo && (
+        <div className="mt-3 space-y-2 rounded-xl border border-[var(--brand)]/35 bg-[var(--brand)]/5 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-sm">
+              {isEn ? `Remote ${remoteInfo.tagName}` : `远端版本 ${remoteInfo.tagName}`}
+              {remoteInfo.coreUpdateAvailable ? (isEn ? ' · Update available' : ' · 有新版本可用') : (isEn ? ' · Up to date' : ' · 已是最新')}
+            </strong>
+            <div className="flex flex-wrap gap-2">
+              {remoteInfo.coreAssets?.map((asset) => (
+                <a
+                  key={asset.name}
+                  href={asset.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg bg-[var(--brand)] px-2.5 py-1 font-semibold text-white dark:text-[#202124]"
+                >
+                  {isEn ? `Download ${asset.name}` : `下载 ${asset.name}`}
+                </a>
+              ))}
+              {remoteInfo.htmlUrl && (
+                <a
+                  href={remoteInfo.htmlUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg border border-[var(--card-border)] px-2.5 py-1 font-semibold hover:underline"
+                >
+                  {isEn ? 'View Release ↗' : '查看 Release 页面 ↗'}
+                </a>
+              )}
+            </div>
+          </div>
+          {remoteInfo.releaseNotes && (
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[var(--background)] p-2.5 font-sans text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+              {remoteInfo.releaseNotes}
+            </pre>
+          )}
+        </div>
+      )}
 
       {overview && (
         <dl className="mt-3 space-y-1 text-xs text-[var(--muted-foreground)]">
           <div className="flex justify-between gap-4">
-            <dt>当前运行网页来源</dt>
-            <dd>{overview.portalSource === 'bundled' ? '内置网页构建' : overview.portalSource}</dd>
+            <dt>{isEn ? 'Active UI Bundle Source' : '当前界面包来源'}</dt>
+            <dd>{overview.portalSource === 'bundled' ? (isEn ? 'Bundled App Build' : '应用内置版本') : overview.portalSource}</dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt>桌面核心版本</dt>
+            <dt>{isEn ? 'Desktop Core Version' : '桌面核心版本'}</dt>
             <dd>v{overview.desktopVersion}</dd>
           </div>
           {overview.securityPolicy && (
             <div className="flex items-center justify-between gap-4">
-              <dt>Ed25519 签名策略（可信公钥 {overview.securityPolicy.trustedKeyIds.length} 个）</dt>
+              <dt>{isEn ? `Ed25519 Policy (${overview.securityPolicy.trustedKeyIds.length} trusted key(s))` : `Ed25519 签名策略（可信公钥 ${overview.securityPolicy.trustedKeyIds.length} 个）`}</dt>
               <dd className="flex items-center gap-2">
-                <span>{overview.securityPolicy.requireSignature ? '严格验签' : '开发模式（允许未签名）'}</span>
+                <span>{overview.securityPolicy.requireSignature ? (isEn ? 'Strict Verification' : '严格验签') : (isEn ? 'Dev Mode (Unsigned Allowed)' : '开发模式（允许未签名）')}</span>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleToggleSignaturePolicy()}
                   className="rounded border border-[var(--card-border)] px-2 py-0.5 text-xs"
                 >
-                  {overview.securityPolicy.requireSignature ? '切回开发模式' : '开启严格验签'}
+                  {overview.securityPolicy.requireSignature ? (isEn ? 'Switch to Dev' : '切回开发模式') : (isEn ? 'Enable Strict' : '开启严格验签')}
                 </button>
               </dd>
             </div>
@@ -407,7 +524,7 @@ export default function DesktopPackagesPanel() {
           type="text"
           value={sourcePath}
           onChange={(e) => setSourcePath(e.target.value)}
-          placeholder="输入本地软件包目录路径（含 manifest.json）"
+          placeholder={isEn ? 'Local package directory path (with manifest.json)' : '输入本地软件包目录路径（含 manifest.json）'}
           className="flex-1 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]"
           disabled={busy}
         />
@@ -417,7 +534,7 @@ export default function DesktopPackagesPanel() {
           onClick={() => void handlePreview()}
           className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm"
         >
-          预览清单与权限
+          {isEn ? 'Preview Manifest' : '预览清单与权限'}
         </button>
         <button
           type="button"
@@ -425,20 +542,32 @@ export default function DesktopPackagesPanel() {
           onClick={() => void handleCheckRemote()}
           className="rounded-lg border border-[var(--card-border)] px-3 py-2 text-sm"
         >
-          检查远程更新
+          {isEn ? 'Check Remote' : '检查远程更新'}
         </button>
       </div>
 
       {pkgPreview && (
         <div className="mt-3 rounded-lg border border-[var(--card-border)] p-3 text-xs">
           <div className="font-semibold text-[var(--foreground)]">
-            安装前预览：{pkgPreview.name} ({pkgPreview.id} · v{pkgPreview.version})
+            {isEn ? `Pre-Install Preview: ${pkgPreview.name} (${pkgPreview.id} · v${pkgPreview.version})` : `安装前预览：${pkgPreview.name} (${pkgPreview.id} · v${pkgPreview.version})`}
           </div>
           <ul className="mt-1 space-y-1 text-[var(--muted-foreground)]">
-            <li>类型：{pkgPreview.kind === 'portal' ? '网页主包' : '功能模块'} · 文件数：{pkgPreview.fileCount}{pkgPreview.installedVersion ? ` · 当前已装 v${pkgPreview.installedVersion}` : ' · 全新安装'}</li>
-            <li>声明权限：{pkgPreview.permissions.length > 0 ? pkgPreview.permissions.join(', ') : '无特殊权限'}</li>
-            <li>兼容性与校验：{pkgPreview.compatible ? '兼容' : `不兼容(${pkgPreview.compatibilityError})`} · {pkgPreview.filesValid ? 'SHA-256 通过' : `文件校验失败(${pkgPreview.fileError})`}</li>
-            <li>签名状态：{pkgPreview.signature.verified ? `已通过 Ed25519 验签 (${pkgPreview.signature.keyId})` : `${pkgPreview.signature.reason}${pkgPreview.signatureAllowed ? '（开发模式允许）' : '（当前安全策略拒绝安装）'}`}</li>
+            <li>
+              {isEn
+                ? `Type: ${pkgPreview.kind === 'portal' ? 'UI Bundle' : 'Module'} · Files: ${pkgPreview.fileCount}${pkgPreview.installedVersion ? ` · Installed: v${pkgPreview.installedVersion}` : ' · Fresh install'}`
+                : `类型：${pkgPreview.kind === 'portal' ? '应用界面包' : '功能模块'} · 文件数：${pkgPreview.fileCount}${pkgPreview.installedVersion ? ` · 当前已装 v${pkgPreview.installedVersion}` : ' · 全新安装'}`}
+            </li>
+            <li>{isEn ? 'Permissions: ' : '声明权限：'}{pkgPreview.permissions.length > 0 ? pkgPreview.permissions.join(', ') : (isEn ? 'None' : '无特殊权限')}</li>
+            <li>
+              {isEn ? 'Integrity: ' : '兼容性与校验：'}
+              {pkgPreview.compatible ? (isEn ? 'Compatible' : '兼容') : (isEn ? `Incompatible (${pkgPreview.compatibilityError})` : `不兼容(${pkgPreview.compatibilityError})`)} · {pkgPreview.filesValid ? (isEn ? 'SHA-256 OK' : 'SHA-256 通过') : (isEn ? `Hash mismatch (${pkgPreview.fileError})` : `文件校验失败(${pkgPreview.fileError})`)}
+            </li>
+            <li>
+              {isEn ? 'Signature: ' : '签名状态：'}
+              {pkgPreview.signature.verified
+                ? (isEn ? `Ed25519 Verified (${pkgPreview.signature.keyId})` : `已通过 Ed25519 验签 (${pkgPreview.signature.keyId})`)
+                : `${pkgPreview.signature.reason}${pkgPreview.signatureAllowed ? (isEn ? ' (Allowed in Dev Mode)' : '（开发模式允许）') : (isEn ? ' (Blocked by policy)' : '（当前安全策略拒绝安装）')}`}
+            </li>
           </ul>
           <div className="mt-2 flex gap-2">
             <button
@@ -447,7 +576,7 @@ export default function DesktopPackagesPanel() {
               onClick={() => void handleInstall()}
               className="rounded-lg bg-[#4285F4] px-3 py-1.5 text-white disabled:opacity-50"
             >
-              确认安装 / 更新
+              {isEn ? 'Confirm Install / Update' : '确认安装 / 更新'}
             </button>
             <button
               type="button"
@@ -455,7 +584,7 @@ export default function DesktopPackagesPanel() {
               onClick={() => setPkgPreview(null)}
               className="rounded-lg border border-[var(--card-border)] px-3 py-1.5"
             >
-              取消
+              {isEn ? 'Cancel' : '取消'}
             </button>
           </div>
         </div>
@@ -469,7 +598,7 @@ export default function DesktopPackagesPanel() {
             onClick={() => void handleRestartPortal()}
             className="rounded-lg bg-[#4285F4] px-3 py-2 text-sm text-white"
           >
-            重启网页服务并刷新
+            {isEn ? 'Restart Local UI Service & Reload' : '重启本地界面服务并刷新'}
           </button>
         </div>
       )}
@@ -495,11 +624,11 @@ export default function DesktopPackagesPanel() {
                   <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{pkg.description}</p>
                 )}
                 <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                  {pkg.kind === 'portal' ? '网页主包' : '功能模块'} · {pkg.enabled ? '已启用' : '已停用'}
-                  {pkg.trust === 'verified' ? ` · 已验签(${pkg.signerKeyId || 'trusted'})` : ' · 开发未签名'}
-                  {pkg.capabilities && pkg.capabilities.length > 0 ? ` · 能力: ${pkg.capabilities.join('/')}` : ''}
-                  {pkg.permissions && pkg.permissions.length > 0 ? ` · 权限: ${pkg.permissions.join(',')}` : ''}
-                  {pkg.previous ? ` · 可回退至 v${pkg.previous}` : ''}
+                  {pkg.kind === 'portal' ? (isEn ? 'UI Bundle' : '应用界面包') : (isEn ? 'Module' : '功能模块')} · {pkg.enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Disabled' : '已停用')}
+                  {pkg.trust === 'verified' ? (isEn ? ` · Verified (${pkg.signerKeyId || 'trusted'})` : ` · 已验签(${pkg.signerKeyId || 'trusted'})`) : (isEn ? ' · Unsigned Dev' : ' · 开发未签名')}
+                  {pkg.capabilities && pkg.capabilities.length > 0 ? ` · ${isEn ? 'Capabilities' : '能力'}: ${pkg.capabilities.join('/')}` : ''}
+                  {pkg.permissions && pkg.permissions.length > 0 ? ` · ${isEn ? 'Permissions' : '权限'}: ${pkg.permissions.join(',')}` : ''}
+                  {pkg.previous ? ` · ${isEn ? 'Rollback' : '可回退至'} v${pkg.previous}` : ''}
                 </div>
               </div>
               <div className="flex flex-wrap gap-2 text-xs">
@@ -510,7 +639,7 @@ export default function DesktopPackagesPanel() {
                     onClick={() => void openSandboxedModule(pkg)}
                     className="rounded-lg bg-[#4285F4] px-2.5 py-1 text-white"
                   >
-                    打开模块
+                    {isEn ? 'Open' : '打开模块'}
                   </button>
                 )}
                 {pkg.id !== 'jackyun-portal' && (
@@ -520,7 +649,7 @@ export default function DesktopPackagesPanel() {
                     onClick={() => void handleToggle(pkg)}
                     className="rounded-lg border border-[var(--card-border)] px-2.5 py-1"
                   >
-                    {pkg.enabled ? '停用' : '启用'}
+                    {pkg.enabled ? (isEn ? 'Disable' : '停用') : (isEn ? 'Enable' : '启用')}
                   </button>
                 )}
                 {pkg.previous && (
@@ -530,7 +659,7 @@ export default function DesktopPackagesPanel() {
                     onClick={() => void handleRollback(pkg)}
                     className="rounded-lg border border-[var(--card-border)] px-2.5 py-1"
                   >
-                    回退 v{pkg.previous}
+                    {isEn ? `Rollback v${pkg.previous}` : `回退 v${pkg.previous}`}
                   </button>
                 )}
                 <button
@@ -539,7 +668,7 @@ export default function DesktopPackagesPanel() {
                   onClick={() => void handleUninstall(pkg)}
                   className="rounded-lg border border-[var(--card-border)] px-2.5 py-1"
                 >
-                  {pkg.id === 'jackyun-portal' ? '恢复内置版' : '卸载'}
+                  {pkg.id === 'jackyun-portal' ? (isEn ? 'Reset Built-in' : '恢复内置版') : (isEn ? 'Uninstall' : '卸载')}
                 </button>
               </div>
             </li>
@@ -551,14 +680,14 @@ export default function DesktopPackagesPanel() {
         <div className="mt-4 rounded-xl border border-[var(--card-border)] p-3">
           <div className="flex items-center justify-between gap-2 pb-2">
             <span className="text-sm font-medium text-[var(--foreground)]">
-              运行中沙箱模块：{activeModule.name} (v{activeModule.version})
+              {isEn ? `Running Sandboxed Module: ${activeModule.name} (v${activeModule.version})` : `运行中沙箱模块：${activeModule.name} (v${activeModule.version})`}
             </span>
             <button
               type="button"
               onClick={() => setActiveModule(null)}
               className="rounded-lg border border-[var(--card-border)] px-2.5 py-1 text-xs"
             >
-              关闭模块窗口
+              {isEn ? 'Close' : '关闭模块窗口'}
             </button>
           </div>
           <iframe

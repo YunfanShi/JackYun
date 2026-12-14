@@ -1,11 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import DesktopPluginSdkFrame, { type DesktopPluginRecord } from '@/components/layout/desktop-plugin-sdk-frame';
 import { PLUGINS_CHANGED_EVENT } from '@/components/layout/desktop-plugin-host';
 import { useLanguage } from '@/components/language-provider';
 import { DESKTOP_I18N } from '@/lib/desktop-i18n';
+import DesktopMcpHub from '@/components/ai/desktop-mcp-hub';
 
 interface PluginBackendMeta {
   runtime: string;
@@ -39,7 +41,57 @@ interface CatalogEntry {
   enabled: boolean;
 }
 
-type ViewTab = 'installed' | 'discover' | 'creator';
+interface McpServerItem {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  enabled: boolean;
+  requiresNetwork?: boolean;
+  requiresApproval?: boolean;
+  description?: string;
+  status?: 'connected' | 'connecting' | 'error' | 'disconnected';
+  error?: string;
+  tools?: Array<{ name: string; description: string; inputSchema?: Record<string, unknown> }>;
+  stderrLogs?: string[];
+}
+
+interface McpPresetItem {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  requiresNetwork?: boolean;
+  requiresApproval?: boolean;
+  description: string;
+  note?: string;
+}
+
+interface HarnessToolItem {
+  name: string;
+  description: string;
+  owner?: string;
+  access?: 'read' | 'write';
+  requiresNetwork?: boolean;
+  parameters?: Record<string, unknown>;
+}
+
+interface PromptSkillItem {
+  id: string;
+  name: string;
+  command: string;
+  description: string;
+  category: string;
+  enabled: boolean;
+  body: string;
+  updatedAt?: string;
+}
+
+type ViewTab = 'harness' | 'skills' | 'extensions' | 'creator';
 type CategoryFilter = 'all' | 'study' | 'ai' | 'backend' | 'lan' | 'widget';
 
 function pluginIconName(id: string, uiIcon?: string, surface?: string) {
@@ -77,6 +129,9 @@ function runtimeTags(
   if (perms.includes('power-control')) tags.push(lang === 'en' ? 'macOS Keep Awake' : '原生防休眠');
   if (perms.includes('lan-sync')) tags.push(lang === 'en' ? 'Direct LAN Drop' : '局域网直连');
   if (perms.includes('read-cues')) tags.push(lang === 'en' ? 'SQLite Review Bank' : '本地错题库');
+  if (perms.includes('island-live')) tags.push(lang === 'en' ? 'Dynamic Island' : '灵动岛联动');
+  if (perms.includes('notes-vault')) tags.push(lang === 'en' ? 'Notes Vault' : '本地笔记库');
+  if (perms.includes('notifications')) tags.push(lang === 'en' ? 'macOS Notify' : '原生通知');
   if (tags.length === 0) tags.push(lang === 'en' ? 'Isolated Sandbox' : '独立沙箱');
   return tags;
 }
@@ -105,6 +160,7 @@ const CREATOR_TEMPLATES: Record<
     description: string;
     backendRuntime?: '' | 'python3' | 'node';
     backendCode?: string;
+    agentToolsJson?: string;
     html: string;
   }
 > = {
@@ -217,6 +273,96 @@ HTTPServer(("127.0.0.1", PORT), H).serve_forever()
 </body>
 </html>`,
   },
+  pythonAgentTool: {
+    labelZh: 'Python Sidecar + Agent 工具',
+    labelEn: 'Python Sidecar + Agent Tool',
+    surface: 'workspace',
+    icon: 'hub',
+    permissions: ['module-storage', 'native-backend'],
+    description: '同时为插件页面和 /ai Agent Harness 注册真实可调用工具的 Python 后端扩展。',
+    backendRuntime: 'python3',
+    agentToolsJson: JSON.stringify(
+      [
+        {
+          name: 'solve_quadratic',
+          description: '求解二次方程 ax^2 + bx + c = 0 的实数或复数根',
+          endpoint: '/tool',
+          requiresApproval: false,
+          parameters: {
+            type: 'object',
+            properties: {
+              a: { type: 'number', description: '二次项系数 a' },
+              b: { type: 'number', description: '一次项系数 b' },
+              c: { type: 'number', description: '常数项 c' },
+            },
+            required: ['a', 'b', 'c'],
+          },
+        },
+      ],
+      null,
+      2,
+    ),
+    backendCode: `import cmath, json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+PORT = int(os.environ.get("JACKYUN_PLUGIN_PORT", "0"))
+TOKEN = os.environ.get("JACKYUN_PLUGIN_TOKEN", "")
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *args): return
+    def _json(self, code, data):
+        b = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path == "/health": return self._json(200, {"ok": True})
+        self._json(404, {"error": "not found"})
+    def do_POST(self):
+        if TOKEN and self.headers.get("X-JackYun-Plugin-Token") != TOKEN:
+            return self._json(403, {"error": "forbidden"})
+        if self.path == "/tool":
+            length = int(self.headers.get("Content-Length", "0"))
+            args = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            a, b, c = float(args.get("a", 1)), float(args.get("b", 0)), float(args.get("c", 0))
+            if a == 0:
+                return self._json(200, {"error": "a cannot be 0"})
+            disc = b * b - 4 * a * c
+            r1 = (-b + cmath.sqrt(disc)) / (2 * a)
+            r2 = (-b - cmath.sqrt(disc)) / (2 * a)
+            return self._json(200, {"discriminant": disc, "roots": [str(r1), str(r2)]})
+        self._json(404, {"error": "not found"})
+
+HTTPServer(("127.0.0.1", PORT), H).serve_forever()
+`,
+    html: `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    body { margin: 0; padding: 28px; font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #f4f4f5; background: #09090b; }
+    button { border: 0; border-radius: 10px; padding: 10px 16px; background: #10b981; color: #09090b; font-weight: 600; cursor: pointer; }
+    pre { margin-top: 14px; padding: 14px; border-radius: 12px; background: #111113; border: 1px solid rgba(255,255,255,0.1); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h2 style="margin:0 0 8px;">Python Agent 工具插件</h2>
+  <p style="font-size:13px;color:#a1a1aa;">启用后，AI 对话「Agent 模式」将自动挂载此后端提供的 <code>solve_quadratic</code> 工具。</p>
+  <button id="test" type="button">本地测试 x^2 - 5x + 6 = 0</button>
+  <pre id="out">点击测试工具接口…</pre>
+  <script>
+    document.getElementById('test').onclick = function () {
+      window.JackYunDesktop.backend.fetch('/tool', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: 1, b: -5, c: 6 }) })
+        .then(function (r) { document.getElementById('out').textContent = JSON.stringify(r.data, null, 2); })
+        .catch(function (e) { document.getElementById('out').textContent = 'Error: ' + e.message; });
+    };
+  </script>
+</body>
+</html>`,
+  },
   workspace: {
     labelZh: '工作台工具',
     labelEn: 'Workspace Tool',
@@ -264,10 +410,18 @@ export default function PluginsPlatformPage() {
   const locale = lang === 'en' ? 'en' : 'zh';
   const t = DESKTOP_I18N[locale];
   const openId = searchParams.get('open');
-  const initialTab = (searchParams.get('tab') as ViewTab | null) || 'installed';
+  const rawTabParam = searchParams.get('tab');
 
-  const [tab, setTab] = useState<ViewTab>(
-    initialTab === 'discover' || initialTab === 'creator' ? initialTab : 'installed',
+  const resolveTabParam = (v: string | null): ViewTab => {
+    if (v === 'skills') return 'skills';
+    if (v === 'creator') return 'creator';
+    if (v === 'installed' || v === 'discover' || v === 'extensions') return 'extensions';
+    return 'harness';
+  };
+
+  const [tab, setTab] = useState<ViewTab>(() => resolveTabParam(rawTabParam));
+  const [extSection, setExtSection] = useState<'installed' | 'discover'>(
+    rawTabParam === 'discover' ? 'discover' : 'installed',
   );
   const [plugins, setPlugins] = useState<ExtendedPluginRecord[]>([]);
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
@@ -277,6 +431,34 @@ export default function PluginsPlatformPage() {
   const [notice, setNotice] = useState('');
   const [localPath, setLocalPath] = useState('');
 
+  // Harness Tools, MCP Hub & Skills State
+  const [harnessTools, setHarnessTools] = useState<HarnessToolItem[]>([]);
+  const [harnessPluginsCount, setHarnessPluginsCount] = useState(0);
+  const [mcpServers, setMcpServers] = useState<McpServerItem[]>([]);
+  const [mcpPresets, setMcpPresets] = useState<McpPresetItem[]>([]);
+  const [testingToolName, setTestingToolName] = useState<string | null>(null);
+  const [testingToolArgs, setTestingToolArgs] = useState('{}');
+  const [testingToolResult, setTestingToolResult] = useState('');
+  const [mcpFormOpen, setMcpFormOpen] = useState(false);
+  const [mcpImportOpen, setMcpImportOpen] = useState(false);
+  const [mcpImportJson, setMcpImportJson] = useState('{\n  "mcpServers": {\n    "sequential-thinking": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"]\n    }\n  }\n}');
+  const [mcpId, setMcpId] = useState('');
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio');
+  const [mcpCommand, setMcpCommand] = useState('npx');
+  const [mcpArgsText, setMcpArgsText] = useState('-y @modelcontextprotocol/server-sequential-thinking');
+  const [mcpUrl, setMcpUrl] = useState('http://127.0.0.1:8080/mcp');
+  const [mcpRequiresNetwork, setMcpRequiresNetwork] = useState(false);
+  const [mcpRequiresApproval, setMcpRequiresApproval] = useState(false);
+
+  const [skills, setSkills] = useState<PromptSkillItem[]>([]);
+  const [skillFormId, setSkillFormId] = useState('');
+  const [skillFormName, setSkillFormName] = useState('');
+  const [skillFormCmd, setSkillFormCmd] = useState('');
+  const [skillFormDesc, setSkillFormDesc] = useState('');
+  const [skillFormCategory, setSkillFormCategory] = useState('study');
+  const [skillFormBody, setSkillFormBody] = useState('');
+
   const [creatorTemplate, setCreatorTemplate] = useState<string>('widget');
   const [creatorId, setCreatorId] = useState('my-focus-counter');
   const [creatorName, setCreatorName] = useState('Daily Counter');
@@ -285,6 +467,7 @@ export default function PluginsPlatformPage() {
   const [creatorPerms, setCreatorPerms] = useState<string[]>(['module-storage']);
   const [creatorBackendRuntime, setCreatorBackendRuntime] = useState<'' | 'python3' | 'node'>('');
   const [creatorBackendCode, setCreatorBackendCode] = useState('');
+  const [creatorAgentToolsJson, setCreatorAgentToolsJson] = useState('');
   const [creatorHtml, setCreatorHtml] = useState(CREATOR_TEMPLATES.widget.html);
 
   const callApi = useCallback(async (payload: Record<string, unknown>) => {
@@ -298,15 +481,51 @@ export default function PluginsPlatformPage() {
     return data.result;
   }, []);
 
+  const callMcpApi = useCallback(async (payload: Record<string, unknown>) => {
+    const response = await fetch('/__desktop/v1/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'MCP 操作失败');
+    return data.result;
+  }, []);
+
+  const callSkillsApi = useCallback(async (payload: Record<string, unknown>) => {
+    const response = await fetch('/__desktop/v1/skills', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Skills 操作失败');
+    return data.result;
+  }, []);
+
   const refresh = useCallback(async () => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     try {
-      const [listRes, catalogRes] = await Promise.all([
+      const [listRes, catalogRes, harnessRes, mcpRes, skillsRes] = await Promise.all([
         callApi({ action: 'list' }),
         callApi({ action: 'catalog' }),
+        fetch('/__desktop/v1/harness', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+        fetch('/__desktop/v1/mcp', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+        fetch('/__desktop/v1/skills', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
       ]);
       setPlugins((listRes?.packages || []).filter((p: ExtendedPluginRecord) => p.kind === 'module'));
       setCatalog(catalogRes?.catalog || []);
+      if (harnessRes?.result) {
+        setHarnessTools(Array.isArray(harnessRes.result.tools) ? harnessRes.result.tools : []);
+        setHarnessPluginsCount(Array.isArray(harnessRes.result.plugins) ? harnessRes.result.plugins.length : 0);
+      }
+      if (mcpRes?.result) {
+        setMcpServers(Array.isArray(mcpRes.result.servers) ? mcpRes.result.servers : []);
+        setMcpPresets(Array.isArray(mcpRes.result.presets) ? mcpRes.result.presets : []);
+      }
+      if (skillsRes?.result && Array.isArray(skillsRes.result.skills)) {
+        setSkills(skillsRes.result.skills as PromptSkillItem[]);
+      }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Failed to load plugins');
     }
@@ -318,7 +537,11 @@ export default function PluginsPlatformPage() {
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
-    if (tabParam === 'installed' || tabParam === 'discover' || tabParam === 'creator') setTab(tabParam);
+    if (tabParam) {
+      setTab(resolveTabParam(tabParam));
+      if (tabParam === 'discover') setExtSection('discover');
+      if (tabParam === 'installed') setExtSection('installed');
+    }
   }, [searchParams]);
 
   const notifyChanged = () => {
@@ -421,10 +644,14 @@ export default function PluginsPlatformPage() {
     setCreatorDesc(tpl.description);
     setCreatorBackendRuntime(tpl.backendRuntime || '');
     setCreatorBackendCode(tpl.backendCode || '');
+    setCreatorAgentToolsJson(tpl.agentToolsJson || '');
     setCreatorHtml(tpl.html);
     if (key === 'pythonBackend') {
       setCreatorId('my-python-tool');
       setCreatorName('My Python Tool');
+    } else if (key === 'pythonAgentTool') {
+      setCreatorId('math-solver-agent');
+      setCreatorName('Math Solver Agent');
     }
   };
 
@@ -432,10 +659,97 @@ export default function PluginsPlatformPage() {
     setCreatorPerms((prev) => (prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]));
   };
 
+  const handleTestHarnessTool = async (name: string) => {
+    setBusy(true);
+    setTestingToolResult('');
+    try {
+      const parsedArgs = testingToolArgs.trim() ? JSON.parse(testingToolArgs) : {};
+      const res = await fetch('/__desktop/v1/harness', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'execute-tool', name, args: parsedArgs, sandboxMode: 'workspace-write' }),
+      });
+      const j = await res.json().catch(() => ({}));
+      setTestingToolResult(JSON.stringify(res.ok ? j.result : { error: j.error }, null, 2));
+    } catch (err) {
+      setTestingToolResult(err instanceof Error ? err.message : '调用失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMcpAction = async (payload: Record<string, unknown>, okMsg?: string) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      await callMcpApi(payload);
+      await refresh();
+      if (okMsg) setNotice(okMsg);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'MCP 操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveMcpServer = async () => {
+    await handleMcpAction(
+      {
+        action: 'upsert',
+        server: {
+          id: mcpId.trim() || mcpName.trim(),
+          name: mcpName.trim() || mcpId.trim(),
+          transport: mcpTransport,
+          command: mcpCommand.trim(),
+          args: mcpArgsText.split(/\s+/).filter(Boolean),
+          url: mcpUrl.trim(),
+          enabled: true,
+          requiresNetwork: mcpRequiresNetwork,
+          requiresApproval: mcpRequiresApproval,
+        },
+      },
+      '已保存 MCP 服务配置，点击「连接」即可动态挂载到 Agent Harness。',
+    );
+    setMcpFormOpen(false);
+    setMcpId('');
+    setMcpName('');
+  };
+
+  const handleSaveSkill = async () => {
+    setBusy(true);
+    setNotice('');
+    try {
+      await callSkillsApi({
+        action: 'upsert',
+        id: skillFormId.trim() || undefined,
+        name: skillFormName.trim(),
+        command: skillFormCmd.trim(),
+        description: skillFormDesc.trim(),
+        category: skillFormCategory.trim() || 'study',
+        body: skillFormBody.trim(),
+      });
+      await refresh();
+      setSkillFormId('');
+      setSkillFormName('');
+      setSkillFormCmd('');
+      setSkillFormDesc('');
+      setSkillFormBody('');
+      setNotice('已保存 Markdown Prompt 技能，可在 AI 对话输入 / 立即调用。');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '保存技能失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreatePlugin = async () => {
     setBusy(true);
     setNotice('');
     try {
+      let parsedAgentTools: unknown = undefined;
+      if (creatorBackendRuntime && creatorAgentToolsJson.trim()) {
+        parsedAgentTools = JSON.parse(creatorAgentToolsJson);
+      }
       const installed = await callApi({
         action: 'create-plugin',
         plugin: {
@@ -449,6 +763,7 @@ export default function PluginsPlatformPage() {
           ...(creatorBackendRuntime && creatorBackendCode.trim()
             ? { backend: { runtime: creatorBackendRuntime, code: creatorBackendCode } }
             : {}),
+          ...(Array.isArray(parsedAgentTools) ? { agentTools: parsedAgentTools } : {}),
         },
       });
       await refresh();
@@ -457,7 +772,8 @@ export default function PluginsPlatformPage() {
       if (creatorSurface === 'workspace') {
         router.push(`/plugins?open=${encodeURIComponent(installed.id)}`);
       } else {
-        setTab('installed');
+        setTab('extensions');
+        setExtSection('installed');
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Create failed');
@@ -521,8 +837,8 @@ export default function PluginsPlatformPage() {
             </button>
           </div>
         </div>
-        <div className="min-h-[660px] flex-1 overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]">
-          <DesktopPluginSdkFrame plugin={activePlugin} className="h-[calc(100vh-11rem)] min-h-[660px] w-full border-0" />
+        <div className="flex-1 overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]" style={{ minHeight: 660 }}>
+          <DesktopPluginSdkFrame plugin={activePlugin} className="w-full border-0" style={{ height: 'calc(100vh - 11rem)', minHeight: 660 }} />
         </div>
       </div>
     );
@@ -554,13 +870,12 @@ export default function PluginsPlatformPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setTab('discover')}
-              className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-4 py-2.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--foreground)]/25"
+            <Link
+              href="/ai"
+              className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-500 transition-colors hover:bg-emerald-500/15"
             >
-              {t.pluginsBrowseMarket} ({catalog.length})
-            </button>
+              {locale === 'en' ? 'Open AI Workbench ↗' : '前往 AI 工作台 ↗'}
+            </Link>
             <button
               type="button"
               onClick={() => setTab('creator')}
@@ -574,8 +889,9 @@ export default function PluginsPlatformPage() {
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--card-border)] pt-5">
           <div className="flex flex-wrap items-center gap-1">
             {[
-              { id: 'installed' as const, label: `${t.tabInstalled} (${plugins.length})` },
-              { id: 'discover' as const, label: `${t.tabDiscover} (${catalog.length})` },
+              { id: 'harness' as const, label: locale === 'en' ? `MCP & Agent Tools (${harnessTools.length})` : `MCP 与 Agent 工具 (${harnessTools.length})` },
+              { id: 'skills' as const, label: locale === 'en' ? `Prompt Skills (${skills.length})` : `Prompt 技能库 (${skills.length})` },
+              { id: 'extensions' as const, label: locale === 'en' ? `Extensions & Store (${plugins.length}/${catalog.length})` : `已安装扩展与商店 (${plugins.length})` },
               { id: 'creator' as const, label: t.tabCreator },
             ].map((item) => (
               <button
@@ -593,7 +909,7 @@ export default function PluginsPlatformPage() {
             ))}
           </div>
 
-          {tab !== 'creator' && (
+          {tab === 'extensions' && (
             <input
               type="text"
               value={searchQuery}
@@ -604,22 +920,40 @@ export default function PluginsPlatformPage() {
           )}
         </div>
 
-        {tab !== 'creator' && (
-          <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
-            {categoryPills.map((pill) => (
+        {tab === 'extensions' && (
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {categoryPills.map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setCategory(pill.id)}
+                  className={`rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+                    category === pill.id
+                      ? 'border-[var(--foreground)] bg-[var(--foreground)] text-[var(--background)]'
+                      : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-0.5 text-xs">
               <button
-                key={pill.id}
                 type="button"
-                onClick={() => setCategory(pill.id)}
-                className={`rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
-                  category === pill.id
-                    ? 'border-[var(--foreground)] bg-[var(--foreground)] text-[var(--background)]'
-                    : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                }`}
+                onClick={() => setExtSection('installed')}
+                className={`rounded-lg px-3 py-1 font-medium ${extSection === 'installed' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'text-[var(--muted-foreground)]'}`}
               >
-                {pill.label}
+                {t.tabInstalled} ({plugins.length})
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setExtSection('discover')}
+                className={`rounded-lg px-3 py-1 font-medium ${extSection === 'discover' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'text-[var(--muted-foreground)]'}`}
+              >
+                {t.tabDiscover} ({catalog.length})
+              </button>
+            </div>
           </div>
         )}
 
@@ -630,7 +964,192 @@ export default function PluginsPlatformPage() {
         )}
       </section>
 
-      {tab === 'installed' && (
+      {tab === 'harness' && (
+        <section className="space-y-6">
+          <div className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[var(--foreground)]">
+                  Cordis 微内核已挂载 Agent 工具（{harnessPluginsCount} 插件 · {harnessTools.length} 工具）
+                </h2>
+                <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+                  在 JackYun AI 开启「Agent 模式」时，大模型可直接调用这些本地工具、Python 计算沙箱、MCP 服务或插件 Sidecar。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)]"
+              >
+                刷新工具状态
+              </button>
+            </div>
+            <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {harnessTools.map((tool) => (
+                <div key={tool.name} className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-mono text-xs font-semibold text-[var(--foreground)]">{tool.name}</span>
+                      <div className="flex items-center gap-1">
+                        {tool.requiresNetwork && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-400">NET</span>
+                        )}
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${tool.access === 'write' ? 'bg-amber-500/15 text-amber-500' : 'bg-emerald-500/15 text-emerald-500'}`}>
+                          {tool.access === 'write' ? 'WRITE · 需确认' : 'READ'}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-5 text-[var(--muted-foreground)]">{tool.description}</p>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-[var(--card-border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
+                    <span className="truncate font-mono">{tool.owner || 'builtin'}</span>
+                    {tool.access !== 'write' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTestingToolName(tool.name);
+                          setTestingToolArgs(tool.name === 'run_python_calc' ? '{"code":"import math\\nprint(round(math.pi * 5**2, 4))"}' : '{}');
+                          setTestingToolResult('');
+                        }}
+                        className="font-semibold text-[#4285F4] hover:underline"
+                      >
+                        测试调用
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {testingToolName && (
+              <div className="mt-4 rounded-xl border border-[#4285F4]/40 bg-[var(--background)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs font-semibold text-[var(--foreground)]">调试工具：{testingToolName}</span>
+                  <button type="button" onClick={() => setTestingToolName(null)} className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]">关闭</button>
+                </div>
+                <textarea
+                  value={testingToolArgs}
+                  onChange={(e) => setTestingToolArgs(e.target.value)}
+                  rows={3}
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2.5 font-mono text-xs text-[var(--foreground)] outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleTestHarnessTool(testingToolName)}
+                  className="rounded-lg bg-[#4285F4] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  运行只读测试
+                </button>
+                {testingToolResult && (
+                  <pre className="max-h-56 overflow-auto rounded-lg border border-[var(--card-border)] bg-[#0d1117] p-3 font-mono text-[11px] text-zinc-200">
+                    {testingToolResult}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DesktopMcpHub variant="inline" onChanged={() => void refresh()} />
+        </section>
+      )}
+
+      {tab === 'skills' && (
+        <section className="grid gap-5 lg:grid-cols-3">
+          <div className="space-y-3 lg:col-span-2">
+            {skills.map((sk) => (
+              <article key={sk.id} className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-emerald-500">{sk.command}</span>
+                    <h3 className="text-sm font-semibold text-[var(--foreground)]">{sk.name}</h3>
+                    <span className="rounded bg-[var(--background)] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)]">{sk.category}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void callSkillsApi({ action: 'toggle', id: sk.id, enabled: !sk.enabled }).then(() => refresh());
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${sk.enabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-[var(--background)] text-[var(--muted-foreground)]'}`}
+                    >
+                      {sk.enabled ? '已启用' : '已停用'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkillFormId(sk.id);
+                        setSkillFormName(sk.name);
+                        setSkillFormCmd(sk.command);
+                        setSkillFormDesc(sk.description);
+                        setSkillFormCategory(sk.category);
+                        setSkillFormBody(sk.body);
+                      }}
+                      className="rounded-lg border border-[var(--card-border)] px-2.5 py-1 text-[11px] text-[var(--foreground)]"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void callSkillsApi({ action: 'delete', id: sk.id }).then(() => refresh())}
+                      className="rounded-lg px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-rose-500"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+                {sk.description && <p className="text-xs text-[var(--muted-foreground)]">{sk.description}</p>}
+                <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3 text-xs leading-5 text-[var(--foreground)]/90">
+                  {sk.body}
+                </pre>
+              </article>
+            ))}
+          </div>
+
+          <div className="h-fit rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-[var(--foreground)]">
+              {skillFormId ? `编辑技能 (${skillFormId})` : '新建 Markdown Prompt 技能'}
+            </h3>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              保存到本地 Markdown 文件，在 `/ai` 输入 `/` 即可随时唤醒并切换当前学习助手风格。
+            </p>
+            <input placeholder="技能名称（如 物理 9702 考官）" value={skillFormName} onChange={(e) => setSkillFormName(e.target.value)} className="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none" />
+            <div className="grid grid-cols-2 gap-2">
+              <input placeholder="斜杠指令（如 /phy）" value={skillFormCmd} onChange={(e) => setSkillFormCmd(e.target.value)} className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 font-mono text-xs text-[var(--foreground)] outline-none" />
+              <input placeholder="分类（study/coding）" value={skillFormCategory} onChange={(e) => setSkillFormCategory(e.target.value)} className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none" />
+            </div>
+            <input placeholder="简短描述（可选）" value={skillFormDesc} onChange={(e) => setSkillFormDesc(e.target.value)} className="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none" />
+            <textarea
+              placeholder="输入 System Prompt / 学科指南正文…"
+              value={skillFormBody}
+              onChange={(e) => setSkillFormBody(e.target.value)}
+              rows={8}
+              className="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3 text-xs leading-5 text-[var(--foreground)] outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              {skillFormId && (
+                <button
+                  type="button"
+                  onClick={() => { setSkillFormId(''); setSkillFormName(''); setSkillFormCmd(''); setSkillFormDesc(''); setSkillFormBody(''); }}
+                  className="rounded-xl border border-[var(--card-border)] px-3 py-2 text-xs text-[var(--muted-foreground)]"
+                >
+                  重置
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy || !skillFormName.trim() || !skillFormBody.trim()}
+                onClick={() => void handleSaveSkill()}
+                className="rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
+              >
+                保存技能
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {tab === 'extensions' && extSection === 'installed' && (
         <section>
           {filteredInstalled.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--card-border)] bg-[var(--card)] p-12 text-center">
@@ -641,7 +1160,7 @@ export default function PluginsPlatformPage() {
               <div className="mt-5 flex justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setTab('discover')}
+                  onClick={() => setExtSection('discover')}
                   className="rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)]"
                 >
                   {t.pluginsBrowseMarket}
@@ -726,7 +1245,25 @@ export default function PluginsPlatformPage() {
                         </button>
                       )}
                       {plugin.enabled && plugin.ui?.surface === 'widget' && (
-                        <span className="text-[11px] font-medium text-emerald-500">{t.widgetRunning}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void fetch('/__desktop/v1/windows', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                action: 'open-plugin',
+                                pluginId: plugin.id,
+                                title: plugin.name,
+                                width: plugin.id === 'pomodoro-focus' ? 344 : 340,
+                                height: plugin.id === 'pomodoro-focus' ? 400 : 370,
+                              }),
+                            });
+                          }}
+                          className="rounded-lg bg-[var(--foreground)] px-3 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90"
+                        >
+                          {locale === 'en' ? 'Pop Out Float' : '弹出浮窗'}
+                        </button>
                       )}
                       {plugin.previous && (
                         <button
@@ -755,7 +1292,7 @@ export default function PluginsPlatformPage() {
         </section>
       )}
 
-      {tab === 'discover' && (
+      {tab === 'extensions' && extSection === 'discover' && (
         <section className="space-y-5">
           <div className="grid gap-4 md:grid-cols-2">
             {filteredCatalog.map((item) => {
@@ -805,7 +1342,7 @@ export default function PluginsPlatformPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          if (item.ui?.surface === 'widget') setTab('installed');
+                          if (item.ui?.surface === 'widget') setExtSection('installed');
                           else router.push(`/plugins?open=${encodeURIComponent(item.id)}`);
                         }}
                         className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]"
@@ -923,7 +1460,7 @@ export default function PluginsPlatformPage() {
 
           <div className="mt-4 flex flex-wrap items-center gap-3.5 text-xs">
             <span className="font-medium text-[var(--muted-foreground)]">{t.creatorPerms}</span>
-            {['module-storage', 'read-cues', 'lan-sync', 'power-control', 'local-llm', 'native-backend'].map((perm) => (
+            {['module-storage', 'read-cues', 'lan-sync', 'power-control', 'local-llm', 'native-backend', 'island-live', 'notes-vault', 'notifications'].map((perm) => (
               <label key={perm} className="inline-flex items-center gap-1.5 text-[var(--foreground)]">
                 <input
                   type="checkbox"
@@ -947,17 +1484,31 @@ export default function PluginsPlatformPage() {
             </label>
 
             {creatorBackendRuntime && (
-              <label className="block text-xs">
-                <span className="font-medium text-[var(--muted-foreground)]">
-                  {t.creatorBackendCode} ({creatorBackendRuntime === 'python3' ? 'backend/server.py' : 'backend/server.js'})
-                </span>
-                <textarea
-                  value={creatorBackendCode}
-                  onChange={(e) => setCreatorBackendCode(e.target.value)}
-                  spellCheck={false}
-                  className="mt-2 h-72 w-full rounded-xl border border-[var(--card-border)] bg-[#09090b] p-4 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-white/25"
-                />
-              </label>
+              <div className="space-y-4">
+                <label className="block text-xs">
+                  <span className="font-medium text-[var(--muted-foreground)]">
+                    {t.creatorBackendCode} ({creatorBackendRuntime === 'python3' ? 'backend/server.py' : 'backend/server.js'})
+                  </span>
+                  <textarea
+                    value={creatorBackendCode}
+                    onChange={(e) => setCreatorBackendCode(e.target.value)}
+                    spellCheck={false}
+                    className="mt-2 h-52 w-full rounded-xl border border-[var(--card-border)] bg-[#09090b] p-4 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-white/25"
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="font-medium text-[var(--muted-foreground)]">
+                    向 AI Agent 暴露的 Tool 清单（JSON 数组，可选）
+                  </span>
+                  <textarea
+                    value={creatorAgentToolsJson}
+                    onChange={(e) => setCreatorAgentToolsJson(e.target.value)}
+                    placeholder='[{"name":"my_tool","description":"...","endpoint":"/tool","parameters":{"type":"object","properties":{}}}]'
+                    spellCheck={false}
+                    className="mt-1.5 h-32 w-full rounded-xl border border-[var(--card-border)] bg-[#09090b] p-3 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-white/25"
+                  />
+                </label>
+              </div>
             )}
           </div>
 

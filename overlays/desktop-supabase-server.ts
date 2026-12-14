@@ -31,7 +31,7 @@ function createDesktopOfflineClient() {
   return {
     auth: {
       getUser: async () => ({ data: { user: null }, error: null }),
-      getClaims: async () => ({ data: { claims: null }, error: null }),
+      getClaims: async () => ({ data: null, error: null }),
       getSession: async () => ({ data: { session: null }, error: null }),
       signOut: async () => ({ error: null }),
     },

@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deep Calmness · 专注声景与呼吸</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 22px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #141923 0%, #09090b 65%);
+      color: #f4f4f5; min-height: 100vh;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .hero {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 18px 22px; border-radius: 20px;
+      background: rgba(24, 24, 27, 0.72); border: 1px solid rgba(255,255,255,0.08);
+      backdrop-filter: blur(18px);
+    }
+    .title { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+    .sub { font-size: 12px; color: #a1a1aa; margin-top: 3px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    button {
+      border: 1px solid rgba(255,255,255,0.12); border-radius: 12px;
+      padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+      background: #18181b; color: #f4f4f5; transition: all 0.16s ease;
+    }
+    button:hover { background: #27272a; }
+    button.primary { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+    button.primary:hover { background: #e4e4e7; }
+    button.active { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.5); color: #34d399; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+    .card {
+      padding: 16px; border-radius: 18px;
+      background: rgba(24, 24, 27, 0.65); border: 1px solid rgba(255,255,255,0.08);
+      display: flex; flex-direction: column; gap: 10px; transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .card.on { border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.08); }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-name { font-size: 14px; font-weight: 600; }
+    .card-desc { font-size: 11px; color: #a1a1aa; }
+    .vol-row { display: flex; align-items: center; gap: 8px; }
+    input[type="range"] { flex: 1; accent-color: #34d399; cursor: pointer; }
+    .pct { font-size: 11px; font-family: ui-monospace, monospace; color: #a1a1aa; width: 32px; text-align: right; }
+    .breath-panel {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px;
+      padding: 18px 22px; border-radius: 20px;
+      background: rgba(24, 24, 27, 0.65); border: 1px solid rgba(255,255,255,0.08);
+    }
+    .orb-wrap { display: flex; align-items: center; gap: 16px; }
+    .orb {
+      width: 58px; height: 58px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(52,211,153,0.9), rgba(16,185,129,0.18));
+      box-shadow: 0 0 28px rgba(52,211,153,0.28);
+      transform: scale(0.72); transition: transform 1.2s ease-in-out;
+    }
+    .orb.inhale { transform: scale(1.12); }
+    .orb.hold { transform: scale(1.12); }
+    .orb.exhale { transform: scale(0.68); }
+    .footer-note { font-size: 11px; color: #71717a; text-align: center; padding-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <div class="title">Deep Calmness · 专注声景与呼吸工坊</div>
+        <div class="sub">100% 本地 Web Audio 实时合成 · 无损离线白噪音、双耳节拍（40Hz 专注 / 10Hz 放松）与呼吸节律</div>
+      </div>
+      <div class="controls">
+        <button id="masterBtn" class="primary" type="button">▶ 开始播放声景</button>
+        <button id="muteAllBtn" type="button">全部静音</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#a1a1aa;">
+          <span>总音量</span>
+          <input id="masterVol" type="range" min="0" max="100" value="75" style="width:90px" />
+        </label>
+      </div>
+    </div>
+
+    <div class="presets">
+      <button type="button" data-preset="rain-study">🌧 雨夜深度刷题</button>
+      <button type="button" data-preset="gamma-focus">⚡ 40Hz Gamma 极速专注</button>
+      <button type="button" data-preset="ocean-calm">🌊 海浪考前减压</button>
+      <button type="button" data-preset="library">📚 图书馆暖色粉噪</button>
+      <button type="button" id="saveMixBtn">💾 保存当前混音</button>
+    </div>
+
+    <div id="grid" class="grid"></div>
+
+    <div class="breath-panel">
+      <div class="orb-wrap">
+        <div id="breathOrb" class="orb"></div>
+        <div>
+          <div id="breathLabel" style="font-size:15px;font-weight:600;">呼吸引导：待机中</div>
+          <div id="breathHint" style="font-size:12px;color:#a1a1aa;margin-top:2px;">支持 4-7-8 减压呼吸与 4-4-4-4 盒式专注呼吸，考前 2 分钟快速降心率。</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button type="button" id="breathBoxBtn">4-4-4-4 盒式专注呼吸</button>
+        <button type="button" id="breath478Btn">4-7-8 考前减压呼吸</button>
+        <button type="button" id="breathStopBtn">停止引导</button>
+      </div>
+    </div>
+
+    <div class="footer-note">Deep Calmness 内置音频引擎纯本地实时生成，不消耗网络流量，可与专注管控与防休眠同时运行。</div>
+  </div>
+
+  <script>
+    (function () {
+      var TRACKS = [
+        { id: 'rain', name: '细雨声', desc: '过滤高频雨滴，掩蔽环境人声', type: 'rain', vol: 0.45 },
+        { id: 'brown', name: '深褐噪音 (Brown)', desc: '低频厚重，最适合数学与编程深潜', type: 'brown', vol: 0.35 },
+        { id: 'pink', name: '暖粉噪音 (Pink)', desc: '柔和均衡，接近安静图书馆氛围', type: 'pink', vol: 0 },
+        { id: 'ocean', name: '缓慢海浪', desc: '周期性潮汐起伏，缓解焦虑', type: 'ocean', vol: 0 },
+        { id: 'wind', name: '林间微风', desc: '带通滤波自然风声', type: 'wind', vol: 0 },
+        { id: 'gamma40', name: '40Hz Gamma 双耳节拍', desc: '建议佩戴耳机，辅助保持高度专注', type: 'binaural', base: 200, beat: 40, vol: 0 },
+        { id: 'alpha10', name: '10Hz Alpha 放松波', desc: '建议佩戴耳机，适合阅读与复盘', type: 'binaural', base: 180, beat: 10, vol: 0 },
+        { id: 'drone', name: '暖色冥想底噪', desc: '极柔和低频泛音，营造沉浸空间', type: 'drone', vol: 0 },
+      ];
+
+      var PRESETS = {
+        'rain-study': { rain: 0.55, brown: 0.35, pink: 0, ocean: 0, wind: 0.15, gamma40: 0, alpha10: 0, drone: 0.1 },
+        'gamma-focus': { rain: 0.2, brown: 0.3, pink: 0, ocean: 0, wind: 0, gamma40: 0.35, alpha10: 0, drone: 0 },
+        'ocean-calm': { rain: 0, brown: 0.15, pink: 0, ocean: 0.6, wind: 0.2, gamma40: 0, alpha10: 0.25, drone: 0.2 },
+        'library': { rain: 0.15, brown: 0.25, pink: 0.45, ocean: 0, wind: 0, gamma40: 0, alpha10: 0, drone: 0 },
+      };
+
+      var ctx = null;
+      var masterGain = null;
+      var playing = false;
+      var nodes = {};
+      var volumes = {};
+      TRACKS.forEach(function (t) { volumes[t.id] = t.vol; });
+
+      var gridEl = document.getElementById('grid');
+      var masterBtn = document.getElementById('masterBtn');
+      var masterVolEl = document.getElementById('masterVol');
+
+      function createNoiseBuffer(audioCtx, kind) {
+        var len = audioCtx.sampleRate * 4;
+        var buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+        var data = buf.getChannelData(0);
+        var last = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        for (var i = 0; i < len; i++) {
+          var white = Math.random() * 2 - 1;
+          if (kind === 'brown') {
+            last = (last + 0.02 * white) / 1.02;
+            data[i] = last * 3.2;
+          } else if (kind === 'pink') {
+            b0 = 0.99886 * b0 + white * 0.0555179;
+            b1 = 0.99332 * b1 + white * 0.0750759;
+            b2 = 0.96900 * b2 + white * 0.1538520;
+            b3 = 0.86650 * b3 + white * 0.3104856;
+            b4 = 0.55000 * b4 + white * 0.5329522;
+            b5 = -0.7616 * b5 - white * 0.0168980;
+            data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06;
+            b6 = white * 0.115926;
+          } else {
+            data[i] = white * 0.35;
+          }
+        }
+        return buf;
+      }
+
+      function initAudio() {
+        if (ctx) return;
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        masterGain = ctx.createGain();
+        masterGain.gain.value = Number(masterVolEl.value) / 100;
+        masterGain.connect(ctx.destination);
+
+        TRACKS.forEach(function (t) {
+          var gain = ctx.createGain();
+          gain.gain.value = playing ? (volumes[t.id] || 0) * 0.55 : 0;
+          gain.connect(masterGain);
+
+          if (t.type === 'binaural') {
+            var oscL = ctx.createOscillator();
+            var oscR = ctx.createOscillator();
+            var panL = ctx.createStereoPanner();
+            var panR = ctx.createStereoPanner();
+            oscL.frequency.value = t.base;
+            oscR.frequency.value = t.base + t.beat;
+            panL.pan.value = -1;
+            panR.pan.value = 1;
+            oscL.connect(panL); panL.connect(gain);
+            oscR.connect(panR); panR.connect(gain);
+            oscL.start(); oscR.start();
+          } else if (t.type === 'drone') {
+            var o1 = ctx.createOscillator();
+            var o2 = ctx.createOscillator();
+            var filt = ctx.createBiquadFilter();
+            o1.type = 'sine'; o2.type = 'triangle';
+            o1.frequency.value = 110; o2.frequency.value = 164.81;
+            filt.type = 'lowpass'; filt.frequency.value = 260;
+            o1.connect(filt); o2.connect(filt); filt.connect(gain);
+            o1.start(); o2.start();
+          } else {
+            var src = ctx.createBufferSource();
+            src.buffer = createNoiseBuffer(ctx, t.type === 'brown' ? 'brown' : t.type === 'pink' ? 'pink' : 'white');
+            src.loop = true;
+            var filter = ctx.createBiquadFilter();
+            if (t.type === 'rain') { filter.type = 'bandpass'; filter.frequency.value = 1100; filter.Q.value = 0.6; }
+            else if (t.type === 'wind') { filter.type = 'bandpass'; filter.frequency.value = 420; filter.Q.value = 1.4; }
+            else if (t.type === 'ocean') {
+              filter.type = 'lowpass'; filter.frequency.value = 500;
+              var lfo = ctx.createOscillator();
+              var lfoGain = ctx.createGain();
+              lfo.frequency.value = 0.11;
+              lfoGain.gain.value = 260;
+              lfo.connect(lfoGain); lfoGain.connect(filter.frequency);
+              lfo.start();
+            } else { filter.type = 'lowpass'; filter.frequency.value = 2200; }
+            src.connect(filter); filter.connect(gain);
+            src.start();
+          }
+          nodes[t.id] = gain;
+        });
+      }
+
+      function applyGains() {
+        if (!ctx) return;
+        var now = ctx.currentTime;
+        TRACKS.forEach(function (t) {
+          var g = nodes[t.id];
+          if (!g) return;
+          var target = playing ? (volumes[t.id] || 0) * (t.type === 'binaural' ? 0.18 : 0.55) : 0;
+          g.gain.setTargetAtTime(target, now, 0.08);
+        });
+      }
+
+      function renderGrid() {
+        gridEl.innerHTML = '';
+        TRACKS.forEach(function (t) {
+          var v = Math.round((volumes[t.id] || 0) * 100);
+          var card = document.createElement('div');
+          card.className = 'card' + (v > 0 && playing ? ' on' : '');
+          card.innerHTML =
+            '<div class="card-top"><div class="card-name">' + t.name + '</div><div class="pct">' + v + '%</div></div>' +
+            '<div class="card-desc">' + t.desc + '</div>' +
+            '<div class="vol-row"><input type="range" min="0" max="100" value="' + v + '" /></div>';
+          var slider = card.querySelector('input');
+          var pct = card.querySelector('.pct');
+          slider.oninput = function () {
+            var nv = Number(slider.value) / 100;
+            volumes[t.id] = nv;
+            pct.textContent = Math.round(nv * 100) + '%';
+            if (nv > 0 && !playing) togglePlay(true);
+            card.classList.toggle('on', nv > 0 && playing);
+            applyGains();
+          };
+          gridEl.appendChild(card);
+        });
+      }
+
+      function togglePlay(forceOn) {
+        initAudio();
+        if (ctx.state === 'suspended') ctx.resume();
+        playing = forceOn === true ? true : !playing;
+        masterBtn.textContent = playing ? '⏸ 暂停声景' : '▶ 开始播放声景';
+        applyGains();
+        renderGrid();
+      }
+
+      masterBtn.onclick = function () { togglePlay(); };
+      masterVolEl.oninput = function () {
+        if (masterGain && ctx) masterGain.gain.setTargetAtTime(Number(masterVolEl.value) / 100, ctx.currentTime, 0.05);
+      };
+      document.getElementById('muteAllBtn').onclick = function () {
+        TRACKS.forEach(function (t) { volumes[t.id] = 0; });
+        applyGains(); renderGrid();
+      };
+      document.querySelectorAll('[data-preset]').forEach(function (btn) {
+        btn.onclick = function () {
+          var p = PRESETS[btn.getAttribute('data-preset')];
+          if (!p) return;
+          Object.keys(p).forEach(function (k) { volumes[k] = p[k]; });
+          togglePlay(true);
+        };
+      });
+      document.getElementById('saveMixBtn').onclick = function () {
+        if (window.JackYunDesktop && window.JackYunDesktop.storage) {
+          window.JackYunDesktop.storage.set('deep_calmness_mix_v1', { volumes: volumes, master: Number(masterVolEl.value) }).then(function () {
+            document.getElementById('saveMixBtn').textContent = '✓ 已保存到本机';
+            setTimeout(function () { document.getElementById('saveMixBtn').textContent = '💾 保存当前混音'; }, 1600);
+          });
+        }
+      };
+
+      // Breathing guide engine
+      var breathTimer = null;
+      var orbEl = document.getElementById('breathOrb');
+      var breathLabel = document.getElementById('breathLabel');
+      function stopBreath() {
+        if (breathTimer) clearTimeout(breathTimer);
+        breathTimer = null;
+        orbEl.className = 'orb';
+        breathLabel.textContent = '呼吸引导：待机中';
+      }
+      function startBreath(steps) {
+        stopBreath();
+        var idx = 0;
+        function next() {
+          var s = steps[idx % steps.length];
+          idx += 1;
+          orbEl.className = 'orb ' + s.cls;
+          breathLabel.textContent = s.text + '（' + s.sec + ' 秒）';
+          breathTimer = setTimeout(next, s.sec * 1000);
+        }
+        next();
+      }
+      document.getElementById('breathBoxBtn').onclick = function () {
+        startBreath([
+          { cls: 'inhale', text: '深吸气', sec: 4 },
+          { cls: 'hold', text: '屏息保持', sec: 4 },
+          { cls: 'exhale', text: '缓慢呼气', sec: 4 },
+          { cls: 'exhale', text: '空肺停顿', sec: 4 },
+        ]);
+      };
+      document.getElementById('breath478Btn').onclick = function () {
+        startBreath([
+          { cls: 'inhale', text: '鼻腔深吸气', sec: 4 },
+          { cls: 'hold', text: '静心屏息', sec: 7 },
+          { cls: 'exhale', text: '缓慢长呼气', sec: 8 },
+        ]);
+      };
+      document.getElementById('breathStopBtn').onclick = stopBreath;
+
+      if (window.JackYunDesktop && window.JackYunDesktop.storage) {
+        window.JackYunDesktop.storage.get('deep_calmness_mix_v1').then(function (res) {
+          if (res && res.value && res.value.volumes) {
+            Object.assign(volumes, res.value.volumes);
+            if (res.value.master) masterVolEl.value = String(res.value.master);
+          }
+          renderGrid();
+        }).catch(renderGrid);
+      } else {
+        renderGrid();
+      }
+    })();
+  </script>
+</body>
+</html>

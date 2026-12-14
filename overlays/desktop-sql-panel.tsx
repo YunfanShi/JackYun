@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { captureRepositoryContext, flushLocalWrites, workspaceStorage } from '@/lib/sync/repository';
+import { useLanguage } from '@/components/language-provider';
 
 type SqlStats = {
   schemaVersion: number;
@@ -35,6 +36,8 @@ async function callSql<T>(body: object): Promise<T> {
 }
 
 export default function DesktopSqlPanel() {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
   const [stats, setStats] = useState<SqlStats | null>(null);
   const [query, setQuery] = useState('');
   const [subject, setSubject] = useState('');
@@ -59,12 +62,12 @@ export default function DesktopSqlPanel() {
       await flushLocalWrites();
       ctx.assertCurrent();
       const raw = workspaceStorage.getItem('jackyun_schedule_control_v1');
-      if (!raw) throw new Error('本机暂无学习数据，请先在日程中创建或导入。');
+      if (!raw) throw new Error(isEn ? 'No local study data yet. Create or import in Schedule first.' : '本机暂无学习数据，请先在日程中创建或导入。');
       const res = await callSql<{ cueCount: number; reviewCount: number }>({ action: 'migrate', raw });
       await refresh();
-      setMessage(`已迁移 ${res.cueCount} 条 CUE 与 ${res.reviewCount} 条复习记录。`);
+      setMessage(isEn ? `Migrated ${res.cueCount} CUE(s) and ${res.reviewCount} review log(s).` : `已迁移 ${res.cueCount} 条 CUE 与 ${res.reviewCount} 条复习记录。`);
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : '迁移失败');
+      setMessage(err instanceof Error ? err.message : (isEn ? 'Migration failed' : '迁移失败'));
     } finally {
       setBusy(false);
     }
@@ -87,9 +90,9 @@ export default function DesktopSqlPanel() {
       }
       await callSql({ action: 'set-primary', mode: nextMode });
       await refresh();
-      setMessage(nextMode === 'sqlite-primary' ? '已切换为本机数据库主存。' : '已切回默认存储。');
+      setMessage(nextMode === 'sqlite-primary' ? (isEn ? 'Switched to SQLite primary storage.' : '已切换为本机数据库主存。') : (isEn ? 'Switched back to default storage.' : '已切回默认存储。'));
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : '切换失败');
+      setMessage(err instanceof Error ? err.message : (isEn ? 'Switch failed' : '切换失败'));
     } finally {
       setBusy(false);
     }
@@ -100,16 +103,16 @@ export default function DesktopSqlPanel() {
     setMessage('');
     try {
       const raw = await callSql<string | null>({ action: 'export-json' });
-      if (!raw) throw new Error('暂无可导出数据。');
+      if (!raw) throw new Error(isEn ? 'No data to export.' : '暂无可导出数据。');
       const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
       link.download = `jackyun-cues-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      setMessage('已导出标准 JSON 文件。');
+      setMessage(isEn ? 'Exported JSON file.' : '已导出标准 JSON 文件。');
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : '导出失败');
+      setMessage(err instanceof Error ? err.message : (isEn ? 'Export failed' : '导出失败'));
     } finally {
       setBusy(false);
     }
@@ -130,9 +133,13 @@ export default function DesktopSqlPanel() {
     <div className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-[var(--foreground)]">本机学习数据库</h3>
+          <h3 className="text-sm font-semibold text-[var(--foreground)]">{isEn ? 'Local Study Database' : '本机学习数据库'}</h3>
           <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-            {stats ? `${stats.totalCues} 条 CUE · ${stats.totalReviews} 条复习记录 · ${stats.primarySource === 'sqlite-primary' ? '本机库主存' : '兼容模式'}` : '读取中…'}
+            {stats
+              ? (isEn
+                ? `${stats.totalCues} CUEs · ${stats.totalReviews} reviews · ${stats.primarySource === 'sqlite-primary' ? 'SQLite Primary' : 'Compatible Mode'}`
+                : `${stats.totalCues} 条 CUE · ${stats.totalReviews} 条复习记录 · ${stats.primarySource === 'sqlite-primary' ? '本机库主存' : '兼容模式'}`)
+              : (isEn ? 'Loading…' : '读取中…')}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -142,7 +149,7 @@ export default function DesktopSqlPanel() {
             onClick={() => void migrateFromBrowser()}
             className="rounded-lg bg-[var(--foreground)] px-3.5 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 disabled:opacity-50"
           >
-            同步到本机库
+            {isEn ? 'Sync to SQLite' : '同步到本机库'}
           </button>
           {stats && (
             <button
@@ -151,7 +158,7 @@ export default function DesktopSqlPanel() {
               onClick={() => void togglePrimarySource()}
               className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)] disabled:opacity-40"
             >
-              {stats.primarySource === 'sqlite-primary' ? '切回默认存储' : '设为默认主存'}
+              {stats.primarySource === 'sqlite-primary' ? (isEn ? 'Use Default Storage' : '切回默认存储') : (isEn ? 'Set SQLite Primary' : '设为默认主存')}
             </button>
           )}
           <button
@@ -160,14 +167,14 @@ export default function DesktopSqlPanel() {
             onClick={() => void exportAiJson()}
             className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]"
           >
-            导出 JSON
+            {isEn ? 'Export JSON' : '导出 JSON'}
           </button>
         </div>
       </div>
 
       <details className="mt-4 border-t border-[var(--card-border)] pt-3 text-xs">
         <summary className="cursor-pointer font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
-          快速检索本机 CUE
+          {isEn ? 'Quick Search Local CUEs' : '快速检索本机 CUE'}
         </summary>
         <div className="mt-3 flex flex-wrap gap-2">
           <select
@@ -175,7 +182,7 @@ export default function DesktopSqlPanel() {
             onChange={(e) => setSubject(e.target.value)}
             className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-1.5 text-xs text-[var(--foreground)]"
           >
-            <option value="">全部学科</option>
+            <option value="">{isEn ? 'All Subjects' : '全部学科'}</option>
             {stats?.subjects.map((s) => (
               <option key={s.subject} value={s.subject}>{s.subject} ({s.count})</option>
             ))}
@@ -184,20 +191,20 @@ export default function DesktopSqlPanel() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="输入关键词…"
+            placeholder={isEn ? 'Enter keyword…' : '输入关键词…'}
             className="min-w-0 flex-1 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-1.5 text-xs text-[var(--foreground)]"
           />
           <button type="button" disabled={busy} onClick={() => void runSearch()} className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium">
-            搜索
+            {isEn ? 'Search' : '搜索'}
           </button>
         </div>
         {rows.length > 0 && (
           <ul className="mt-3 space-y-1.5">
-            <li className="text-[var(--muted-foreground)]">共 {total} 条</li>
+            <li className="text-[var(--muted-foreground)]">{isEn ? `${total} total` : `共 ${total} 条`}</li>
             {rows.map((row) => (
               <li key={row.id} className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2">
                 <div className="text-[11px] text-[var(--muted-foreground)]">{row.subjectName}</div>
-                <div className="mt-0.5 text-xs text-[var(--foreground)]">{row.prompt || '(无题干)'}</div>
+                <div className="mt-0.5 text-xs text-[var(--foreground)]">{row.prompt || (isEn ? '(No prompt)' : '(无题干)')}</div>
               </li>
             ))}
           </ul>

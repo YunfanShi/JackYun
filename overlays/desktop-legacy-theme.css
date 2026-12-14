@@ -1,0 +1,628 @@
+/* JackYun Desktop — Full 3-Theme Harmonization Layer for All 31 Legacy Standalone HTML Pages */
+
+:root[data-jy-theme="light"],
+html[data-jy-theme="light"] {
+  color-scheme: light;
+  --jy-bg: #f6f6f8;
+  --jy-card: #ffffff;
+  --jy-card-alt: #f0f0f3;
+  --jy-card-elev: #e8e9ee;
+  --jy-text: #09090b;
+  --jy-muted: #5c5c66;
+  --jy-border: rgba(9, 9, 11, 0.11);
+  --jy-brand: #1d4ed8;
+  --jy-brand-soft: #e8f0fe;
+  --jy-green-soft: #e6f4ea;
+  --jy-red-soft: #fce8e6;
+  --jy-yellow-soft: #fef7e0;
+
+  /* Harmonize dark-only legacy pages when user selects Light theme */
+  --bg: #f6f6f8;
+  --bg-color: #f6f6f8;
+  --background: #f6f6f8;
+  --surface: #ffffff;
+  --surface2: #f0f0f3;
+  --surface3: #e8e9ee;
+  --surface-variant: #f0f0f3;
+  --surface-container: #f0f0f3;
+  --surface-container-high: #e8e9ee;
+  --card: #ffffff;
+  --card-bg: #ffffff;
+  --text: #09090b;
+  --text-main: #09090b;
+  --text-sec: #5c5c66;
+  --text-sub: #5c5c66;
+  --text-dim: #5c5c66;
+  --text2: #5c5c66;
+  --text3: #71717a;
+  --ink: #09090b;
+  --muted: #5c5c66;
+  --on-surface: #09090b;
+  --on-surface-variant: #5c5c66;
+  --border: rgba(9, 9, 11, 0.12);
+  --border2: rgba(9, 9, 11, 0.18);
+  --line: rgba(9, 9, 11, 0.12);
+  --outline: rgba(9, 9, 11, 0.22);
+}
+
+:root[data-jy-theme="gray"],
+html[data-jy-theme="gray"] {
+  color-scheme: dark;
+  --jy-bg: #1c1d21;
+  --jy-card: #25262b;
+  --jy-card-alt: #2e3036;
+  --jy-card-elev: #363840;
+  --jy-text: #f1f3f5;
+  --jy-muted: #adb5bd;
+  --jy-border: rgba(255, 255, 255, 0.11);
+  --jy-brand: #74b0ff;
+  --jy-brand-soft: rgba(96, 165, 250, 0.18);
+  --jy-green-soft: rgba(52, 211, 153, 0.16);
+  --jy-red-soft: rgba(248, 113, 113, 0.16);
+  --jy-yellow-soft: rgba(251, 191, 36, 0.16);
+
+  /* Universal CSS custom property remapping for all 31 legacy HTML pages */
+  --bg: var(--jy-bg);
+  --bg-color: var(--jy-bg);
+  --background: var(--jy-bg);
+  --paper: var(--jy-bg);
+  --wash: var(--jy-card-alt);
+  --g-gray: var(--jy-bg);
+  --white: var(--jy-card);
+  --card: var(--jy-card);
+  --card-bg: var(--jy-card);
+  --soft: var(--jy-card-alt);
+  --surface: var(--jy-card);
+  --surface2: var(--jy-card-alt);
+  --surface3: var(--jy-card-elev);
+  --surface-variant: var(--jy-card-alt);
+  --surface-container: var(--jy-card-alt);
+  --surface-container-high: var(--jy-card-elev);
+  --text: var(--jy-text);
+  --text-main: var(--jy-text);
+  --text-sec: var(--jy-muted);
+  --text-sub: var(--jy-muted);
+  --text-secondary: var(--jy-muted);
+  --text-hint: var(--jy-muted);
+  --text-dim: var(--jy-muted);
+  --text2: var(--jy-muted);
+  --text3: var(--jy-muted);
+  --muted: var(--jy-muted);
+  --ink: var(--jy-text);
+  --on-surface: var(--jy-text);
+  --on-surface-variant: var(--jy-muted);
+  --border: var(--jy-border);
+  --border2: rgba(255, 255, 255, 0.18);
+  --line: var(--jy-border);
+  --outline: rgba(255, 255, 255, 0.18);
+  --primary-bg: var(--jy-brand-soft);
+  --primary-container: var(--jy-brand-soft);
+  --blue-light: var(--jy-brand-soft);
+  --blue-soft: var(--jy-brand-soft);
+  --green-light: var(--jy-green-soft);
+  --green-soft: var(--jy-green-soft);
+  --green-bg: var(--jy-green-soft);
+  --red-light: var(--jy-red-soft);
+  --red-soft: var(--jy-red-soft);
+  --orange-light: var(--jy-yellow-soft);
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.35);
+
+  /* Material Design 2/3 tokens (IGCountdown, StudyGuide, Vocab, JumpMusic, Time) */
+  --md-surface: var(--jy-card);
+  --md-surface-dim: var(--jy-bg);
+  --md-surface-variant: var(--jy-card-alt);
+  --md-surface-container: var(--jy-card-alt);
+  --md-surface-container-high: var(--jy-card-elev);
+  --md-on-surface: var(--jy-text);
+  --md-on-surface-variant: var(--jy-muted);
+  --md-outline: var(--jy-border);
+  --md-outline-variant: var(--jy-border);
+  --md-primary: var(--jy-brand);
+  --md-primary-container: var(--jy-brand-soft);
+  --md-on-primary-container: #dbeafe;
+  --md-sys-color-surface: var(--jy-bg);
+  --md-sys-color-surface-container: var(--jy-card);
+  --md-sys-color-surface-variant: var(--jy-card-alt);
+  --md-sys-color-background: var(--jy-bg);
+  --md-sys-color-on-surface: var(--jy-text);
+  --md-sys-color-on-surface-variant: var(--jy-muted);
+  --md-sys-color-outline: var(--jy-border);
+  --md-sys-color-primary: var(--jy-brand);
+  --md-sys-color-primary-container: var(--jy-brand-soft);
+  --md-sys-color-on-primary-container: #dbeafe;
+  --md-error-container: rgba(239, 68, 68, 0.18);
+  --math-bg: rgba(59, 130, 246, 0.18);
+  --bio-bg: rgba(34, 197, 94, 0.18);
+  --chem-bg: rgba(245, 158, 11, 0.18);
+  --phys-bg: rgba(168, 85, 247, 0.18);
+  --eng-bg: rgba(239, 68, 68, 0.18);
+  --custom-bg: var(--jy-card-alt);
+}
+
+:root[data-jy-theme="dark"],
+html[data-jy-theme="dark"] {
+  color-scheme: dark;
+  --jy-bg: #09090b;
+  --jy-card: #111114;
+  --jy-card-alt: #18181c;
+  --jy-card-elev: #202026;
+  --jy-text: #f4f4f5;
+  --jy-muted: #9a9aa4;
+  --jy-border: rgba(255, 255, 255, 0.09);
+  --jy-brand: #60a5fa;
+  --jy-brand-soft: rgba(96, 165, 250, 0.16);
+  --jy-green-soft: rgba(52, 211, 153, 0.14);
+  --jy-red-soft: rgba(248, 113, 113, 0.14);
+  --jy-yellow-soft: rgba(251, 191, 36, 0.14);
+
+  /* Universal CSS custom property remapping for all 31 legacy HTML pages */
+  --bg: var(--jy-bg);
+  --bg-color: var(--jy-bg);
+  --background: var(--jy-bg);
+  --paper: var(--jy-bg);
+  --wash: var(--jy-card-alt);
+  --g-gray: var(--jy-bg);
+  --white: var(--jy-card);
+  --card: var(--jy-card);
+  --card-bg: var(--jy-card);
+  --soft: var(--jy-card-alt);
+  --surface: var(--jy-card);
+  --surface2: var(--jy-card-alt);
+  --surface3: var(--jy-card-elev);
+  --surface-variant: var(--jy-card-alt);
+  --surface-container: var(--jy-card-alt);
+  --surface-container-high: var(--jy-card-elev);
+  --text: var(--jy-text);
+  --text-main: var(--jy-text);
+  --text-sec: var(--jy-muted);
+  --text-sub: var(--jy-muted);
+  --text-secondary: var(--jy-muted);
+  --text-hint: var(--jy-muted);
+  --text-dim: var(--jy-muted);
+  --text2: var(--jy-muted);
+  --text3: var(--jy-muted);
+  --muted: var(--jy-muted);
+  --ink: var(--jy-text);
+  --on-surface: var(--jy-text);
+  --on-surface-variant: var(--jy-muted);
+  --border: var(--jy-border);
+  --border2: rgba(255, 255, 255, 0.16);
+  --line: var(--jy-border);
+  --outline: rgba(255, 255, 255, 0.16);
+  --primary-bg: var(--jy-brand-soft);
+  --primary-container: var(--jy-brand-soft);
+  --blue-light: var(--jy-brand-soft);
+  --blue-soft: var(--jy-brand-soft);
+  --green-light: var(--jy-green-soft);
+  --green-soft: var(--jy-green-soft);
+  --green-bg: var(--jy-green-soft);
+  --red-light: var(--jy-red-soft);
+  --red-soft: var(--jy-red-soft);
+  --orange-light: var(--jy-yellow-soft);
+  --shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.55);
+
+  /* Material Design 2/3 tokens */
+  --md-surface: var(--jy-card);
+  --md-surface-dim: var(--jy-bg);
+  --md-surface-variant: var(--jy-card-alt);
+  --md-surface-container: var(--jy-card-alt);
+  --md-surface-container-high: var(--jy-card-elev);
+  --md-on-surface: var(--jy-text);
+  --md-on-surface-variant: var(--jy-muted);
+  --md-outline: var(--jy-border);
+  --md-outline-variant: var(--jy-border);
+  --md-primary: var(--jy-brand);
+  --md-primary-container: var(--jy-brand-soft);
+  --md-on-primary-container: #dbeafe;
+  --md-sys-color-surface: var(--jy-bg);
+  --md-sys-color-surface-container: var(--jy-card);
+  --md-sys-color-surface-variant: var(--jy-card-alt);
+  --md-sys-color-background: var(--jy-bg);
+  --md-sys-color-on-surface: var(--jy-text);
+  --md-sys-color-on-surface-variant: var(--jy-muted);
+  --md-sys-color-outline: var(--jy-border);
+  --md-sys-color-primary: var(--jy-brand);
+  --md-sys-color-primary-container: var(--jy-brand-soft);
+  --md-sys-color-on-primary-container: #dbeafe;
+  --md-error-container: rgba(239, 68, 68, 0.16);
+  --math-bg: rgba(59, 130, 246, 0.16);
+  --bio-bg: rgba(34, 197, 94, 0.16);
+  --chem-bg: rgba(245, 158, 11, 0.16);
+  --phys-bg: rgba(168, 85, 247, 0.16);
+  --eng-bg: rgba(239, 68, 68, 0.16);
+  --custom-bg: var(--jy-card-alt);
+}
+
+html[data-jy-theme="gray"] body,
+html[data-jy-theme="dark"] body {
+  background-color: var(--jy-bg) !important;
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="light"] body {
+  background-color: var(--jy-bg) !important;
+  color: var(--jy-text) !important;
+}
+
+/* Harmonize common legacy containers, modals, headers, sidebars, buttons & cards in dark/gray modes */
+html[data-jy-theme="gray"] :is(.card, .panel, .box, .modal, .modal-content, .modal-box, .modal-card, .dialog, dialog, .container-card, section.card, div.card, .sheet, .paper, .stat-card, .topbar, .navbar, .toolbar, .sidebar, .drawer, .popup, .popover, .dropdown-menu, .toast-card, .guide-card, .countdown-card, .exam-card, .subject-card, .task-card, .item-card, .list-card),
+html[data-jy-theme="dark"] :is(.card, .panel, .box, .modal, .modal-content, .modal-box, .modal-card, .dialog, dialog, .container-card, section.card, div.card, .sheet, .paper, .stat-card, .topbar, .navbar, .toolbar, .sidebar, .drawer, .popup, .popover, .dropdown-menu, .toast-card, .guide-card, .countdown-card, .exam-card, .subject-card, .task-card, .item-card, .list-card) {
+  background-color: var(--jy-card) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] :is(.modal-title),
+html[data-jy-theme="dark"] :is(.modal-title) {
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="gray"] :is(.close-btn, .sort-label),
+html[data-jy-theme="dark"] :is(.close-btn, .sort-label) {
+  color: var(--jy-muted) !important;
+}
+
+/* Harmonize secondary/surface blocks & dialogs in legacy pages (PracticeTimer, Countdown, Studyplan, Goal, AnswerSheet, Control, etc.) */
+html[data-jy-theme="gray"] :is(.banner, .metric, .association, .dialog .tabs, .pill, .timer-state span, .empty-courses, .hint, .info-bar, .sort-options, aside, .gcard.child, .stats-bar, .music-row, .bubble.skipped, .quest-action),
+html[data-jy-theme="dark"] :is(.banner, .metric, .association, .dialog .tabs, .pill, .timer-state span, .empty-courses, .hint, .info-bar, .sort-options, aside, .gcard.child, .stats-bar, .music-row, .bubble.skipped, .quest-action) {
+  background-color: var(--jy-card-alt) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] :is(.task-block.urgent, .syllabus-danger-btn),
+html[data-jy-theme="dark"] :is(.task-block.urgent, .syllabus-danger-btn) {
+  background-color: var(--jy-red-soft) !important;
+  color: #fca5a5 !important;
+  border-color: rgba(248, 113, 113, 0.35) !important;
+}
+
+html[data-jy-theme="gray"] :is(.dialog .top, .dialog .dialog-footer),
+html[data-jy-theme="dark"] :is(.dialog .top, .dialog .dialog-footer) {
+  background-color: var(--jy-card) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+/* Harmonize hardcoded white/light buttons in legacy pages without overriding colored primary/status buttons */
+html[data-jy-theme="gray"] button:not(.primary):not(.btn-primary):not(.selected):not(.active):not([class*="bg-"]),
+html[data-jy-theme="dark"] button:not(.primary):not(.btn-primary):not(.selected):not(.active):not([class*="bg-"]) {
+  background-color: var(--jy-card-alt) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] button.selected,
+html[data-jy-theme="dark"] button.selected,
+html[data-jy-theme="gray"] .dialog .tabs button.selected,
+html[data-jy-theme="dark"] .dialog .tabs button.selected {
+  background-color: var(--jy-brand-soft) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-brand) !important;
+}
+
+html[data-jy-theme="gray"] button.primary,
+html[data-jy-theme="dark"] button.primary {
+  background-color: var(--jy-brand) !important;
+  color: #09090b !important;
+  border-color: var(--jy-brand) !important;
+}
+
+html[data-jy-theme="gray"] .focus .hero,
+html[data-jy-theme="dark"] .focus .hero {
+  background: radial-gradient(ellipse at center, rgba(96, 165, 250, 0.1), transparent 70%), var(--jy-bg) !important;
+}
+
+html[data-jy-theme="gray"] .focus #focusTypeMenu,
+html[data-jy-theme="dark"] .focus #focusTypeMenu {
+  background: var(--jy-card) !important;
+  border-color: var(--jy-border) !important;
+}
+
+/* Complete 3-theme harmonization for PracticeTimer.html (overrides inline --wash light pastel & hardcoded badges) */
+html[data-jy-theme="gray"] .hero,
+html[data-jy-theme="dark"] .hero {
+  background: radial-gradient(ellipse 85% 65% at 50% 0%, color-mix(in srgb, var(--ring, #4a9b72) 16%, transparent), transparent 72%), var(--jy-card) !important;
+  border-color: color-mix(in srgb, var(--ring, #4a9b72) 40%, var(--jy-border)) !important;
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="gray"] body[data-tone="yellow"] .hero,
+html[data-jy-theme="dark"] body[data-tone="yellow"] .hero,
+html[data-jy-theme="gray"] body[data-tone="overtime"] .hero,
+html[data-jy-theme="dark"] body[data-tone="overtime"] .hero {
+  background: radial-gradient(ellipse 85% 65% at 50% 0%, rgba(245, 158, 11, 0.18), transparent 72%), var(--jy-card) !important;
+  border-color: rgba(245, 158, 11, 0.42) !important;
+}
+
+html[data-jy-theme="gray"] body[data-tone="red"] .hero,
+html[data-jy-theme="dark"] body[data-tone="red"] .hero {
+  background: radial-gradient(ellipse 85% 65% at 50% 0%, rgba(239, 68, 68, 0.2), transparent 72%), var(--jy-card) !important;
+  border-color: rgba(239, 68, 68, 0.48) !important;
+}
+
+html[data-jy-theme="gray"] .hero::before,
+html[data-jy-theme="dark"] .hero::before {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+html[data-jy-theme="gray"] .dial,
+html[data-jy-theme="dark"] .dial {
+  background: conic-gradient(var(--ring, #4a9b72) var(--progress, 100%), rgba(255, 255, 255, 0.12) 0) !important;
+}
+
+html[data-jy-theme="gray"] .dial-inner,
+html[data-jy-theme="dark"] .dial-inner {
+  background: var(--jy-bg) !important;
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="gray"] .total,
+html[data-jy-theme="dark"] .total {
+  border-bottom-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] .type kbd,
+html[data-jy-theme="dark"] .type kbd {
+  border-color: var(--jy-border) !important;
+  background: var(--jy-card-elev) !important;
+  color: var(--jy-muted) !important;
+}
+
+html[data-jy-theme="gray"] body[data-running="false"] #runStatus,
+html[data-jy-theme="dark"] body[data-running="false"] #runStatus {
+  background: rgba(245, 158, 11, 0.18) !important;
+  color: #fcd34d !important;
+  border-color: rgba(245, 158, 11, 0.42) !important;
+}
+
+html[data-jy-theme="gray"] body[data-tone="yellow"] #phaseStatus,
+html[data-jy-theme="dark"] body[data-tone="yellow"] #phaseStatus,
+html[data-jy-theme="gray"] body[data-tone="overtime"] #phaseStatus,
+html[data-jy-theme="dark"] body[data-tone="overtime"] #phaseStatus {
+  background: rgba(245, 158, 11, 0.22) !important;
+  color: #fde68a !important;
+  border-color: rgba(245, 158, 11, 0.48) !important;
+}
+
+html[data-jy-theme="gray"] body[data-tone="red"] #phaseStatus,
+html[data-jy-theme="dark"] body[data-tone="red"] #phaseStatus {
+  background: rgba(220, 38, 38, 0.85) !important;
+  color: #ffffff !important;
+  border-color: rgba(248, 113, 113, 0.7) !important;
+}
+
+html[data-jy-theme="gray"] .focus .hero .actions button:not(.primary),
+html[data-jy-theme="dark"] .focus .hero .actions button:not(.primary),
+html[data-jy-theme="gray"] .focus #focusTypeTrigger,
+html[data-jy-theme="dark"] .focus #focusTypeTrigger {
+  background: var(--jy-card-alt) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] .focus #focusTypes .selected,
+html[data-jy-theme="dark"] .focus #focusTypes .selected {
+  background: var(--jy-brand-soft) !important;
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="gray"] .status-green,
+html[data-jy-theme="dark"] .status-green {
+  color: #34d399 !important;
+}
+
+html[data-jy-theme="gray"] .status-yellow,
+html[data-jy-theme="dark"] .status-yellow {
+  color: #fbbf24 !important;
+}
+
+html[data-jy-theme="gray"] .status-red,
+html[data-jy-theme="dark"] .status-red {
+  color: #f87171 !important;
+}
+
+html[data-jy-theme="gray"] dialog::backdrop,
+html[data-jy-theme="dark"] dialog::backdrop {
+  background: rgba(0, 0, 0, 0.68) !important;
+}
+
+/* Guarantee full page visibility & crisp click responsiveness on all legacy pages */
+html,
+body:not(.focus) {
+  min-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+html:has(body.focus),
+body.focus {
+  width: 100%;
+  height: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body.focus .hero {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 100dvh !important;
+  box-sizing: border-box !important;
+  overflow-y: auto !important;
+}
+
+body:not(.focus) .shell {
+  padding-bottom: 40px;
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* Harmonize inline white backgrounds inside legacy HTML pages */
+html[data-jy-theme="gray"] :is([style*="background:#fff"], [style*="background: #fff"], [style*="background-color:#fff"], [style*="background-color: #fff"], [style*="background:white"], [style*="background: white"]),
+html[data-jy-theme="dark"] :is([style*="background:#fff"], [style*="background: #fff"], [style*="background-color:#fff"], [style*="background-color: #fff"], [style*="background:white"], [style*="background: white"]) {
+  background-color: var(--jy-card) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+/* Harmonize Tailwind white/light utility classes inside legacy HTML pages (e.g. Vocab.html, MockPortal.html) */
+html[data-jy-theme="gray"] :is(.bg-white, .bg-gray-50, .bg-gray-100, .bg-slate-50, .bg-slate-100, .bg-zinc-50, .bg-zinc-100),
+html[data-jy-theme="dark"] :is(.bg-white, .bg-gray-50, .bg-gray-100, .bg-slate-50, .bg-slate-100, .bg-zinc-50, .bg-zinc-100) {
+  background-color: var(--jy-card) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] :is(.text-gray-900, .text-gray-800, .text-gray-700, .text-slate-900, .text-slate-800, .text-zinc-900, .text-black),
+html[data-jy-theme="dark"] :is(.text-gray-900, .text-gray-800, .text-gray-700, .text-slate-900, .text-slate-800, .text-zinc-900, .text-black) {
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="gray"] :is(.text-gray-600, .text-gray-500, .text-slate-600, .text-slate-500, .text-zinc-600, .text-zinc-500),
+html[data-jy-theme="dark"] :is(.text-gray-600, .text-gray-500, .text-slate-600, .text-slate-500, .text-zinc-600, .text-zinc-500) {
+  color: var(--jy-muted) !important;
+}
+
+html[data-jy-theme="gray"] :is(.border-gray-200, .border-gray-300, .border-slate-200, .border-zinc-200),
+html[data-jy-theme="dark"] :is(.border-gray-200, .border-gray-300, .border-slate-200, .border-zinc-200) {
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-jy-theme="dark"] :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  background-color: var(--jy-card-alt) !important;
+  color: var(--jy-text) !important;
+  border-color: var(--jy-border) !important;
+  color-scheme: dark;
+}
+
+html[data-jy-theme="gray"] :is(table, th, td, tr, pre, code),
+html[data-jy-theme="dark"] :is(table, th, td, tr, pre, code) {
+  border-color: var(--jy-border) !important;
+}
+
+html[data-jy-theme="gray"] :is(pre, code),
+html[data-jy-theme="dark"] :is(pre, code) {
+  background-color: var(--jy-card-alt) !important;
+  color: var(--jy-text) !important;
+}
+
+html[data-jy-theme="gray"] :is(h1, h2, h3, h4, h5, h6),
+html[data-jy-theme="dark"] :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--jy-text);
+}
+
+/* Dimensional surface depth & 120fps GPU tactile physics on all 31 legacy standalone pages */
+@keyframes jyLegacyPageIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+html[data-jy-theme="dark"] body {
+  background-image: radial-gradient(ellipse 75% 40% at 50% -10%, rgba(96, 165, 250, 0.08), transparent 72%);
+  background-repeat: no-repeat;
+  animation: jyLegacyPageIn 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+html[data-jy-theme="gray"] body {
+  background-image: radial-gradient(ellipse 75% 40% at 50% -10%, rgba(116, 176, 255, 0.08), transparent 72%);
+  background-repeat: no-repeat;
+  animation: jyLegacyPageIn 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+html[data-jy-theme="light"] body {
+  background-image: radial-gradient(ellipse 80% 40% at 50% -10%, rgba(29, 78, 216, 0.045), transparent 72%);
+  background-repeat: no-repeat;
+  animation: jyLegacyPageIn 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+html[data-jy-theme="dark"] :is(.card, .panel, .stat-card, .guide-card, .countdown-card, .exam-card, .subject-card, .task-card, .item-card, .list-card),
+html[data-jy-theme="gray"] :is(.card, .panel, .stat-card, .guide-card, .countdown-card, .exam-card, .subject-card, .task-card, .item-card, .list-card) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085), 0 1px 2px rgba(0, 0, 0, 0.38), 0 10px 24px -14px rgba(0, 0, 0, 0.65);
+}
+
+html[data-jy-theme="light"] :is(.card, .panel, .stat-card, .guide-card, .countdown-card, .exam-card, .subject-card, .task-card, .item-card, .list-card) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(9, 9, 11, 0.05), 0 8px 20px -12px rgba(9, 9, 11, 0.11);
+}
+
+button {
+  transition: background-color 140ms ease,
+              border-color 140ms ease,
+              color 140ms ease,
+              box-shadow 170ms cubic-bezier(0.16, 1, 0.3, 1),
+              transform 190ms cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+a,
+select {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+input,
+textarea {
+  transition: border-color 130ms ease, box-shadow 140ms ease, background-color 130ms ease;
+}
+
+button:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 14px -5px rgba(0, 0, 0, 0.24);
+}
+
+button:active:not(:disabled) {
+  transform: translate3d(0, 0.5px, 0) scale3d(0.968, 0.968, 1);
+  transition-duration: 75ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-jy-theme] body {
+    animation: none !important;
+  }
+  button, a, input, select, textarea {
+    transition: none !important;
+  }
+  button:hover:not(:disabled),
+  button:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+/* Legacy pages include Material Icons Round from a remote stylesheet. The desktop
+   app bundles the font so labels remain icons without an internet connection. */
+@font-face {
+  font-family: 'Material Icons Round';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('/fonts/material-icons-round.woff2') format('woff2');
+}
+.material-icons-round {
+  font-family: 'Material Icons Round';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 24px;
+  display: inline-block;
+  line-height: 1;
+  text-transform: none;
+  letter-spacing: normal;
+  word-wrap: normal;
+  white-space: nowrap;
+  direction: ltr;
+  -webkit-font-feature-settings: 'liga';
+  -webkit-font-smoothing: antialiased;
+}

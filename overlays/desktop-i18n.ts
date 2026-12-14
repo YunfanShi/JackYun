@@ -1,5 +1,64 @@
 export type DesktopLang = 'zh' | 'en';
 
+export function pickLang<T>(lang: DesktopLang | string, zh: T, en: T): T {
+  return lang === 'en' ? en : zh;
+}
+
+export const DESKTOP_COMMON_I18N = {
+  zh: {
+    loading: '加载中…',
+    saving: '保存中…',
+    saved: '已保存',
+    save: '保存',
+    cancel: '取消',
+    confirm: '确认',
+    delete: '删除',
+    edit: '编辑',
+    close: '关闭',
+    refresh: '刷新',
+    retry: '重试',
+    search: '搜索',
+    back: '返回',
+    all: '全部',
+    today: '今天',
+    yesterday: '昨天',
+    earlier: '更早',
+    statusReady: '就绪',
+    statusError: '错误',
+    copied: '已复制',
+    copy: '复制',
+    exportJson: '导出 JSON',
+    importJson: '导入备份',
+    noData: '暂无数据',
+  },
+  en: {
+    loading: 'Loading…',
+    saving: 'Saving…',
+    saved: 'Saved',
+    save: 'Save',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+    delete: 'Delete',
+    edit: 'Edit',
+    close: 'Close',
+    refresh: 'Refresh',
+    retry: 'Retry',
+    search: 'Search',
+    back: 'Back',
+    all: 'All',
+    today: 'Today',
+    yesterday: 'Yesterday',
+    earlier: 'Earlier',
+    statusReady: 'Ready',
+    statusError: 'Error',
+    copied: 'Copied',
+    copy: 'Copy',
+    exportJson: 'Export JSON',
+    importJson: 'Import Backup',
+    noData: 'No data',
+  },
+} as const;
+
 export const DESKTOP_I18N = {
   zh: {
     // Dashboard

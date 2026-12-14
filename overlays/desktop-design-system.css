@@ -1,42 +1,102 @@
-/* JackYun Desktop — Commercial Obsidian & Alabaster Design System */
+/* JackYun Desktop — Commercial Obsidian & Alabaster Design System (120fps WebKit Optimized) */
+
+:root {
+  --jy-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --jy-ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --jy-ease-press: cubic-bezier(0.2, 0, 0, 1);
+}
 
 :root[data-theme="dark"] {
   --background: #09090b;
   --foreground: #f4f4f5;
-  --card: #111113;
-  --card-border: rgba(255, 255, 255, 0.085);
-  --sidebar-bg: #0c0c0e;
+  --card: #111114;
+  --card-border: rgba(255, 255, 255, 0.09);
+  --card-border-hover: rgba(255, 255, 255, 0.16);
+  --sidebar-bg: #0c0c0f;
   --sidebar-border: rgba(255, 255, 255, 0.075);
-  --muted-foreground: #8b8b94;
-  --brand: #f4f4f5;
-  --brand-strong: #ffffff;
-  --accent: #f4f4f5;
+  --muted-foreground: #9a9aa4;
+  --brand: #60a5fa;
+  --brand-strong: #93c5fd;
+  --accent: #60a5fa;
+  --canvas-glow: radial-gradient(ellipse 75% 42% at 50% -12%, rgba(96, 165, 250, 0.09), transparent 72%);
+  --surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085), 0 1px 2px rgba(0, 0, 0, 0.52), 0 10px 26px -14px rgba(0, 0, 0, 0.78);
+  --surface-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 4px 14px -2px rgba(0, 0, 0, 0.58), 0 18px 34px -14px rgba(0, 0, 0, 0.86);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  --btn-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 6px 14px -6px rgba(0, 0, 0, 0.65);
+  --btn-shadow-active: inset 0 1px 2px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 :root[data-theme="gray"] {
-  --background: #101013;
-  --foreground: #f4f4f5;
-  --card: #17171b;
-  --card-border: rgba(255, 255, 255, 0.095);
-  --sidebar-bg: #131317;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --muted-foreground: #9696a0;
-  --brand: #f4f4f5;
-  --brand-strong: #ffffff;
-  --accent: #f4f4f5;
+  --background: #1c1d21;
+  --foreground: #f1f3f5;
+  --card: #25262b;
+  --card-border: rgba(255, 255, 255, 0.115);
+  --card-border-hover: rgba(255, 255, 255, 0.19);
+  --sidebar-bg: #18191d;
+  --sidebar-border: rgba(255, 255, 255, 0.09);
+  --muted-foreground: #adb5bd;
+  --brand: #74b0ff;
+  --brand-strong: #93c5fd;
+  --accent: #74b0ff;
+  --canvas-glow: radial-gradient(ellipse 75% 42% at 50% -12%, rgba(116, 176, 255, 0.09), transparent 72%);
+  --surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.34), 0 10px 24px -14px rgba(0, 0, 0, 0.54);
+  --surface-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 12px -2px rgba(0, 0, 0, 0.4), 0 16px 30px -12px rgba(0, 0, 0, 0.62);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.17);
+  --btn-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.23), 0 6px 14px -5px rgba(0, 0, 0, 0.46);
+  --btn-shadow-active: inset 0 1px 2px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 :root[data-theme="light"] {
-  --background: #f7f7f9;
+  --background: #f5f6f9;
   --foreground: #09090b;
   --card: #ffffff;
   --card-border: rgba(9, 9, 11, 0.085);
-  --sidebar-bg: #f1f1f4;
+  --card-border-hover: rgba(9, 9, 11, 0.16);
+  --sidebar-bg: #eef0f4;
   --sidebar-border: rgba(9, 9, 11, 0.075);
-  --muted-foreground: #686872;
-  --brand: #18181b;
-  --brand-strong: #09090b;
-  --accent: #18181b;
+  --muted-foreground: #5c5c66;
+  --brand: #1d4ed8;
+  --brand-strong: #1e40af;
+  --accent: #1d4ed8;
+  --canvas-glow: radial-gradient(ellipse 80% 42% at 50% -12%, rgba(29, 78, 216, 0.055), transparent 72%);
+  --surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(9, 9, 11, 0.05), 0 8px 20px -12px rgba(9, 9, 11, 0.11);
+  --surface-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 1), 0 4px 10px -2px rgba(9, 9, 11, 0.08), 0 16px 28px -12px rgba(9, 9, 11, 0.16);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --btn-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 6px 14px -5px rgba(9, 9, 11, 0.14);
+  --btn-shadow-active: inset 0 1px 2px rgba(9, 9, 11, 0.16), 0 1px 2px rgba(9, 9, 11, 0.06);
+}
+
+/* Brand-tinted text selection */
+::selection {
+  background: color-mix(in srgb, var(--brand) 28%, transparent);
+  color: var(--foreground);
+}
+
+/* Static cards get machined rim depth with zero idle transition overhead */
+[data-portal-main] :is(.rounded-2xl, .rounded-3xl) {
+  box-shadow: var(--surface-shadow);
+}
+
+/* Interactive cards get crisp GPU-composited spring elevation & light-catching borders */
+[data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card) {
+  transition: transform 200ms var(--jy-ease-spring), border-color 160ms ease, box-shadow 180ms var(--jy-ease-out);
+}
+
+[data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card):hover:not(:disabled) {
+  transform: translate3d(0, -2px, 0);
+  border-color: var(--card-border-hover);
+  box-shadow: var(--surface-shadow-hover);
+}
+
+[data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card):active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale3d(0.985, 0.985, 1);
+  transition-duration: 75ms;
+  transition-timing-function: var(--jy-ease-press);
+}
+
+html,
+body {
+  overscroll-behavior: none;
 }
 
 body {
@@ -46,158 +106,158 @@ body {
   letter-spacing: -0.008em;
 }
 
-/* Frosted glass Topbar & obsidian Sidebar */
-[data-portal-shell] header {
-  background: color-mix(in srgb, var(--background) 84%, transparent) !important;
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border-bottom: 1px solid var(--sidebar-border) !important;
+/* Native desktop chrome ergonomics: prevent web-like accidental text selection on UI controls */
+[data-portal-shell] aside#portal-navigation,
+[data-portal-content] > header,
+button,
+[role="tablist"] {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
+/* Native macOS Overlay Titlebar: refined vertical surface depth & hairline divider */
 [data-portal-shell] aside#portal-navigation {
-  background: var(--sidebar-bg) !important;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--foreground) 2.2%, var(--sidebar-bg)) 0%, var(--sidebar-bg) 32%) !important;
   border-right: 1px solid var(--sidebar-border) !important;
+  padding-top: 28px !important;
+}
+
+/* Ultra-light 8px frosted glass Topbar for instant WebKit click responsiveness */
+[data-portal-content] > header {
+  position: relative;
+  z-index: 40;
+  background: color-mix(in srgb, var(--background) 92%, transparent) !important;
+  backdrop-filter: blur(8px) saturate(130%);
+  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  border-bottom: 1px solid var(--sidebar-border) !important;
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--foreground) 3%, transparent);
+  -webkit-app-region: drag;
+}
+
+[data-portal-content] > header button,
+[data-portal-content] > header a,
+[data-portal-content] > header input,
+[data-portal-content] > header select {
+  -webkit-app-region: no-drag;
+  touch-action: manipulation;
 }
 
 [data-portal-shell] .jy-nav-link {
+  position: relative;
   border-radius: 10px !important;
   font-size: 13px !important;
   font-weight: 500 !important;
-  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-              color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-              transform 160ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+  touch-action: manipulation;
+  transition: background-color 110ms var(--jy-ease-out),
+              color 110ms var(--jy-ease-out),
+              transform 130ms var(--jy-ease-out) !important;
+}
+
+[data-portal-shell] .jy-nav-link::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--brand);
+  opacity: 0;
+  transform: scale3d(1, 0.35, 1);
+  transition: transform 220ms var(--jy-ease-spring), opacity 150ms ease;
+}
+
+[data-portal-shell] .jy-nav-link :is(svg, .material-icons-round) {
+  transition: transform 180ms var(--jy-ease-spring), opacity 150ms ease;
 }
 
 [data-portal-shell] .jy-nav-link:hover {
-  background: color-mix(in srgb, var(--foreground) 6%, transparent) !important;
-  transform: translateX(2px);
+  background: color-mix(in srgb, var(--foreground) 6.5%, transparent) !important;
+  transform: translate3d(3px, 0, 0);
+}
+
+[data-portal-shell] .jy-nav-link:hover :is(svg, .material-icons-round) {
+  transform: scale3d(1.06, 1.06, 1);
 }
 
 [data-portal-shell] .jy-nav-link:active {
-  transform: scale(0.98);
+  transform: translate3d(1px, 0, 0) scale3d(0.975, 0.975, 1);
+  transition-duration: 75ms !important;
 }
 
 [data-portal-shell] .jy-nav-link[aria-current="page"] {
   background: color-mix(in srgb, var(--foreground) 10%, transparent) !important;
   color: var(--foreground) !important;
   font-weight: 600 !important;
+  box-shadow: var(--btn-highlight), 0 2px 8px -4px rgba(0, 0, 0, 0.28);
 }
 
-/* Spacious, anti-squish main canvas */
+[data-portal-shell] .jy-nav-link[aria-current="page"]::before {
+  opacity: 1;
+  transform: scale3d(1, 1, 1);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--brand) 65%, transparent);
+}
+
+/* Spacious, studio-lit main canvas with static ambient top glow (zero animation cost) */
 [data-portal-main] {
   min-width: 0 !important;
+}
+
+[data-portal-main]:not(:has(> .portal-legacy-frame)) {
+  background-image: var(--canvas-glow);
+  background-repeat: no-repeat;
   padding-left: clamp(1.25rem, 2.6vw, 2.5rem) !important;
   padding-right: clamp(1.25rem, 2.6vw, 2.5rem) !important;
 }
 
 [data-portal-main] > .page-enter,
-[data-portal-main] > div {
-  max-width: 1480px !important;
+[data-portal-main] > div:not(.portal-legacy-frame) {
+  max-width: 1520px;
   width: 100%;
   min-width: 0;
 }
 
-/* Fix Settings inner two-column squishing ONLY (strictly scoped to grids with a direct <aside> child!) */
-@media (max-width: 1279px) {
-  [data-portal-main] .grid:has(> aside) {
-    grid-template-columns: minmax(0, 1fr) !important;
-    gap: 1.25rem !important;
-  }
-  [data-portal-main] .grid:has(> aside) > aside {
-    position: static !important;
-    max-height: none !important;
-  }
-  [data-portal-main] .grid:has(> aside) > aside nav {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 0.375rem !important;
-    margin-top: 0.75rem !important;
-  }
-  [data-portal-main] .grid:has(> aside) > aside nav > button {
-    width: auto !important;
-    padding: 0.45rem 0.75rem !important;
-    font-size: 12.5px !important;
-  }
-  [data-portal-main] .grid:has(> aside) > aside select {
-    display: none !important;
+/* Guarantee balanced 2-column Dashboard Bento */
+.jy-dashboard-bento {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 1.25rem !important;
+}
+
+@media (min-width: 1024px) {
+  .jy-dashboard-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }
 
-@media (min-width: 1280px) {
-  [data-portal-main] .grid:has(> aside) {
-    grid-template-columns: 196px minmax(0, 1fr) !important;
-    gap: 1.5rem !important;
-  }
-}
-
-/* Prevent horizontal squishing inside flex/grid rows & action toolbars */
+/* Prevent horizontal squishing inside flex/grid rows */
 [data-portal-main] main,
 [data-portal-main] section,
 [data-portal-main] article {
   min-width: 0;
 }
 
-[data-portal-main] section.rounded-2xl,
-[data-portal-main] article.rounded-2xl {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 24px rgba(0, 0, 0, 0.08);
-  transition: border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
-              transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
-  animation: jyCardReveal 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+/* Dark-mode readability guard for native form controls */
+:root[data-theme="dark"] [data-portal-main] select,
+:root[data-theme="dark"] [data-portal-main] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+:root[data-theme="dark"] [data-portal-main] textarea,
+:root[data-theme="gray"] [data-portal-main] select,
+:root[data-theme="gray"] [data-portal-main] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+:root[data-theme="gray"] [data-portal-main] textarea {
+  color-scheme: dark;
+  color: var(--foreground);
 }
 
-:root[data-theme="dark"] [data-portal-main] section.rounded-2xl,
-:root[data-theme="dark"] [data-portal-main] article.rounded-2xl,
-:root[data-theme="gray"] [data-portal-main] section.rounded-2xl,
-:root[data-theme="gray"] [data-portal-main] article.rounded-2xl {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 10px 30px rgba(0, 0, 0, 0.24);
+:root[data-theme="light"] [data-portal-main] select,
+:root[data-theme="light"] [data-portal-main] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+:root[data-theme="light"] [data-portal-main] textarea {
+  color-scheme: light;
 }
 
-[data-portal-main] article.rounded-2xl:hover {
-  transform: translateY(-2px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px rgba(0, 0, 0, 0.16);
-}
-
-/* Harmonize Settings nav active item & smooth micro-motion */
-[data-portal-main] aside button {
-  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-              color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-              transform 150ms cubic-bezier(0.16, 1, 0.3, 1) !important;
-}
-
-[data-portal-main] aside button:hover {
-  transform: translateX(2px);
-}
-
-[data-portal-main] aside button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--foreground) 10%, transparent) !important;
-  color: var(--foreground) !important;
-  font-weight: 600 !important;
-}
-
-/* Spring feel on macOS switches and tactile press on buttons */
+/* Spring feel on macOS switches */
 button[role="switch"] > span {
   transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1),
               background-color 180ms ease !important;
-}
-
-[data-portal-main] button:active:not(:disabled) {
-  transform: scale(0.975);
-}
-
-/* Refined inputs and selects */
-[data-portal-main] select,
-[data-portal-main] input[type="text"],
-[data-portal-main] input[type="number"],
-[data-portal-main] input[type="url"] {
-  border-color: var(--card-border);
-  border-radius: 10px;
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-}
-
-[data-portal-main] select:focus,
-[data-portal-main] input:focus {
-  border-color: color-mix(in srgb, var(--foreground) 32%, transparent);
 }
 
 /* Eliminate double border inside Settings search input wrapper */
@@ -219,49 +279,36 @@ button[role="switch"] > span {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
   border-radius: 999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--foreground) 26%, transparent);
+  background: color-mix(in srgb, var(--foreground) 28%, transparent);
 }
 
-/* Fluid motion keyframes */
-@keyframes jyCardReveal {
-  0% {
-    opacity: 0;
-    transform: translateY(8px) scale(0.992);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
+/* Strictly GPU-composited (transform + opacity only) motion keyframes for locked 120fps in WKWebView */
 @keyframes jySplashLogoIn {
   0% {
     opacity: 0;
-    transform: scale(0.84) translateY(8px);
-    filter: blur(8px);
+    transform: translate3d(0, 8px, 0) scale3d(0.88, 0.88, 1);
   }
   100% {
     opacity: 1;
-    transform: scale(1) translateY(0);
-    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
   }
 }
 
 @keyframes jySplashSheen {
   0% {
-    transform: translateX(-140%) skewX(-22deg);
+    transform: translate3d(-140%, 0, 0) skewX(-22deg);
     opacity: 0;
   }
   30% {
     opacity: 0.7;
   }
   100% {
-    transform: translateX(220%) skewX(-22deg);
+    transform: translate3d(220%, 0, 0) skewX(-22deg);
     opacity: 0;
   }
 }
@@ -269,10 +316,595 @@ button[role="switch"] > span {
 @keyframes jySplashTextIn {
   0% {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translate3d(0, 10px, 0);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
+}
+
+@keyframes jyPageReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale3d(0.994, 0.994, 1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes jyFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes jyModalScale {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale3d(0.96, 0.96, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes jyPopoverIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0) scale3d(0.955, 0.955, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes jyVoiceBarIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale3d(0.975, 0.975, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+/* Crisp 28ms staggered cascade across primary sections (backwards-only so fixed modals never trap in a transform context) */
+[data-portal-main] > .page-enter > :is(header, section, article, div):nth-child(1) {
+  animation: jyFadeUp 220ms var(--jy-ease-out) 16ms backwards;
+}
+[data-portal-main] > .page-enter > :is(header, section, article, div):nth-child(2) {
+  animation: jyFadeUp 240ms var(--jy-ease-out) 44ms backwards;
+}
+[data-portal-main] > .page-enter > :is(header, section, article, div):nth-child(3) {
+  animation: jyFadeUp 260ms var(--jy-ease-out) 72ms backwards;
+}
+[data-portal-main] > .page-enter > :is(header, section, article, div):nth-child(4) {
+  animation: jyFadeUp 280ms var(--jy-ease-out) 100ms backwards;
+}
+
+.jy-fade-up {
+  animation: jyFadeUp 200ms var(--jy-ease-out) backwards;
+}
+
+.jy-modal-in {
+  animation: jyModalScale 200ms var(--jy-ease-out) both;
+}
+
+.jy-popover-in {
+  animation: jyPopoverIn 180ms var(--jy-ease-spring) both;
+  transform-origin: top right;
+  background-color: var(--card);
+  box-shadow: var(--surface-shadow-hover);
+}
+
+.jy-voice-bar-in,
+.jy-transcribe-bar {
+  animation: jyVoiceBarIn 190ms var(--jy-ease-out) both;
+}
+
+.jy-glass {
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  box-shadow: var(--surface-shadow);
+}
+
+.jy-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp GPU tactile spring button physics across portal, topbar, and floating surfaces */
+.jy-spring-btn,
+[data-portal-main] button,
+[data-portal-content] > header button {
+  transition: transform 190ms var(--jy-ease-spring),
+              box-shadow 170ms var(--jy-ease-out),
+              border-color 140ms ease,
+              background-color 140ms ease,
+              color 140ms ease,
+              opacity 140ms ease;
+}
+
+[data-portal-main] a,
+[data-portal-main] select {
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 180ms var(--jy-ease-spring);
+}
+
+/* Keep text inputs/textareas strictly free of transform transitions so typing stays zero-lag */
+[data-portal-main] input,
+[data-portal-main] textarea {
+  transition: border-color 130ms ease, box-shadow 140ms ease, background-color 130ms ease;
+}
+
+.jy-spring-btn:hover:not(:disabled),
+[data-portal-main] button:hover:not(:disabled):not([role="switch"]):not([role="tab"]),
+[data-portal-content] > header button:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  box-shadow: var(--btn-shadow-hover);
+}
+
+.jy-spring-btn:active:not(:disabled),
+[data-portal-main] button:active:not(:disabled):not([role="switch"]),
+[data-portal-content] > header button:active:not(:disabled) {
+  transform: translate3d(0, 0.5px, 0) scale3d(0.968, 0.968, 1);
+  box-shadow: var(--btn-shadow-active);
+  transition-duration: 75ms;
+  transition-timing-function: var(--jy-ease-press);
+}
+
+/* macOS-style double-ring keyboard focus */
+[data-portal-main] :focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px color-mix(in srgb, var(--brand) 68%, transparent);
+}
+
+/* Keep wide Markdown tables & code blocks contained without breaking layout */
+[data-portal-main] pre,
+[data-portal-main] table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Compositor-only signature motion: zero per-frame box-shadow or background-position repaints */
+@keyframes jyOrbBreath {
+  0%, 100% {
+    transform: scale3d(0.92, 0.92, 1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale3d(1.06, 1.06, 1);
+    opacity: 1;
+  }
+}
+
+@keyframes jyShimmerTranslate {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes jyMsgSpring {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale3d(0.992, 0.992, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes jyCursorBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.jy-thinking-orb {
+  background: linear-gradient(135deg, #10b981, #38bdf8, #818cf8);
+  box-shadow: 0 0 12px 2px rgba(56, 189, 248, 0.32);
+  animation: jyOrbBreath 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.jy-shimmer-bar {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.jy-shimmer-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--foreground) 16%, transparent) 50%,
+    transparent 100%
+  );
+  animation: jyShimmerTranslate 1.5s ease-in-out infinite;
+}
+
+.jy-msg-in {
+  animation: jyMsgSpring 210ms var(--jy-ease-out) both;
+}
+
+.jy-card-lift {
+  transition: transform 190ms var(--jy-ease-spring),
+              border-color 150ms ease,
+              box-shadow 180ms var(--jy-ease-out);
+}
+
+.jy-card-lift:hover {
+  transform: translate3d(0, -2px, 0);
+  border-color: var(--card-border-hover);
+  box-shadow: var(--surface-shadow-hover);
+}
+
+.jy-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--brand);
+  animation: jyCursorBlink 900ms steps(1) infinite;
+}
+
+/* ==================== Dynamic Island (灵动岛) Apple Spring Motion ==================== */
+@keyframes jyIslandSpringIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale3d(0.94, 0.94, 1);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1.012, 1.012, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes jyIslandBubbleIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0) scale3d(0.84, 0.84, 1);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(1px, 0, 0) scale3d(1.02, 1.02, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes jyIslandCardIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale3d(0.95, 0.95, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes jyWaveBounce {
+  0%, 100% {
+    transform: scale3d(1, 0.32, 1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale3d(1, 1, 1);
+    opacity: 1;
+  }
+}
+
+.jy-island-pill {
+  animation: jyIslandSpringIn 280ms var(--jy-ease-out) both;
+}
+
+.jy-island-bubble {
+  animation: jyIslandBubbleIn 300ms var(--jy-ease-out) both;
+}
+
+.jy-island-card {
+  animation: jyIslandCardIn 240ms var(--jy-ease-out) both;
+  transform-origin: top center;
+}
+
+.jy-wave-bar {
+  transform-origin: center;
+  animation: jyWaveBounce 920ms cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.jy-island-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.jy-island-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.jy-island-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jy-fade-up,
+  .jy-modal-in,
+  .jy-msg-in,
+  .jy-thinking-orb,
+  .jy-shimmer-bar,
+  .jy-shimmer-bar::after,
+  .jy-stream-cursor,
+  .jy-island-pill,
+  .jy-island-bubble,
+  .jy-island-card,
+  .jy-wave-bar {
+    animation: none !important;
+  }
+  [data-portal-shell] .jy-nav-link:hover,
+  [data-portal-main] button:active:not(:disabled),
+  .jy-card-lift:hover {
+    transform: none !important;
+  }
+}
+
+/* Keep CUE Study card area cleanly scrollable above the bottom rating bar with zero overlap */
+[data-cue-study-page] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[data-cue-study-stage] {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+[data-cue-study-stage] > section {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  padding-bottom: 12px !important;
+}
+
+[data-cue-study-ratings] {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0 !important;
+}
+
+/* Practice Timer Focus Fullscreen: expand shell & iframe cleanly in normal flow (avoids macOS WKWebView fixed-iframe clipping/blank bug) */
+html[data-practice-focus="true"] [data-portal-shell] > aside#portal-navigation,
+html[data-practice-focus="true"] [data-portal-content] > header,
+html[data-practice-focus="true"] [data-desktop-ai-widget] {
+  display: none !important;
+}
+
+html[data-practice-focus="true"] [data-portal-shell],
+html[data-practice-focus="true"] [data-portal-content],
+html[data-practice-focus="true"] [data-portal-main] {
+  padding: 0 !important;
+  margin: 0 !important;
+  width: 100vw !important;
+  max-width: none !important;
+  height: 100dvh !important;
+  min-height: 100dvh !important;
+  overflow: hidden !important;
+  background-image: none !important;
+}
+
+html[data-practice-focus="true"] iframe[data-practice-focused="true"] {
+  display: block !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  min-height: 100dvh !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+
+/* Floating AI surfaces follow the active theme and retain layered macOS depth. */
+[data-desktop-ai-widget] {
+  box-shadow: var(--surface-shadow), 0 28px 68px -18px rgba(0, 0, 0, 0.52);
+  transform-origin: bottom right;
+  contain: layout style;
+}
+[data-desktop-ai-widget] button {
+  transition: background-color 140ms ease,
+              color 140ms ease,
+              border-color 140ms ease,
+              box-shadow 170ms var(--jy-ease-out),
+              transform 190ms var(--jy-ease-spring),
+              opacity 140ms ease;
+}
+[data-desktop-ai-widget] button:not(:disabled):hover {
+  transform: translate3d(0, -1px, 0);
+  box-shadow: var(--btn-shadow-hover);
+}
+[data-desktop-ai-widget] button:not(:disabled):active {
+  transform: translate3d(0, 0.5px, 0) scale3d(0.968, 0.968, 1);
+  box-shadow: var(--btn-shadow-active);
+  transition-duration: 75ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-desktop-ai-widget] button {
+    transition: none !important;
+  }
+  [data-desktop-ai-widget] button:not(:disabled):hover,
+  [data-desktop-ai-widget] button:not(:disabled):active {
+    transform: none !important;
+  }
+}
+
+/* Closing matches the floating panel's opening motion (GPU-only). */
+@keyframes jyAiExit {
+  to { opacity: 0; transform: translate3d(0, 7px, 0) scale3d(0.968, 0.968, 1); }
+}
+.jy-ai-exit {
+  animation: jyAiExit 145ms ease-in both;
+  pointer-events: none;
+}
+
+/* Fluid tactile polish for dialogs, drawers, tabs, and live status banners across all pages */
+@keyframes jyDialogEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale3d(0.965, 0.965, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes jyStatusSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+[role="dialog"]:not(.jy-ai-exit),
+[aria-modal="true"]:not(.jy-ai-exit) {
+  animation: jyDialogEnter 240ms var(--jy-ease-out) backwards;
+  box-shadow: var(--surface-shadow), 0 28px 68px -18px rgba(0, 0, 0, 0.52);
+}
+
+[data-portal-main] [role="status"],
+[data-portal-main] [role="alert"] {
+  animation: jyStatusSlideIn 210ms var(--jy-ease-out) both;
+}
+
+[data-portal-main] [role="tab"] {
+  transition: background-color 180ms var(--jy-ease-out),
+              color 180ms var(--jy-ease-out),
+              border-color 180ms ease,
+              box-shadow 200ms var(--jy-ease-out),
+              transform 200ms var(--jy-ease-spring);
+}
+
+[data-portal-main] [role="tab"][aria-selected="true"],
+[data-portal-main] [role="tab"][data-state="active"] {
+  box-shadow: var(--btn-highlight), 0 4px 12px -4px rgba(0, 0, 0, 0.28);
+}
+
+[data-portal-main] [role="tab"]:active:not(:disabled) {
+  transform: scale(0.968);
+  transition-duration: 85ms;
+}
+
+[data-portal-main] details > summary {
+  transition: color 150ms ease, opacity 150ms ease;
+}
+
+[data-portal-main] details[open] > *:not(summary) {
+  animation: jyFadeUp 210ms var(--jy-ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jy-ai-exit,
+  .jy-popover-in,
+  .jy-voice-bar-in,
+  .jy-transcribe-bar,
+  [data-portal-main] > .page-enter > :is(header, section, article, div),
+  [role="dialog"],
+  [aria-modal="true"],
+  [data-portal-main] [role="status"],
+  [data-portal-main] [role="alert"],
+  [data-portal-main] details[open] > *:not(summary) {
+    animation: none !important;
+  }
+  .jy-spring-btn,
+  [data-portal-main] button,
+  [data-portal-content] > header button,
+  [data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card),
+  [data-portal-main] [role="tab"] {
+    transition: none !important;
+  }
+  .jy-spring-btn:hover,
+  .jy-spring-btn:active,
+  [data-portal-main] button:hover,
+  [data-portal-main] button:active,
+  [data-portal-content] > header button:hover,
+  [data-portal-content] > header button:active,
+  [data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card):hover,
+  [data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card):active,
+  [data-portal-main] [role="tab"]:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+html[data-reduced-motion="true"] .jy-fade-up,
+html[data-reduced-motion="true"] .jy-modal-in,
+html[data-reduced-motion="true"] .jy-popover-in,
+html[data-reduced-motion="true"] .jy-voice-bar-in,
+html[data-reduced-motion="true"] .jy-transcribe-bar,
+html[data-reduced-motion="true"] .jy-msg-in,
+html[data-reduced-motion="true"] .jy-ai-exit,
+html[data-reduced-motion="true"] .jy-island-pill,
+html[data-reduced-motion="true"] .jy-island-bubble,
+html[data-reduced-motion="true"] .jy-island-card,
+html[data-reduced-motion="true"] [data-portal-main] > .page-enter > :is(header, section, article, div),
+html[data-reduced-motion="true"] [role="dialog"],
+html[data-reduced-motion="true"] [aria-modal="true"],
+html[data-reduced-motion="true"] [data-portal-main] [role="status"],
+html[data-reduced-motion="true"] [data-portal-main] [role="alert"],
+html[data-reduced-motion="true"] [data-portal-main] details[open] > *:not(summary),
+html[data-page-motion="false"] .jy-fade-up,
+html[data-page-motion="false"] .jy-modal-in,
+html[data-page-motion="false"] .jy-popover-in,
+html[data-page-motion="false"] [data-portal-main] > .page-enter > :is(header, section, article, div),
+html[data-page-motion="false"] [role="dialog"],
+html[data-page-motion="false"] [aria-modal="true"] {
+  animation: none !important;
+  transition: none !important;
+}
+
+html[data-reduced-motion="true"] :is(.jy-spring-btn, [data-portal-main] button, [data-portal-content] > header button, [data-portal-shell] .jy-nav-link, .jy-product-card):is(:hover, :active) {
+  transform: none !important;
+}
+
+/* Instant button click feedback & full scrollable viewport guarantee across all pages */
+[data-portal-main] {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+[data-portal-main] :is(button, a, label[class*="cursor-pointer"], [role="button"]) {
+  touch-action: manipulation;
+}
+
+/* Global Dark & Gray safety net for any stray hardcoded light cards, buttons, and tinted blocks in portal views */
+:root[data-theme="dark"] [data-portal-main] :is(.bg-white, .bg-\[\#ffffff\], .bg-\[\#fff\], .bg-\[\#f8f9fa\], .bg-\[\#f6f8fc\], .bg-slate-50, .bg-gray-50, .bg-zinc-50, .bg-neutral-50, .bg-stone-50):not([role="switch"]):not([role="switch"] *),
+:root[data-theme="gray"] [data-portal-main] :is(.bg-white, .bg-\[\#ffffff\], .bg-\[\#fff\], .bg-\[\#f8f9fa\], .bg-\[\#f6f8fc\], .bg-slate-50, .bg-gray-50, .bg-zinc-50, .bg-neutral-50, .bg-stone-50):not([role="switch"]):not([role="switch"] *) {
+  background-color: var(--card);
+  color: var(--foreground);
+  border-color: var(--card-border);
 }

@@ -163,13 +163,19 @@
             pill.appendChild(label);
             serversEl.appendChild(pill);
 
-            if (srv.online && Array.isArray(srv.models)) {
-              srv.models.forEach(function (modelId) {
+            var list = Array.isArray(srv.modelDetails) && srv.modelDetails.length
+              ? srv.modelDetails
+              : (Array.isArray(srv.models) ? srv.models.map(function (id) { return { id: id, state: 'unknown', kind: 'chat' }; }) : []);
+
+            if (srv.online && list.length) {
+              list.forEach(function (item) {
+                var modelId = item.id;
+                var stateTag = item.state === 'loaded' ? '[已加载] ' : item.state === 'not-loaded' ? '[未加载] ' : '';
                 var key = srv.port + '|' + srv.protocol + '|' + modelId;
                 modelMap[key] = { port: srv.port, protocol: srv.protocol, model: modelId, serverName: srv.name };
                 var opt = document.createElement('option');
                 opt.value = key;
-                opt.textContent = srv.name + ' · ' + modelId;
+                opt.textContent = stateTag + srv.name + ' · ' + modelId;
                 modelEl.appendChild(opt);
                 count += 1;
               });
@@ -181,7 +187,7 @@
             opt.value = '';
             opt.textContent = '未检测到已加载的本地模型';
             modelEl.appendChild(opt);
-            statusEl.textContent = '请先在 LM Studio 或 Ollama 中启动本地服务并加载模型，再点击「重新扫描」';
+            statusEl.innerHTML = '未检测到运行中的本地模型，请按 3 步排查：① 打开 <b>LM Studio</b>（左侧 Developer → 点击 <b>Start Server</b>，端口 1234）或终端运行 <code>ollama serve</code>；② 确认已<b>加载至少 1 个模型</b>；③ 点击右上角<b>「重新扫描」</b>。';
           } else {
             if (savedKey && modelMap[savedKey]) modelEl.value = savedKey;
             statusEl.textContent = '已通过零 CORS 桌面桥接就绪 · 发现 ' + count + ' 个可用本地模型';
