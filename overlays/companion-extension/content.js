@@ -295,7 +295,7 @@
   function isExcludedChatGptNode(el) {
     if (!el || !(el instanceof Element)) return true;
     return Boolean(el.closest(
-      '[data-composer-body], [data-thread-scroll-footer], [data-app-shell-responsive-sidebar], '
+      '[data-composer-body], [data-thread-scroll-footer], #app-shell-sidebar, .app-shell-left-panel, '
       + '[data-app-shell-titlebar], [data-app-shell-main-titlebar], [data-app-shell-header-slot], '
       + '[data-message-author-role="user"], [data-turn-role="user"], '
       + 'nav, aside, header, form, #jackyun-ai-automation-overlay, #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain'
