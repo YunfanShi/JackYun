@@ -548,6 +548,11 @@ export default function DesktopPackagesPanel() {
                   {isEn ? `Download DMG` : `手动下载 DMG`}
                 </a>
               ))}
+              {remoteInfo.coreUpdateAvailable && !remoteInfo.atomicCoreAsset?.sha256 && (
+                <span className="self-center text-[11px] text-[var(--muted-foreground)]">
+                  {isEn ? '(Checksums unavailable — use DMG)' : '（未获取到 SHA256SUMS 校验，请手动下载 DMG）'}
+                </span>
+              )}
               {remoteInfo.htmlUrl && (
                 <a
                   href={remoteInfo.htmlUrl}

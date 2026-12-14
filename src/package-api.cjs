@@ -112,7 +112,11 @@ function handlePackages(request, response) {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         const dataDir = getDataDir();
         const store = getStoreDir();
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const envVer = process.env.JACKYUN_DESKTOP_VERSION;
+        const desktopVersion =
+          envVer && /^\d+\.\d+\.\d+$/.test(envVer) && envVer !== DESKTOP_CORE_VERSION
+            ? (DESKTOP_CORE_VERSION || envVer)
+            : (DESKTOP_CORE_VERSION || envVer || '0.4.2');
         const security = loadSecurityConfig(dataDir);
         let result;
         switch (body.action) {

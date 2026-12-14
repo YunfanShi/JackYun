@@ -179,22 +179,27 @@ async function checkGitHubRelease(options = {}) {
     const releaseVersion = normalizeTagVersion(data.tag_name);
     const assets = Array.isArray(data.assets) ? data.assets : [];
 
-    // Auto-fetch SHA256SUMS.txt if published alongside the release assets
+    // Auto-fetch SHA256SUMS.txt with its own dedicated 15s timeout so slow CDN redirects never drop checksums
     let checksums = {};
     const shaAsset = assets.find(
       (a) => a && typeof a.name === 'string' && /^SHA256SUMS(?:\.txt)?$/i.test(a.name) && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://'),
     );
     if (shaAsset) {
+      const sumController = new AbortController();
+      const sumTimer = setTimeout(() => sumController.abort(), 15_000);
       try {
         const sumRes = await fetchImpl(shaAsset.browser_download_url, {
+          redirect: 'follow',
           headers: { 'User-Agent': `JackYun-Desktop/${currentDesktopVersion}` },
-          signal: controller.signal,
+          signal: sumController.signal,
         });
         if (sumRes.ok) {
           checksums = parseSha256Sums(await sumRes.text());
         }
       } catch {
         // Non-fatal: release metadata still succeeds without SHA256SUMS.txt
+      } finally {
+        clearTimeout(sumTimer);
       }
     }
 
