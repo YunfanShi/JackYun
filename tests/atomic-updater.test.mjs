@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {
+  parseSha256Sums,
+  checkGitHubRelease,
+  stageAndApplyCoreAppUpdate,
+} = require('../src/remote-updater.cjs');
+
+test('parseSha256Sums parses standard shasum output, binary flags, and skips invalid lines', () => {
+  const hashA = 'a'.repeat(64);
+  const hashB = 'b'.repeat(64);
+  const raw = [
+    '# comment',
+    `${hashA}  JackYun-Desktop-0.4.2-macos-arm64.app.tar.gz`,
+    `${hashB} *path/to/jackyun-portal-3.87.0.tar.gz`,
+    'not-a-valid-line',
+    '',
+  ].join('\n');
+  const parsed = parseSha256Sums(raw);
+  assert.equal(parsed['JackYun-Desktop-0.4.2-macos-arm64.app.tar.gz'], hashA);
+  assert.equal(parsed['jackyun-portal-3.87.0.tar.gz'], hashB);
+  assert.equal(Object.keys(parsed).length, 2);
+});
+
+test('checkGitHubRelease auto-binds SHA256SUMS.txt to core and portal assets and picks recommendedAction', async () => {
+  const coreSha = '1'.repeat(64);
+  const portalSha = '2'.repeat(64);
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/releases/latest')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: 'v0.4.2',
+          name: 'JackYun Desktop v0.4.2',
+          body: 'Release notes',
+          html_url: 'https://github.com/YunfanShi/JackYun/releases/tag/v0.4.2',
+          assets: [
+            { name: 'JackYun-Desktop-0.4.2-macos-arm64.app.tar.gz', size: 1000, browser_download_url: 'https://example.com/core.app.tar.gz' },
+            { name: 'JackYun-Desktop-0.4.2-macos-arm64.dmg', size: 2000, browser_download_url: 'https://example.com/core.dmg' },
+            { name: 'jackyun-portal-3.87.0.tar.gz', size: 500, browser_download_url: 'https://example.com/portal.tar.gz' },
+            { name: 'SHA256SUMS.txt', size: 200, browser_download_url: 'https://example.com/SHA256SUMS.txt' },
+          ],
+        }),
+      };
+    }
+    if (String(url).endsWith('/SHA256SUMS.txt')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          `${coreSha}  JackYun-Desktop-0.4.2-macos-arm64.app.tar.gz\n${portalSha}  jackyun-portal-3.87.0.tar.gz\n`,
+      };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  // Case 1: Desktop core is older -> recommends core-atomic-update
+  const resCore = await checkGitHubRelease({ desktopVersion: '0.4.1', portalVersion: '3.86.2', fetchImpl });
+  assert.equal(resCore.ok, true);
+  assert.equal(resCore.hasChecksums, true);
+  assert.equal(resCore.coreUpdateAvailable, true);
+  assert.equal(resCore.recommendedAction, 'core-atomic-update');
+  assert.equal(resCore.atomicCoreAsset?.sha256, coreSha);
+  assert.equal(resCore.portalAssets[0].sha256, portalSha);
+  assert.equal(resCore.portalAssets[0].version, '3.87.0');
+
+  // Case 2: Desktop core is current, Portal is older -> recommends portal-hot-update
+  const resPortal = await checkGitHubRelease({ desktopVersion: '0.4.2', portalVersion: '3.86.2', fetchImpl });
+  assert.equal(resPortal.coreUpdateAvailable, false);
+  assert.equal(resPortal.portalUpdateAvailable, true);
+  assert.equal(resPortal.recommendedAction, 'portal-hot-update');
+});
+
+test('stageAndApplyCoreAppUpdate verifies SHA-256, stages sibling .app, and generates atomic swap + rollback script', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'jackyun-atomic-core-'));
+  try {
+    const appsDir = join(workDir, 'Applications');
+    const dataDir = join(workDir, 'data');
+    const targetApp = join(appsDir, 'JackYun Desktop.app');
+    mkdirSync(join(targetApp, 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(join(targetApp, 'Contents', 'Info.plist'), '<plist>old</plist>');
+
+    // Build a valid new .app.tar.gz archive
+    const buildSrc = join(workDir, 'build-src');
+    const newApp = join(buildSrc, 'JackYun Desktop.app');
+    mkdirSync(join(newApp, 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(join(newApp, 'Contents', 'Info.plist'), '<plist>new-0.4.2</plist>');
+    writeFileSync(join(newApp, 'Contents', 'MacOS', 'jackyun-desktop'), '#!/bin/sh\necho ok\n');
+    const archivePath = join(workDir, 'core.app.tar.gz');
+    execFileSync('tar', ['-czf', archivePath, '-C', buildSrc, 'JackYun Desktop.app']);
+    const archiveBuf = readFileSync(archivePath);
+    const validSha = createHash('sha256').update(archiveBuf).digest('hex');
+
+    const mockFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => String(archiveBuf.length) },
+      arrayBuffer: async () => archiveBuf.buffer.slice(archiveBuf.byteOffset, archiveBuf.byteOffset + archiveBuf.byteLength),
+    });
+
+    // Reject tampered SHA-256
+    await assert.rejects(
+      () =>
+        stageAndApplyCoreAppUpdate({
+          url: 'https://example.com/core.app.tar.gz',
+          expectedSha256: 'f'.repeat(64),
+          targetAppPath: targetApp,
+          dataDir,
+          fetchImpl: mockFetch,
+          dryRun: true,
+        }),
+      /校验失败/,
+    );
+
+    // Valid dryRun stages sibling .app and generates atomic swap+rollback script
+    const staged = await stageAndApplyCoreAppUpdate({
+      url: 'https://example.com/core.app.tar.gz',
+      expectedSha256: validSha,
+      targetVersion: '0.4.2',
+      targetAppPath: targetApp,
+      dataDir,
+      fetchImpl: mockFetch,
+      dryRun: true,
+    });
+    assert.equal(staged.ok, true);
+    assert.equal(staged.dryRun, true);
+    assert.equal(staged.sha256, validSha);
+    assert.equal(existsSync(join(staged.stagedAppPath, 'Contents', 'Info.plist')), true);
+    assert.equal(readFileSync(join(staged.stagedAppPath, 'Contents', 'Info.plist'), 'utf8'), '<plist>new-0.4.2</plist>');
+
+    const scriptContent = readFileSync(staged.scriptPath, 'utf8');
+    assert.ok(scriptContent.includes('mv "$TARGET_APP" "$BACKUP_APP"'), 'Must atomically move current app to backup');
+    assert.ok(scriptContent.includes('mv "$STAGED_APP" "$TARGET_APP"'), 'Must atomically swap staged app into place');
+    assert.ok(scriptContent.includes('mv "$BACKUP_APP" "$TARGET_APP"'), 'Must automatically roll back on health-check failure');
+    assert.ok(scriptContent.includes('xattr -cr "$TARGET_APP"'), 'Must clear quarantine attribute');
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

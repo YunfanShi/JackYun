@@ -1,10 +1,10 @@
 'use strict';
 
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
-const { existsSync, lstatSync, readdirSync } = require('node:fs');
-const { mkdir, rename, rm, writeFile } = require('node:fs/promises');
-const { join, resolve } = require('node:path');
+const { accessSync, constants: fsConstants, existsSync, lstatSync, readdirSync, readFileSync } = require('node:fs');
+const { chmod, mkdir, rename, rm, writeFile } = require('node:fs/promises');
+const { basename, dirname, join, resolve } = require('node:path');
 const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./package-store.cjs');
 
 const DEFAULT_REPO = 'YunfanShi/JackYun';
@@ -17,6 +17,49 @@ function normalizeTagVersion(tag) {
   if (typeof tag !== 'string') return null;
   const match = tag.trim().match(/^v?(\d+\.\d+\.\d+)$/);
   return match ? match[1] : null;
+}
+
+function parseSha256Sums(text) {
+  const map = {};
+  if (typeof text !== 'string' || !text.trim()) return map;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (!m) continue;
+    const hash = m[1].toLowerCase();
+    const filename = basename(m[2].trim());
+    if (filename) map[filename] = hash;
+  }
+  return map;
+}
+
+function extractPortalAssetVersion(name) {
+  const m = String(name || '').match(/^jackyun-portal-v?(\d+\.\d+\.\d+)\.tar\.gz$/i);
+  return m ? m[1] : null;
+}
+
+function resolveCurrentAppBundlePath(explicitPath) {
+  if (typeof explicitPath === 'string' && explicitPath.trim().endsWith('.app')) {
+    return resolve(explicitPath.trim());
+  }
+  if (typeof process.env.JACKYUN_APP_BUNDLE_PATH === 'string' && process.env.JACKYUN_APP_BUNDLE_PATH.trim().endsWith('.app')) {
+    return resolve(process.env.JACKYUN_APP_BUNDLE_PATH.trim());
+  }
+  let cur = resolve(process.execPath || '');
+  for (let i = 0; i < 8; i += 1) {
+    if (cur.endsWith('.app') && existsSync(join(cur, 'Contents', 'Info.plist'))) {
+      return cur;
+    }
+    const parent = dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  const defaultApp = '/Applications/JackYun Desktop.app';
+  if (existsSync(join(defaultApp, 'Contents', 'Info.plist'))) {
+    return defaultApp;
+  }
+  return null;
 }
 
 async function checkGitHubRelease(options = {}) {
@@ -61,6 +104,26 @@ async function checkGitHubRelease(options = {}) {
     const data = await res.json();
     const releaseVersion = normalizeTagVersion(data.tag_name);
     const assets = Array.isArray(data.assets) ? data.assets : [];
+
+    // Auto-fetch SHA256SUMS.txt if published alongside the release assets
+    let checksums = {};
+    const shaAsset = assets.find(
+      (a) => a && typeof a.name === 'string' && /^SHA256SUMS(?:\.txt)?$/i.test(a.name) && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://'),
+    );
+    if (shaAsset) {
+      try {
+        const sumRes = await fetchImpl(shaAsset.browser_download_url, {
+          headers: { 'User-Agent': `JackYun-Desktop/${currentDesktopVersion}` },
+          signal: controller.signal,
+        });
+        if (sumRes.ok) {
+          checksums = parseSha256Sums(await sumRes.text());
+        }
+      } catch {
+        // Non-fatal: release metadata still succeeds without SHA256SUMS.txt
+      }
+    }
+
     const portalAssets = [];
     const moduleAssets = [];
     const coreAssets = [];
@@ -71,20 +134,39 @@ async function checkGitHubRelease(options = {}) {
         name: asset.name,
         size: Number(asset.size || 0),
         downloadUrl: asset.browser_download_url,
+        sha256: checksums[asset.name] || null,
       };
-      if (/^jackyun-portal-/i.test(asset.name)) portalAssets.push(entry);
-      else if (/\.(dmg|app\.tar\.gz)$/i.test(asset.name)) coreAssets.push(entry);
-      else if (/\.(tar\.gz|zip|json)$/i.test(asset.name)) moduleAssets.push(entry);
+      if (/^jackyun-portal-/i.test(asset.name)) {
+        entry.version = extractPortalAssetVersion(asset.name);
+        portalAssets.push(entry);
+      } else if (/\.(dmg|app\.tar\.gz)$/i.test(asset.name)) {
+        coreAssets.push(entry);
+      } else if (/\.(tar\.gz|zip|json)$/i.test(asset.name)) {
+        moduleAssets.push(entry);
+      }
     }
 
     const coreUpdateAvailable = Boolean(
       releaseVersion && coreAssets.length > 0 && compareSemver(releaseVersion, currentDesktopVersion) > 0,
     );
+    const atomicCoreAsset = coreAssets.find((a) => /\.app\.tar\.gz$/i.test(a.name) && Boolean(a.sha256)) || null;
+    const latestPortalAsset = portalAssets.find((a) => Boolean(a.sha256)) || portalAssets[0] || null;
+    const portalUpdateAvailable = Boolean(
+      latestPortalAsset?.version &&
+        /^\d+\.\d+\.\d+$/.test(String(currentPortalVersion || '')) &&
+        compareSemver(latestPortalAsset.version, currentPortalVersion) > 0,
+    );
+    const recommendedAction = coreUpdateAvailable && atomicCoreAsset
+      ? 'core-atomic-update'
+      : portalUpdateAvailable && latestPortalAsset?.sha256
+        ? 'portal-hot-update'
+        : 'none';
 
     return {
       ok: true,
       repo,
       hasRelease: true,
+      hasChecksums: Object.keys(checksums).length > 0,
       tagName: data.tag_name || '',
       releaseVersion,
       name: data.name || data.tag_name || '',
@@ -94,6 +176,9 @@ async function checkGitHubRelease(options = {}) {
       currentDesktopVersion,
       currentPortalVersion,
       coreUpdateAvailable,
+      portalUpdateAvailable,
+      recommendedAction,
+      atomicCoreAsset,
       requiresCoreRestart: coreUpdateAvailable,
       coreAssets,
       portalAssets,
@@ -230,6 +315,7 @@ async function downloadAndInstallRemotePackage({
   dataDir,
   desktopVersion = DESKTOP_CORE_VERSION,
   trustedPublicKeys = {},
+  requireSignature = true,
   fetchImpl = globalThis.fetch,
   timeoutMs = REQUEST_TIMEOUT_MS,
 }) {
@@ -262,18 +348,240 @@ async function downloadAndInstallRemotePackage({
     return await installPackage(store, packageRoot, {
       desktopVersion,
       trustedPublicKeys,
-      requireSignature: true,
+      requireSignature,
     });
   } finally {
     await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
   }
 }
 
+function inspectAppBundleTarSafety(archivePath) {
+  const plain = execFileSync('tar', ['-tzf', archivePath], {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 60_000,
+  });
+  const entries = plain.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (entries.length === 0) throw new Error('桌面端更新包为空');
+  for (const entry of entries) {
+    if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
+      throw new Error(`桌面端更新包包含非法路径：${entry}`);
+    }
+  }
+  return { entryCount: entries.length };
+}
+
+function readCoreUpdateStatus(dataDir) {
+  try {
+    const statusPath = join(resolve(dataDir), 'core-update-status.json');
+    if (!existsSync(statusPath)) return null;
+    return JSON.parse(readFileSync(statusPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function shellQuote(val) {
+  return `'${String(val).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Atomic macOS .app self-updater with health-check verification and automatic rollback:
+ * 1. Downloads .app.tar.gz over HTTPS & strictly verifies SHA-256
+ * 2. Extracts to a sibling staging directory on the SAME filesystem as target .app
+ * 3. Writes & spawns a detached swap script that:
+ *    - waits for current process exit
+ *    - atomically swaps target.app -> target.app.bak and staged.app -> target.app
+ *    - clears quarantine & launches new .app
+ *    - polls /api/health; if new version fails to start, automatically rolls back to .bak
+ */
+async function stageAndApplyCoreAppUpdate({
+  url,
+  expectedSha256,
+  targetVersion = '',
+  targetAppPath,
+  dataDir,
+  appPid = process.ppid || process.pid,
+  healthUrl = 'http://127.0.0.1:45817/api/health',
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 120_000,
+  dryRun = false,
+}) {
+  if (process.platform !== 'darwin' && !dryRun) {
+    throw new Error('当前原子自更新仅支持 macOS (.app)');
+  }
+  const resolvedTarget = resolveCurrentAppBundlePath(targetAppPath);
+  if (!resolvedTarget || !existsSync(join(resolvedTarget, 'Contents', 'Info.plist'))) {
+    throw new Error('未检测到已安装的 JackYun Desktop.app，请先将应用拖入「应用程序」文件夹或下载 DMG 安装');
+  }
+  const parentDir = dirname(resolvedTarget);
+  try {
+    accessSync(parentDir, fsConstants.W_OK);
+  } catch {
+    throw new Error(`应用所在目录无写入权限（${parentDir}），请将应用移动到 /Applications 或手动下载 DMG 更新`);
+  }
+
+  const updateId = randomUUID().slice(0, 8);
+  const stageRoot = join(resolve(dataDir), '.core-update-stage', updateId);
+  const extractDir = join(stageRoot, 'extracted');
+  await mkdir(extractDir, { recursive: true });
+
+  const dl = await downloadAndVerifyAsset({
+    url,
+    expectedSha256,
+    destDir: stageRoot,
+    filename: 'core-app.tar.gz',
+    fetchImpl,
+    timeoutMs,
+  });
+  inspectAppBundleTarSafety(dl.filePath);
+  execFileSync('tar', ['--no-same-owner', '-xzf', dl.filePath, '-C', extractDir], { timeout: 60_000 });
+
+  const appBundles = readdirSync(extractDir, { withFileTypes: true }).filter(
+    (d) => d.isDirectory() && d.name.endsWith('.app'),
+  );
+  if (appBundles.length !== 1) {
+    throw new Error('桌面端更新包中未找到唯一的 .app 应用目录');
+  }
+  const extractedApp = join(extractDir, appBundles[0].name);
+  if (!existsSync(join(extractedApp, 'Contents', 'Info.plist')) || !existsSync(join(extractedApp, 'Contents', 'MacOS'))) {
+    throw new Error('解压后的 .app 结构不完整（缺少 Info.plist 或 MacOS 可执行目录）');
+  }
+
+  // Move staged .app onto the SAME filesystem as targetAppPath so the final swap is an atomic rename(2)
+  const stagedSiblingApp = join(parentDir, `.JackYun-Desktop-new-${updateId}.app`);
+  const backupSiblingApp = join(parentDir, `.JackYun-Desktop-bak-${updateId}.app`);
+  const statusFile = join(resolve(dataDir), 'core-update-status.json');
+  await rm(stagedSiblingApp, { recursive: true, force: true });
+  try {
+    await rename(extractedApp, stagedSiblingApp);
+  } catch {
+    // Cross-device fallback (e.g. dataDir on different volume than /Applications)
+    execFileSync('cp', ['-a', extractedApp, stagedSiblingApp], { timeout: 60_000 });
+  }
+
+  const scriptPath = join(stageRoot, 'apply-core-update.sh');
+  const script = `#!/bin/bash
+set -u
+TARGET_APP=${shellQuote(resolvedTarget)}
+STAGED_APP=${shellQuote(stagedSiblingApp)}
+BACKUP_APP=${shellQuote(backupSiblingApp)}
+STAGE_ROOT=${shellQuote(stageRoot)}
+STATUS_FILE=${shellQuote(statusFile)}
+HEALTH_URL=${shellQuote(healthUrl)}
+APP_PID=${Number(appPid) || 0}
+TARGET_VERSION=${shellQuote(targetVersion || 'latest')}
+
+write_status() {
+  local ok_val="$1"
+  local st="$2"
+  local msg="$3"
+  printf '{"ok":%s,"status":"%s","version":"%s","message":"%s","updatedAt":"%s"}\n' "$ok_val" "$st" "$TARGET_VERSION" "$msg" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+
+# 1. Wait for current desktop app to exit cleanly
+if [ "$APP_PID" -gt 1 ]; then
+  for i in $(seq 1 30); do
+    if ! kill -0 "$APP_PID" 2>/dev/null; then
+      break
+    fi
+    if [ "$i" -eq 16 ]; then
+      kill -TERM "$APP_PID" 2>/dev/null || true
+    fi
+    sleep 0.5
+  done
+fi
+
+# 2. Atomic swap: current -> backup, staged -> target
+rm -rf "$BACKUP_APP"
+if ! mv "$TARGET_APP" "$BACKUP_APP"; then
+  rm -rf "$STAGED_APP" "$STAGE_ROOT"
+  write_status false "swap_failed" "无法移动旧版应用，已中止更新"
+  exit 1
+fi
+
+if ! mv "$STAGED_APP" "$TARGET_APP"; then
+  mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
+  rm -rf "$STAGE_ROOT"
+  write_status false "swap_failed" "原子替换新版失败，已原地保留旧版"
+  open -n "$TARGET_APP" 2>/dev/null || true
+  exit 1
+fi
+
+# 3. Clear quarantine and launch new version
+xattr -cr "$TARGET_APP" 2>/dev/null || true
+open -n "$TARGET_APP" 2>/dev/null || true
+
+# 4. Health check new version (up to 25s); auto-rollback on failure
+HEALTHY=0
+for i in $(seq 1 25); do
+  if curl -sf --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then
+    HEALTHY=1
+    break
+  fi
+  sleep 1
+done
+
+if [ "$HEALTHY" -eq 1 ]; then
+  rm -rf "$BACKUP_APP" "$STAGE_ROOT"
+  write_status true "applied" "已原子升级至 v$TARGET_VERSION 并通过启动健康检查"
+  exit 0
+fi
+
+# 5. Automatic rollback to backup .app
+pkill -f "$TARGET_APP/Contents/MacOS" 2>/dev/null || true
+sleep 1
+rm -rf "$TARGET_APP"
+mv "$BACKUP_APP" "$TARGET_APP"
+rm -rf "$STAGE_ROOT"
+write_status false "rolled_back" "新版启动健康检查超时，已自动回退至上一可用版本"
+open -n "$TARGET_APP" 2>/dev/null || true
+exit 0
+`;
+  await writeFile(scriptPath, script, 'utf8');
+  await chmod(scriptPath, 0o755);
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      scheduled: false,
+      targetVersion,
+      targetAppPath: resolvedTarget,
+      stagedAppPath: stagedSiblingApp,
+      backupAppPath: backupSiblingApp,
+      scriptPath,
+      sha256: dl.sha256,
+      bytes: dl.bytes,
+    };
+  }
+
+  const child = spawn('/bin/bash', [scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+
+  return {
+    ok: true,
+    scheduled: true,
+    targetVersion,
+    targetAppPath: resolvedTarget,
+    backupAppPath: backupSiblingApp,
+    sha256: dl.sha256,
+    bytes: dl.bytes,
+  };
+}
+
 module.exports = {
   DEFAULT_REPO,
   normalizeTagVersion,
+  parseSha256Sums,
+  resolveCurrentAppBundlePath,
+  readCoreUpdateStatus,
   checkGitHubRelease,
   downloadAndVerifyAsset,
   inspectTarArchiveSafety,
   downloadAndInstallRemotePackage,
+  stageAndApplyCoreAppUpdate,
 };

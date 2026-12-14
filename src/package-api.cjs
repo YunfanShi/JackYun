@@ -12,7 +12,12 @@ const {
   setPackageEnabled,
   uninstallPackage,
 } = require('./package-store.cjs');
-const { checkGitHubRelease, downloadAndInstallRemotePackage } = require('./remote-updater.cjs');
+const {
+  checkGitHubRelease,
+  downloadAndInstallRemotePackage,
+  readCoreUpdateStatus,
+  stageAndApplyCoreAppUpdate,
+} = require('./remote-updater.cjs');
 const { discoverCatalog, createAndInstallPlugin } = require('./plugin-platform.cjs');
 const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
 
@@ -117,6 +122,7 @@ function handlePackages(request, response) {
               desktopVersion,
               portalSource: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
               rollbackNotice: process.env.JACKYUN_PORTAL_ROLLBACK_NOTICE || '',
+              coreUpdateStatus: readCoreUpdateStatus(dataDir),
               securityPolicy: {
                 requireSignature: security.requireSignature,
                 trustedKeyIds: security.trustedKeyIds,
@@ -196,12 +202,50 @@ function handlePackages(request, response) {
               dataDir,
               desktopVersion,
               trustedPublicKeys: security.trustedPublicKeys,
+              requireSignature: security.requireSignature,
             });
             result = {
               ...installed,
               restartRequired: installed.id === 'jackyun-portal',
             };
             break;
+          }
+          case 'core-self-update': {
+            let targetUrl = typeof body.url === 'string' ? body.url.trim() : '';
+            let targetSha = typeof body.expectedSha256 === 'string' ? body.expectedSha256.trim() : '';
+            let targetVersion = typeof body.targetVersion === 'string' ? body.targetVersion.trim() : '';
+            if (!targetUrl || !targetSha) {
+              const latest = await checkGitHubRelease({
+                repo: typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined,
+                desktopVersion,
+                portalVersion: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
+              });
+              if (!latest.ok || !latest.atomicCoreAsset) {
+                throw new Error('远端未找到带 SHA-256 校验的 .app.tar.gz 自更新包，请使用 DMG 手动更新');
+              }
+              targetUrl = latest.atomicCoreAsset.downloadUrl;
+              targetSha = latest.atomicCoreAsset.sha256;
+              targetVersion = latest.releaseVersion || latest.tagName || '';
+            }
+            const staged = await stageAndApplyCoreAppUpdate({
+              url: targetUrl,
+              expectedSha256: targetSha,
+              targetVersion,
+              targetAppPath: typeof body.targetAppPath === 'string' ? body.targetAppPath : undefined,
+              dataDir,
+              appPid: process.ppid || process.pid,
+              dryRun: Boolean(body.dryRun),
+            });
+            send(response, 200, { result: staged });
+            if (staged.scheduled && !body.dryRun) {
+              setTimeout(() => {
+                try {
+                  if (process.ppid && process.ppid > 1) process.kill(process.ppid, 'SIGTERM');
+                } catch {}
+                process.exit(0);
+              }, 300);
+            }
+            return;
           }
           case 'install': {
             if (typeof body.sourcePath !== 'string' || !body.sourcePath.trim()) {

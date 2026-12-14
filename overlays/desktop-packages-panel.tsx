@@ -94,10 +94,15 @@ export default function DesktopPackagesPanel() {
     releaseVersion?: string;
     releaseNotes?: string;
     htmlUrl?: string | null;
+    hasChecksums?: boolean;
     coreUpdateAvailable?: boolean;
-    coreAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
-    portalAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
+    portalUpdateAvailable?: boolean;
+    recommendedAction?: 'core-atomic-update' | 'portal-hot-update' | 'none';
+    atomicCoreAsset?: { name: string; size: number; downloadUrl: string; sha256?: string | null } | null;
+    coreAssets?: Array<{ name: string; size: number; downloadUrl: string; sha256?: string | null }>;
+    portalAssets?: Array<{ name: string; size: number; downloadUrl: string; sha256?: string | null; version?: string | null }>;
   } | null>(null);
+  const [updatingAtomic, setUpdatingAtomic] = useState(false);
   const [activeModule, setActiveModule] = useState<ActiveModuleState | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -283,9 +288,13 @@ export default function DesktopPackagesPanel() {
         releaseVersion?: string;
         releaseNotes?: string;
         htmlUrl?: string | null;
+        hasChecksums?: boolean;
         coreUpdateAvailable?: boolean;
-        coreAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
-        portalAssets?: Array<{ name: string; size: number; downloadUrl: string }>;
+        portalUpdateAvailable?: boolean;
+        recommendedAction?: 'core-atomic-update' | 'portal-hot-update' | 'none';
+        atomicCoreAsset?: { name: string; size: number; downloadUrl: string; sha256?: string | null } | null;
+        coreAssets?: Array<{ name: string; size: number; downloadUrl: string; sha256?: string | null }>;
+        portalAssets?: Array<{ name: string; size: number; downloadUrl: string; sha256?: string | null; version?: string | null }>;
         moduleAssets?: Array<{ name: string }>;
         message?: string;
         error?: string;
@@ -305,6 +314,58 @@ export default function DesktopPackagesPanel() {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : (isEn ? 'Failed to check remote updates' : '检查远程更新失败'));
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCoreAtomicUpdate(asset: { name: string; downloadUrl: string; sha256?: string | null }) {
+    if (!asset.sha256) {
+      setMessage(isEn ? 'Missing SHA-256 checksum for atomic update; please download the DMG instead.' : '缺少 SHA-256 校验值，请下载 DMG 手动更新。');
+      return;
+    }
+    setUpdatingAtomic(true);
+    setBusy(true);
+    setMessage(isEn ? 'Downloading, verifying SHA-256, and staging atomic update…' : '正在后台下载并校验 SHA-256，完成后将自动原子替换并重启（失败自动回退）…');
+    try {
+      await callPackages({
+        action: 'core-self-update',
+        url: asset.downloadUrl,
+        expectedSha256: asset.sha256,
+        targetVersion: remoteInfo?.releaseVersion || remoteInfo?.tagName || '',
+      });
+      setMessage(isEn ? 'Atomic update staged! Restarting JackYun Desktop now…' : '原子更新包校验通过！正在重启并切换至新版本，请稍候 3–5 秒…');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Atomic update failed' : '原子自更新失败'));
+      setUpdatingAtomic(false);
+      setBusy(false);
+    }
+  }
+
+  async function handlePortalHotUpdate(asset: { name: string; downloadUrl: string; sha256?: string | null }) {
+    if (!asset.sha256) {
+      setMessage(isEn ? 'Missing SHA-256 checksum for portal hot-update.' : '缺少 SHA-256 校验值，无法执行界面热更新。');
+      return;
+    }
+    setUpdatingAtomic(true);
+    setBusy(true);
+    setMessage(isEn ? 'Downloading & atomically installing UI bundle…' : '正在下载、校验并原子安装最新界面包…');
+    try {
+      const installed = await callPackages<{ id: string; version: string }>({
+        action: 'install-remote',
+        url: asset.downloadUrl,
+        expectedSha256: asset.sha256,
+      });
+      setMessage(
+        isEn
+          ? `UI bundle v${installed.version} verified & installed! Hot-restarting local UI service…`
+          : `界面包 v${installed.version} 校验并原子安装成功！正在无感热重启界面服务…`,
+      );
+      await callPackages({ action: 'restart-portal' });
+      window.setTimeout(() => window.location.reload(), 2400);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Portal hot-update failed' : '界面包热更新失败'));
+    } finally {
+      setUpdatingAtomic(false);
       setBusy(false);
     }
   }
@@ -453,7 +514,30 @@ export default function DesktopPackagesPanel() {
               {remoteInfo.coreUpdateAvailable ? (isEn ? ' · Update available' : ' · 有新版本可用') : (isEn ? ' · Up to date' : ' · 已是最新')}
             </strong>
             <div className="flex flex-wrap gap-2">
-              {remoteInfo.coreAssets?.map((asset) => (
+              {remoteInfo.coreUpdateAvailable && remoteInfo.atomicCoreAsset?.sha256 && (
+                <button
+                  type="button"
+                  disabled={busy || updatingAtomic}
+                  onClick={() => void handleCoreAtomicUpdate(remoteInfo.atomicCoreAsset!)}
+                  className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {updatingAtomic
+                    ? (isEn ? 'Updating…' : '原子更新中…')
+                    : (isEn ? `Atomic Update & Restart (${remoteInfo.tagName})` : `一键原子升级并重启 (${remoteInfo.tagName})`)}
+                </button>
+              )}
+              {remoteInfo.portalAssets?.filter((a) => Boolean(a.sha256)).map((asset) => (
+                <button
+                  key={asset.name}
+                  type="button"
+                  disabled={busy || updatingAtomic}
+                  onClick={() => void handlePortalHotUpdate(asset)}
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                >
+                  {isEn ? `Hot-Update UI (${asset.version || 'latest'})` : `一键热更新界面 (${asset.version || '最新'})`}
+                </button>
+              ))}
+              {remoteInfo.coreAssets?.filter((a) => /\.dmg$/i.test(a.name)).map((asset) => (
                 <a
                   key={asset.name}
                   href={asset.downloadUrl}
@@ -461,7 +545,7 @@ export default function DesktopPackagesPanel() {
                   rel="noreferrer"
                   className="rounded-lg bg-[var(--brand)] px-2.5 py-1 font-semibold text-white dark:text-[#202124]"
                 >
-                  {isEn ? `Download ${asset.name}` : `下载 ${asset.name}`}
+                  {isEn ? `Download DMG` : `手动下载 DMG`}
                 </a>
               ))}
               {remoteInfo.htmlUrl && (
