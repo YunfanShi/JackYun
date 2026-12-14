@@ -181,8 +181,8 @@ export default function SeiueScheduleSync({
   const [companionStatus, setCompanionStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [companionGuideOpen, setCompanionGuideOpen] = useState(false);
   const [companionMeta, setCompanionMeta] = useState<{ version: string; zipUrl: string }>({
-    version: '2.5.1',
-    zipUrl: '/downloads/jackyun-companion-v2.5.1.zip',
+    version: '2.5.2',
+    zipUrl: '/downloads/jackyun-companion-v2.5.2.zip',
   });
 
   useEffect(() => {

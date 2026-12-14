@@ -279,9 +279,110 @@
     return null;
   }
 
+  let lastFilledPromptNorm = '';
+
+  function normalizeCompareText(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function cleanElementText(element) {
+    if (!element) return '';
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll?.('button, svg, style, script, [role="toolbar"], [aria-hidden="true"], .jackyun-spoiler-shield').forEach((n) => n.remove());
+    return String(clone.innerText || clone.textContent || '').trim();
+  }
+
+  function isExcludedChatGptNode(el) {
+    if (!el || !(el instanceof Element)) return true;
+    return Boolean(el.closest(
+      '[data-composer-body], [data-thread-scroll-footer], [data-app-shell-responsive-sidebar], '
+      + '[data-app-shell-titlebar], [data-app-shell-main-titlebar], [data-app-shell-header-slot], '
+      + '[data-thread-user-message-navigation-content], [data-message-author-role="user"], [data-turn-role="user"], '
+      + 'nav, aside, header, form, #jackyun-ai-automation-overlay, #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain'
+    ));
+  }
+
+  function looksLikeUserPrompt(text) {
+    const norm = normalizeCompareText(text);
+    if (!norm) return true;
+    if (!lastFilledPromptNorm) return false;
+    if (norm === lastFilledPromptNorm) return true;
+    if (lastFilledPromptNorm.length >= 16 && (lastFilledPromptNorm.includes(norm) || norm.includes(lastFilledPromptNorm))) {
+      return norm.length <= lastFilledPromptNorm.length + 24;
+    }
+    return false;
+  }
+
+  function dedupeNestedElements(elements) {
+    const unique = [...new Set(elements)];
+    return unique.filter((el) => !unique.some((other) => other !== el && other.contains(el)));
+  }
+
+  function chatGptAssistantResponses() {
+    // Layer 1: Classic & semantic assistant attributes
+    const semantic = [...document.querySelectorAll(
+      '[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], '
+      + '[data-turn-role="assistant"] .markdown, [data-turn-role="assistant"], '
+      + 'article[data-turn="assistant"] .markdown, article[data-turn="assistant"], '
+      + '[data-message-role="assistant"] .markdown, [data-message-role="assistant"], '
+      + '[data-testid*="assistant"] .markdown, [data-testid*="assistant"]'
+    )].filter((el) => el.getClientRects().length && !isExcludedChatGptNode(el) && cleanElementText(el));
+    if (semantic.length) return dedupeNestedElements(semantic);
+
+    const root = document.querySelector('[data-app-shell-main-pane], main') || document.body;
+    if (!root) return [];
+
+    // Layer 2: Markdown / prose blocks in the main thread pane (excluding user bubbles & chrome)
+    const markdownBlocks = [...root.querySelectorAll('.markdown, .prose, [class*="markdown"], [class*="prose"]')]
+      .filter((el) => el.getClientRects().length && !isExcludedChatGptNode(el))
+      .filter((el) => {
+        const text = cleanElementText(el);
+        return Boolean(text) && !looksLikeUserPrompt(text);
+      });
+    if (markdownBlocks.length) return dedupeNestedElements(markdownBlocks);
+
+    // Layer 3: Assistant action-bar anchor (Copy / Good response / Bad response / Regenerate / Read aloud / Switch model)
+    const actionButtons = [...root.querySelectorAll('button, [role="button"]')].filter((btn) => {
+      if (!btn.getClientRects().length || isExcludedChatGptNode(btn)) return false;
+      const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''}`.toLowerCase();
+      return /(good response|bad response|read aloud|switch model|try again|regenerate|copy-turn-action|^copy$|^复制$|重新生成|朗读|赞|踩)/.test(label);
+    });
+    const anchored = [];
+    for (const btn of actionButtons) {
+      let cur = btn.parentElement;
+      for (let depth = 0; depth < 6 && cur && cur !== root; depth += 1) {
+        const text = cleanElementText(cur);
+        if (text && !looksLikeUserPrompt(text)) {
+          // Prefer a child element that holds the prose rather than the whole turn with buttons
+          const proseChild = cur.querySelector('.markdown, .prose, p, pre, ol, ul')?.parentElement;
+          const candidate = proseChild && cur.contains(proseChild) && !proseChild.contains(btn) && cleanElementText(proseChild)
+            ? proseChild
+            : cur;
+          if (!looksLikeUserPrompt(cleanElementText(candidate))) {
+            anchored.push(candidate);
+            break;
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+    if (anchored.length) return dedupeNestedElements(anchored);
+
+    // Layer 4: New visible turn-block DOM-diff fallback inside main pane
+    const freshBlocks = [...root.querySelectorAll('article, section, [role="article"], [data-turn], [data-message-id], div > p')]
+      .map((el) => (el.tagName === 'P' ? el.parentElement : el))
+      .filter((el) => el && el !== root && el.getClientRects().length && !isExcludedChatGptNode(el))
+      .filter((el) => el.dataset.jackyunAiBaseline !== 'true')
+      .filter((el) => {
+        const text = cleanElementText(el);
+        return text.length >= 1 && !looksLikeUserPrompt(text);
+      });
+    return dedupeNestedElements(freshBlocks);
+  }
+
   function assistantResponses() {
+    if (host === 'chatgpt.com') return chatGptAssistantResponses();
     const selectors = {
-      'chatgpt.com': '[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], [data-turn-role="assistant"] .markdown, [data-turn-role="assistant"], article[data-turn="assistant"] .markdown, article[data-turn="assistant"]',
       'claude.ai': '[data-is-streaming="false"], .font-claude-response',
       'gemini.google.com': 'message-content .markdown, model-response .markdown, .model-response-text .markdown, message-content',
       'chat.deepseek.com': '.ds-markdown',
@@ -298,6 +399,9 @@
       if (node.nodeType === Node.TEXT_NODE) return escapeText(node.nodeValue);
       if (!(node instanceof Element)) return '';
       const tag = node.tagName.toLowerCase();
+      if (['button', 'svg', 'style', 'script', 'noscript'].includes(tag) || node.getAttribute('role') === 'toolbar' || node.getAttribute('aria-hidden') === 'true') {
+        return '';
+      }
       const children = () => [...node.childNodes].map((child) => walk(child, listDepth)).join('');
       if (tag === 'br') return '\n';
       if (/^h[1-6]$/.test(tag)) return `${'#'.repeat(Number(tag[1]))} ${children().trim()}\n\n`;
@@ -328,11 +432,18 @@
   }
 
   function generationBusy() {
-    if (document.querySelector('[data-is-streaming="true"], [data-thread-streaming="true"], [data-testid="stop-button"], [data-composer-trailing-controls] button[aria-label*="Stop" i], button.stop, .stop-icon, mat-icon[data-mat-icon-name="stop"]')) {
+    if (document.querySelector('[data-is-streaming="true"], [data-thread-streaming="true"]')) {
+      return true;
+    }
+    const stopControls = document.querySelectorAll(
+      '[data-testid="stop-button"], [data-composer-trailing-controls] button[aria-label*="Stop" i], '
+      + 'button.stop, .stop-icon, mat-icon[data-mat-icon-name="stop"]'
+    );
+    if ([...stopControls].some(visible)) {
       return true;
     }
     return [...document.querySelectorAll('button')].some((button) => {
-      if (!button.getClientRects().length) return false;
+      if (!visible(button)) return false;
       const aria = String(button.getAttribute('aria-label') || '').trim().toLowerCase();
       if (aria === 'stop' || aria === 'stop streaming') return true;
       const label = `${aria} ${button.getAttribute('data-testid') || ''} ${button.textContent || ''}`.toLowerCase();
@@ -473,7 +584,7 @@
       const newResponses = responses.filter((element) => element.dataset.jackyunAiBaseline !== 'true');
       const latest = newResponses.at(-1) || responses.at(-1);
       const codeBlocks = latest ? [...latest.querySelectorAll('pre')].map((element) => String(element.querySelector('code')?.textContent || element.textContent || '').trim()).filter(Boolean) : [];
-      const rawText = latest ? String(latest.innerText || latest.textContent || '').trim() : '';
+      const rawText = latest ? cleanElementText(latest) : '';
       sendResponse({ ok: true, count: responses.length, newCount: newResponses.length, text: latest ? responseMarkdown(latest) : '', rawText, codeBlocks, busy: generationBusy() });
       return true;
     }
@@ -482,8 +593,16 @@
         const job = message.job || {};
         const idxLabel = `${(Number(job.index) || 0) + 1}/${Math.max(1, Number(job.total) || 1)}`;
         // Immediately raise anti-spoiler curtain BEFORE touching the composer so the user never sees the hidden answer
-        showCuePrivacyCurtain(`正在将第 ${idxLabel} 题发给 ChatGPT 出题…`, '已遮挡内部参考答案与得分点，等 ChatGPT 出完题后自动显示');
-        const baselineCount = assistantResponses().length;
+        showCuePrivacyCurtain(`正在将第 ${idxLabel} 题发给 ChatGPT 拆解讲解…`, '已遮挡内部参考答案与得分点，等 ChatGPT 给出题意拆解后自动显示');
+        lastFilledPromptNorm = normalizeCompareText(job.promptText || '');
+        const baselineResponses = assistantResponses();
+        const baselineCount = baselineResponses.length;
+        baselineResponses.forEach((element) => { element.dataset.jackyunAiBaseline = 'true'; });
+        const mainRoot = document.querySelector('[data-app-shell-main-pane], main');
+        mainRoot?.querySelectorAll('article, section, [role="article"], [data-turn], [data-message-id], div > p').forEach((el) => {
+          const target = el.tagName === 'P' ? el.parentElement : el;
+          if (target && target !== mainRoot && !isExcludedChatGptNode(target)) target.dataset.jackyunAiBaseline = 'true';
+        });
         const deadline = Date.now() + 7000;
         let composer = aiComposer();
         while (!composer && Date.now() < deadline) {
@@ -523,10 +642,18 @@
     }
     if (message.type !== 'AI_FILL_PROMPT') return false;
     (async () => {
+      lastFilledPromptNorm = normalizeCompareText(message.prompt || '');
       const baselineResponses = assistantResponses();
       const baselineCount = baselineResponses.length;
       const baselineText = baselineResponses.at(-1) ? responseMarkdown(baselineResponses.at(-1)) : '';
       baselineResponses.forEach((element) => { element.dataset.jackyunAiBaseline = 'true'; });
+      if (host === 'chatgpt.com') {
+        const root = document.querySelector('[data-app-shell-main-pane], main');
+        root?.querySelectorAll('article, section, [role="article"], [data-turn], [data-message-id], div > p').forEach((el) => {
+          const target = el.tagName === 'P' ? el.parentElement : el;
+          if (target && target !== root && !isExcludedChatGptNode(target)) target.dataset.jackyunAiBaseline = 'true';
+        });
+      }
       const composer = aiComposer();
       if (!composer) throw new Error('找不到 AI 输入框，网页结构可能已更新');
       setNativeValue(composer, String(message.prompt || ''));
@@ -567,17 +694,57 @@
 
   function maskSpoilerMessagesInChatGpt() {
     if (host !== 'chatgpt.com') return;
-    const userBubbles = document.querySelectorAll('[data-message-author-role="user"]');
-    userBubbles.forEach((bubble) => {
-      if (bubble.dataset.jackyunSpoilerMasked === '1') return;
+    const isSpoilerText = (raw) => raw.includes('【JackYun CUE') || raw.includes('--- 内部判分依据');
+    const candidates = new Set([
+      ...document.querySelectorAll('[data-message-author-role="user"], [data-turn-role="user"], [data-message-role="user"], article[data-turn="user"]'),
+    ]);
+    // Fallback for ChatGPT codex-web where user bubbles don't carry data-message-author-role="user"
+    const mainPane = document.querySelector('[data-app-shell-main-pane], main');
+    if (mainPane) {
+      const walker = document.createTreeWalker(mainPane, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        const val = String(node.nodeValue || '');
+        if (isSpoilerText(val)) {
+          let container = node.parentElement;
+          while (container && container.parentElement && container.parentElement !== mainPane) {
+            if (container.closest('[data-composer-body], #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain, #jackyun-ai-automation-overlay')) {
+              container = null;
+              break;
+            }
+            const parentText = String(container.parentElement.textContent || '');
+            // Stop climbing once parent includes much more than this user message (e.g. thread container)
+            if (parentText.length > String(container.textContent || '').length + 80) break;
+            container = container.parentElement;
+          }
+          if (container && container !== mainPane && !container.closest('[data-composer-body], #jackyun-chatgpt-cue-hud, #jackyun-cue-curtain')) {
+            candidates.add(container);
+          }
+        }
+        node = walker.nextNode();
+      }
+    }
+    candidates.forEach((bubble) => {
+      if (!bubble || bubble.dataset.jackyunSpoilerMasked === '1') return;
+      if (bubble.closest('[data-jackyun-spoiler-masked="1"]')) return;
       const raw = String(bubble.textContent || '');
-      if (!raw.includes('【JackYun CUE') && !raw.includes('--- 内部判分依据')) return;
+      if (!isSpoilerText(raw)) return;
       bubble.dataset.jackyunSpoilerMasked = '1';
       const titleMatch = raw.match(/\[第\s*\d+\/\d+\s*题\][^\n]*/);
       const label = titleMatch ? titleMatch[0].trim() : 'JackYun CUE 考官题面';
       const dark = isChatGptDarkTheme();
       const children = [...bubble.children];
-      children.forEach((child) => { child.style.display = 'none'; });
+      if (children.length > 0) {
+        children.forEach((child) => { child.style.display = 'none'; });
+      } else {
+        // Pure text node inside bubble
+        const wrap = document.createElement('div');
+        wrap.textContent = raw;
+        wrap.style.display = 'none';
+        bubble.textContent = '';
+        bubble.appendChild(wrap);
+        children.push(wrap);
+      }
       const shield = document.createElement('div');
       shield.className = 'jackyun-spoiler-shield';
       shield.style.cssText = [
@@ -675,10 +842,11 @@
     while (Date.now() < deadline && token === cueCurtainWatchToken) {
       maskSpoilerMessagesInChatGpt();
       const responses = assistantResponses();
-      if (responses.length > baselineCount) {
+      const newResponses = responses.filter((el) => el.dataset.jackyunAiBaseline !== 'true');
+      if (newResponses.length > 0 || responses.length > baselineCount) {
         sawNewAssistant = true;
-        const latest = responses.at(-1);
-        const curText = String(latest?.innerText || latest?.textContent || '').trim();
+        const latest = newResponses.at(-1) || responses.at(-1);
+        const curText = cleanElementText(latest);
         const busy = generationBusy();
         if (curText.length >= 6 && !busy) {
           stableCount = curText === lastText ? stableCount + 1 : 0;
@@ -686,12 +854,12 @@
           if (stableCount >= 1) {
             maskSpoilerMessagesInChatGpt();
             hideCuePrivacyCurtain();
-            setCueHudToast(`第 ${idxLabel} 题已由 ChatGPT 提问，可以开始作答`);
+            setCueHudToast(`第 ${idxLabel} 题已由 ChatGPT 拆解，可以开始作答`);
             latest?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
             return;
           }
         } else if (curText.length > 0) {
-          showCuePrivacyCurtain(`ChatGPT 正在出第 ${idxLabel} 题…`, '内部参考答案已隐藏，出题完成后立即显示');
+          showCuePrivacyCurtain(`ChatGPT 正在拆解第 ${idxLabel} 题…`, '内部参考答案已隐藏，拆解完成后立即显示');
         }
       }
       await new Promise((r) => setTimeout(r, sawNewAssistant ? 450 : 350));
@@ -970,8 +1138,9 @@
         chrome.runtime.sendMessage({ type: 'CUE_QUIZ_PULL' }).then((resp) => {
           const meta = resp?.result?.sessionMeta;
           if (meta?.active && !cueHudDismissed) {
-            if (!cueHudState || cueHudState.cueId !== meta.cueId || cueHudState.index !== meta.index) {
-              showChatGptCueHud(meta);
+            if (!cueHudState || cueHudState.cueId !== meta.cueId || cueHudState.index !== meta.index || cueHudState.total !== meta.total) {
+              const syncToast = cueHudState ? `已同步桌面端进度：第 ${(Number(meta.index) || 0) + 1}/${Math.max(1, Number(meta.total) || 1)} 题` : '';
+              showChatGptCueHud(meta, syncToast);
             }
           } else if (meta && !meta.active && cueHudHost) {
             cueHudHost.remove();

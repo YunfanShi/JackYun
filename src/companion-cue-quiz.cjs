@@ -139,6 +139,28 @@ function handleCompanionCueQuiz(request, response, url) {
     return true;
   }
 
+  if (sub === 'sync-meta' && request.method === 'POST') {
+    readJsonBody(request, (err, body) => {
+      if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
+      sessionMeta = {
+        active: body.active !== false,
+        cueId: typeof body.cueId === 'string' ? body.cueId.slice(0, 200) : sessionMeta.cueId,
+        subjectName: typeof body.subjectName === 'string' ? body.subjectName.slice(0, 120) : sessionMeta.subjectName,
+        unit: typeof body.unit === 'string' ? body.unit.slice(0, 160) : sessionMeta.unit,
+        index: Number.isInteger(body.index) ? body.index : sessionMeta.index,
+        total: Number.isInteger(body.total) ? body.total : sessionMeta.total,
+        cardPrompt: typeof body.cardPrompt === 'string' ? body.cardPrompt.slice(0, 500) : sessionMeta.cardPrompt,
+        updatedAt: Date.now(),
+      };
+      return sendJson(request, response, 200, {
+        ok: true,
+        sessionMeta,
+        companionOnline: isCompanionOnline(),
+      });
+    });
+    return true;
+  }
+
   if (sub === 'pull' && request.method === 'GET') {
     companionHeartbeatAt = now;
     const afterSeq = Number(url.searchParams.get('afterSeq') || '0') || 0;

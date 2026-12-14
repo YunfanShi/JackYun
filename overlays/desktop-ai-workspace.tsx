@@ -2077,7 +2077,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
       if (selectedModel.kind === 'companion' && selectedModel.companionProvider) {
         const providerId = selectedModel.companionProvider;
-        const historyLines = trimmedHistory.slice(-8).map((item) => {
+        const priorAssistantMsgs = messages.filter((m) => m.role === 'assistant' && !m.failed && m.id !== assistantId && m.content.trim());
+        const lastAssistantMsg = priorAssistantMsgs.at(-1) || null;
+        const isFirstTurnInConv = priorAssistantMsgs.length === 0;
+        const switchedModel = Boolean(lastAssistantMsg && lastAssistantMsg.modelName && lastAssistantMsg.modelName !== selectedModel.displayName);
+
+        const historyLines = trimmedHistory.slice(-10).map((item) => {
           const roleLabel = item.role === 'user' ? (isEn ? 'User' : '用户') : (isEn ? 'Assistant' : '助手');
           const textContent = typeof item.content === 'string'
             ? item.content
@@ -2086,22 +2091,52 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               : '';
           return `${roleLabel}: ${textContent.trim()}`;
         }).filter(Boolean);
-        const extraContext = `${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${ctxPart}`.trim();
+
+        // Always include study summary on bootstrap/model-switch if available, even if manual toggle wasn't clicked
+        const relayStudyPart = summaryPart || (studyCtx?.promptSnippet
+          ? (isEn
+              ? `\n\n[Today's JackYun Study Context]\n${studyCtx.promptSnippet}`
+              : `\n\n[今日 JackYun 学习概况]\n${studyCtx.promptSnippet}`)
+          : '');
+        const relaySystemBlock = `${systemPrompt}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${pickedPart}${relayStudyPart}`.trim();
+        const relayExtraDelta = `${deepResearchPart}${canvasPart}${ragPart}${pickedPart}`.trim();
+
         const relayPromptParts: string[] = [];
-        if (extraContext) {
-          relayPromptParts.push(extraContext);
+        if (isFirstTurnInConv || switchedModel) {
+          const switchNote = switchedModel
+            ? (isEn
+                ? `\n\n[Model Switch Notice: The user just switched from "${lastAssistantMsg?.modelName}" to "${selectedModel.displayName}". Read the conversation history below and continue seamlessly without losing context.]`
+                : `\n\n[模型切换提示：用户刚刚从「${lastAssistantMsg?.modelName}」切换到了当前模型「${selectedModel.displayName}」。请先阅读下方历史对话，无缝衔接继续回答，不要遗忘前文。]`)
+            : '';
+          relayPromptParts.push(
+            isEn
+              ? `[System Instructions & Context]\n${relaySystemBlock}${switchNote}`
+              : `[系统指令与必要上下文]\n${relaySystemBlock}${switchNote}`
+          );
+        } else {
+          // Same web model continuing: still pass compact runtime context + any newly attached materials/RAG/modes
+          const compactHeader = `${runtimeContextNote.trim()}${relayExtraDelta ? `\n\n${relayExtraDelta}` : ''}`.trim();
+          if (compactHeader) {
+            relayPromptParts.push(compactHeader);
+          }
         }
-        if (historyLines.length > 1) {
+
+        if (historyLines.length > 1 && (switchedModel || isFirstTurnInConv || historyLines.length <= 6)) {
           relayPromptParts.push(
             isEn
               ? `[Conversation History]\n${historyLines.slice(0, -1).join('\n\n')}`
               : `[历史对话上下文]\n${historyLines.slice(0, -1).join('\n\n')}`
           );
         }
+
         const finalUserText = historyLines.length > 0
           ? historyLines[historyLines.length - 1].replace(/^(User|用户):\s*/, '')
           : latestUserQuery;
-        relayPromptParts.push(finalUserText);
+        relayPromptParts.push(
+          relayPromptParts.length > 0
+            ? (isEn ? `[Current User Message]\n${finalUserText}` : `[用户当前消息]\n${finalUserText}`)
+            : finalUserText
+        );
         const relayPrompt = relayPromptParts.join('\n\n').trim();
 
         persistSqlMessage(conversationId, latestStreamed);

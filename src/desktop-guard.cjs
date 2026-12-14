@@ -724,8 +724,8 @@ http.Server.prototype.emit = function (event, ...args) {
           join(process.cwd(), 'public', 'downloads'),
         ];
         let downloadsDir = candidateDirs.find((d) => existsSync(d)) || candidateDirs[0];
-        let version = '2.5.1';
-        let zipRel = '/downloads/jackyun-companion-v2.5.1.zip';
+        let version = '2.5.2';
+        let zipRel = '/downloads/jackyun-companion-v2.5.2.zip';
         const manifestPath = join(downloadsDir, 'companion-release.json');
         if (existsSync(manifestPath)) {
           try {
