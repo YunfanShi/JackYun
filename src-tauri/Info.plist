@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>JackYun Desktop 需要访问麦克风以支持内置开源 Whisper 本地语音识别与 CUE 免动手语音私教功能。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>JackYun Desktop 需要语音识别权限以支持实时语音输入与口述复习。</string>
+</dict>
+</plist>

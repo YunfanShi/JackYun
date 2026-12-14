@@ -8,13 +8,89 @@ const { handleCueImages } = require('./cue-image-api.cjs');
 const { handlePackages } = require('./package-api.cjs');
 const { handleModuleRequest } = require('./module-runtime.cjs');
 const { handleDiagnostics, handleHealth } = require('./system-api.cjs');
+const { handleInbox } = require('./companion-inbox.cjs');
+const { handleCompanionCueQuiz } = require('./companion-cue-quiz.cjs');
+const { handleCompanionWebAi } = require('./companion-web-ai.cjs');
 const { handleSqlApi } = require('./sql-api.cjs');
 const { handleLanApi } = require('./lan-sync.cjs');
 const { handleUnifiedStorage } = require('./unified-backup.cjs');
 const { discoverLocalAi } = require('./local-ai-bridge.cjs');
-const { readFileSync } = require('node:fs');
+const {
+  handleLocalAiChatRoute,
+  handleLocalAiProfilesRoute,
+  handleLocalAiContextRoute,
+  handleLocalAiStartServerRoute,
+  detectInstalledLocalRuntimes,
+  autoStartLocalAiServer,
+} = require('./desktop-ai-local.cjs');
+const { handleLocalAiParseFileRoute } = require('./file-parser.cjs');
+const { handleWindowsApi, focusMainWindow, openPresetWindow } = require('./window-api.cjs');
+const { handleTimetableApi, handleFocusApi } = require('./focus-api.cjs');
+const { openFocusDb } = require('./focus-db.cjs');
+const { defaultFocusEngine } = require('./focus-engine.cjs');
+const { syncBundledPlugins } = require('./plugin-platform.cjs');
+const { handleHarnessApi, defaultHarness } = require('./agent-harness.cjs');
+const { handleMcpApi } = defaultHarness.mcpManager;
+const { handleSkillsApi } = require('./skills-store.cjs');
+const { handleAiChatsApi } = require('./ai-chat-db.cjs');
+const { handleAiMemoryApi } = require('./ai-memory-store.cjs');
+const { handleAiPersonaApi } = require('./ai-persona-store.cjs');
+const { handleSttApi } = require('./stt-api.cjs');
+const { handleTtsApi } = require('./tts-api.cjs');
+const { handleOnboardingApi } = require('./onboarding-api.cjs');
+const { handleKbRequest } = require('./kb-store.cjs');
+const { handleNotesApi, listNotes, writeNote } = require('./notes-api.cjs');
+const { handleTranslateApi } = require('./translate-api.cjs');
+const { handleOfflineStudyApi } = require('./offline-study-api.cjs');
+const { handleLyricsApi } = require('./lyrics-api.cjs');
+const { handleSeiueApi, handleSeiueBridgeApi, startSeiueAutoSyncDaemon } = require('./seiue-api.cjs');
+const { handleAlertsApi } = require('./alerts-api.cjs');
+const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
+const { readFileSync, existsSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
+const { homedir } = require('node:os');
+const { execFile } = require('node:child_process');
 const sdkSource = readFileSync(join(__dirname, 'module-sdk.js'), 'utf8');
+
+if (!globalThis.__jackyunProcessGuardsInstalled) {
+  globalThis.__jackyunProcessGuardsInstalled = true;
+  const FATAL_STARTUP_CODES = new Set(['EADDRINUSE', 'EACCES']);
+  const formatGuardError = (err) => {
+    if (!err) return 'Unknown error';
+    if (err instanceof Error) return err.stack || err.message || String(err);
+    return typeof err === 'string' ? err : JSON.stringify(err);
+  };
+  process.on('unhandledRejection', (reason) => {
+    console.error(`[jackyun-desktop] ${new Date().toISOString()} unhandledRejection:`, formatGuardError(reason));
+  });
+  process.on('uncaughtException', (err) => {
+    console.error(`[jackyun-desktop] ${new Date().toISOString()} uncaughtException:`, formatGuardError(err));
+    if (err && typeof err === 'object' && FATAL_STARTUP_CODES.has(err.code)) {
+      process.exit(1);
+    }
+  });
+}
+
+function loadDesktopReleasesManifest() {
+  for (const candidate of [join(__dirname, 'releases.json'), join(__dirname, '..', 'releases.json')]) {
+    try {
+      if (existsSync(candidate)) {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+        if (parsed && typeof parsed.currentVersion === 'string') return parsed;
+      }
+    } catch {}
+  }
+  return {
+    schemaVersion: 1,
+    product: 'JackYun Desktop',
+    currentVersion: process.env.JACKYUN_DESKTOP_VERSION || '0.4.0',
+    portalBaseVersion: '3.86.2',
+    updatedAt: '',
+    releases: [],
+  };
+}
+const desktopReleasesManifest = loadDesktopReleasesManifest();
+const resolvedDesktopVersion = desktopReleasesManifest.currentVersion || process.env.JACKYUN_DESKTOP_VERSION || '0.4.0';
 
 const secret = process.env.JACKYUN_DESKTOP_SECRET;
 const port = Number(process.env.PORT);
@@ -27,6 +103,38 @@ const tokenMatches = (value) => {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) return false;
   return crypto.timingSafeEqual(Buffer.from(value, 'hex'), Buffer.from(secret, 'hex'));
 };
+let cachedFocusBridgeToken = null;
+function getFocusBridgeToken() {
+  if (cachedFocusBridgeToken) return cachedFocusBridgeToken;
+  const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
+  if (!dataDir) return '';
+  const tokenFile = join(dataDir, 'focus-bridge-token.txt');
+  try {
+    const existing = readFileSync(tokenFile, 'utf8').trim();
+    if (/^[a-f0-9]{64}$/.test(existing)) {
+      cachedFocusBridgeToken = existing;
+      return existing;
+    }
+  } catch {
+    // Generate new per-device pairing token
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    ensurePrivateDirSync(dataDir);
+    atomicWriteFileSync(tokenFile, generated, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Best-effort persistence
+  }
+  cachedFocusBridgeToken = generated;
+  return generated;
+}
+function focusTokenMatches(value) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) return false;
+  if (tokenMatches(value)) return true;
+  const paired = getFocusBridgeToken();
+  if (!paired || !/^[a-f0-9]{64}$/.test(paired)) return false;
+  return crypto.timingSafeEqual(Buffer.from(value, 'hex'), Buffer.from(paired, 'hex'));
+}
 const deny = (response) => {
   response.writeHead(403, { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' });
   response.end('Forbidden');
@@ -37,7 +145,23 @@ http.Server.prototype.emit = function (event, ...args) {
   if (event === 'listening') {
     const address = this.address();
     if (address && typeof address === 'object' && address.address === '127.0.0.1' && address.port === port) {
-      process.stdout.write('JACKYUN_DESKTOP_READY\n');
+      defaultFocusEngine.startDaemon();
+      const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
+      if (dataDir) {
+        startSeiueAutoSyncDaemon(dataDir);
+        // Non-blocking auto-connect for enabled MCP servers so local AI starts with tools ready
+        void defaultHarness.mcpManager.autoConnectEnabled().catch(() => {});
+        // Wait for bundled plugins sync BEFORE signaling JACKYUN_DESKTOP_READY so initial package list is deterministic
+        void syncBundledPlugins(join(dataDir, 'packages'), {
+          desktopVersion: resolvedDesktopVersion,
+        })
+          .catch(() => {})
+          .finally(() => {
+            process.stdout.write('JACKYUN_DESKTOP_READY\n');
+          });
+      } else {
+        process.stdout.write('JACKYUN_DESKTOP_READY\n');
+      }
     }
   }
   if (event === 'upgrade') {
@@ -46,14 +170,7 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (event !== 'request') return originalEmit.call(this, event, ...args);
   const [request, response] = args;
-  if (
-    request.headers.host !== host ||
-    (request.headers.origin && request.headers.origin !== origin) ||
-    ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'])
-  ) {
-    deny(response);
-    return true;
-  }
+
   let url;
   try {
     url = new URL(request.url, origin);
@@ -61,16 +178,472 @@ http.Server.prototype.emit = function (event, ...args) {
     deny(response);
     return true;
   }
+
+  const inboxPrefix = '/__desktop/v1/companion-inbox/';
+  if (url.pathname === `${inboxPrefix}hello` || url.pathname === `${inboxPrefix}clips`) {
+    const dir = process.env.JACKYUN_DESKTOP_DATA_DIR;
+    if (request.headers.host !== host || !dir) { deny(response); return true; }
+    void handleInbox(request, response, { dir, origin: String(request.headers.origin || ''), desktop: false, path: url.pathname.slice(inboxPrefix.length) });
+    return true;
+  }
+
+  // Companion / SEIUE extension bridge endpoints on localhost (validates extension/SEIUE origin + live SEIUE token)
+  if (
+    url.pathname === '/__desktop/v1/seiue/bridge-sync' ||
+    url.pathname === '/__desktop/v1/seiue/bridge-status' ||
+    url.pathname === '/__desktop/v1/seiue/request-renew' ||
+    url.pathname === '/__desktop/v1/companion/focus-action' ||
+    url.pathname === '/__desktop/v1/companion/overview' ||
+    url.pathname === '/__desktop/v1/companion/open-app' ||
+    url.pathname === '/__desktop/v1/companion/clip' ||
+    url.pathname === '/__desktop/v1/companion/activity-sync' ||
+    url.pathname.startsWith('/__desktop/v1/companion/cue-quiz/') ||
+    url.pathname.startsWith('/__desktop/v1/companion/web-ai/')
+  ) {
+    if (request.headers.host !== host) {
+      deny(response);
+      return true;
+    }
+    const reqOrigin = String(request.headers.origin || '');
+    const secFetchSite = String(request.headers['sec-fetch-site'] || '').toLowerCase();
+    const reqReferer = String(request.headers.referer || '');
+    const companionHeader = String(request.headers['x-jackyun-companion'] || '').trim();
+    const headerToken = String(
+      request.headers['x-jackyun-desktop-token'] || request.headers['x-jackyun-focus-token'] || '',
+    ).trim();
+    const hasDesktopCookie = (request.headers.cookie || '')
+      .split(';')
+      .map((c) => c.trim())
+      .some((c) => c.startsWith('jackyun_desktop_session=') && tokenMatches(c.slice('jackyun_desktop_session='.length)));
+    // Chrome/Edge MV3 extension service workers with host_permissions omit the Origin header on GET fetches
+    // (and send no Referer and Sec-Fetch-Site: none or omitted), whereas cross-site web pages always send
+    // Sec-Fetch-Site: cross-site and/or an http(s) Origin/Referer.
+    const isPrivilegedExtensionWorkerFetch =
+      !reqOrigin &&
+      (secFetchSite === 'none' || !secFetchSite) &&
+      (!reqReferer || reqReferer.startsWith('chrome-extension://') || reqReferer.startsWith('moz-extension://'));
+    const allowedBridgeOrigin =
+      reqOrigin.startsWith('chrome-extension://') ||
+      reqOrigin.startsWith('moz-extension://') ||
+      /^https:\/\/[a-z0-9-]+\.seiue\.com$/i.test(reqOrigin) ||
+      reqOrigin === `http://${host}` ||
+      focusTokenMatches(headerToken) ||
+      hasDesktopCookie ||
+      isPrivilegedExtensionWorkerFetch ||
+      Boolean(
+        companionHeader &&
+          secFetchSite !== 'cross-site' &&
+          (!reqOrigin ||
+            reqOrigin === `http://${host}` ||
+            reqOrigin.startsWith('chrome-extension://') ||
+            reqOrigin.startsWith('moz-extension://')),
+      );
+    if (!allowedBridgeOrigin) {
+      deny(response);
+      return true;
+    }
+    if (url.pathname.startsWith('/__desktop/v1/companion/cue-quiz/')) {
+      return handleCompanionCueQuiz(request, response, url);
+    }
+    if (url.pathname.startsWith('/__desktop/v1/companion/web-ai/')) {
+      return handleCompanionWebAi(request, response, url);
+    }
+    if (url.pathname === '/__desktop/v1/companion/focus-action') {
+      const corsHeaders = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (reqOrigin.startsWith('chrome-extension://') || reqOrigin.startsWith('moz-extension://')) {
+        corsHeaders['Access-Control-Allow-Origin'] = reqOrigin;
+        corsHeaders['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
+        corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, X-JackYun-Companion';
+        corsHeaders['Access-Control-Allow-Private-Network'] = 'true';
+        corsHeaders.Vary = 'Origin';
+      }
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204, corsHeaders);
+        response.end();
+        return true;
+      }
+      if (request.method !== 'POST') {
+        response.writeHead(405, corsHeaders);
+        response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+        return true;
+      }
+      const chunks = [];
+      let total = 0;
+      request.on('data', (c) => {
+        total += c.length;
+        if (total <= 16384) chunks.push(c);
+      });
+      request.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const action = String(body.action || '');
+          let focusStatus;
+          if (action === 'start') {
+            const mins = Math.max(1, Math.min(480, Math.round(Number(body.minutes) || 25)));
+            const label = String(body.label || `Companion 专注 ${mins} 分钟`).trim().slice(0, 60);
+            focusStatus = defaultFocusEngine.startManualFocus({ minutes: mins, label, strict: Boolean(body.strict) });
+          } else if (action === 'stop') {
+            focusStatus = defaultFocusEngine.stopManualFocus(Boolean(body.force));
+          } else if (action === 'log-block') {
+            defaultFocusEngine.enforceTarget({
+              url: String(body.url || ''),
+              title: String(body.title || ''),
+            });
+            focusStatus = defaultFocusEngine.getStatus();
+          } else {
+            focusStatus = defaultFocusEngine.getStatus();
+          }
+          response.writeHead(200, corsHeaders);
+          response.end(JSON.stringify({
+            ok: true,
+            focus: {
+              active: Boolean(focusStatus?.active),
+              source: focusStatus?.source || 'idle',
+              label: focusStatus?.label || '',
+              strict: Boolean(focusStatus?.strict),
+              remainingSec: focusStatus?.remainingSec ?? null,
+              expiresAtMs: focusStatus?.expiresAtMs ?? null,
+            },
+          }));
+        } catch (err) {
+          response.writeHead(400, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '专注操作失败' }));
+        }
+      });
+      return true;
+    }
+
+    // Rich Companion <-> Desktop interoperability endpoints
+    if (url.pathname.startsWith('/__desktop/v1/companion/')) {
+      const corsHeaders = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (reqOrigin.startsWith('chrome-extension://') || reqOrigin.startsWith('moz-extension://')) {
+        corsHeaders['Access-Control-Allow-Origin'] = reqOrigin;
+        corsHeaders['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+        corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, X-JackYun-Companion';
+        corsHeaders['Access-Control-Allow-Private-Network'] = 'true';
+        corsHeaders.Vary = 'Origin';
+      }
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204, corsHeaders);
+        response.end();
+        return true;
+      }
+      const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || join(homedir(), 'Library', 'Application Support', 'JackYun Desktop');
+
+      if (url.pathname === '/__desktop/v1/companion/overview') {
+        if (request.method !== 'GET') {
+          response.writeHead(405, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+          return true;
+        }
+        void (async () => {
+          try {
+            let timetable = null;
+            try {
+              const fdb = openFocusDb(dataDir);
+              const live = fdb.getLiveTimetableStatus();
+              timetable = {
+                state: live?.state || 'free',
+                current: live?.current ? { subject: live.current.subject, room: live.current.room || '', startTime: live.current.startTime, endTime: live.current.endTime } : null,
+                next: live?.next ? { subject: live.next.subject, room: live.next.room || '', startTime: live.next.startTime, endTime: live.next.endTime } : null,
+                todayCount: Array.isArray(live?.todayEntries) ? live.todayEntries.length : 0,
+              };
+            } catch {}
+            let notesCount = 0;
+            try { notesCount = listNotes(dataDir).length; } catch {}
+            let localAi = { online: false, servers: [], activeModel: '' };
+            try {
+              const now = Date.now();
+              if (!globalThis.__jyCompanionAiCache || now - globalThis.__jyCompanionAiCache.at > 15000) {
+                const discovered = await Promise.race([
+                  discoverLocalAi().catch(() => ({ servers: [] })),
+                  new Promise((r) => setTimeout(() => r({ servers: [] }), 1800)),
+                ]);
+                const onlineServers = (discovered?.servers || []).filter((s) => s.online);
+                const firstModel = onlineServers.flatMap((s) => s.models || [])[0] || '';
+                globalThis.__jyCompanionAiCache = {
+                  at: now,
+                  value: {
+                    online: onlineServers.length > 0,
+                    servers: onlineServers.map((s) => ({ name: s.name, port: s.port, modelCount: (s.models || []).length })),
+                    activeModel: typeof firstModel === 'string' ? firstModel : (firstModel?.id || firstModel?.name || ''),
+                  },
+                };
+              }
+              localAi = globalThis.__jyCompanionAiCache.value;
+            } catch {}
+            const focusStatus = defaultFocusEngine.getStatus();
+            let companionActivity = null;
+            try {
+              const actPath = join(dataDir, 'companion-activity.json');
+              if (existsSync(actPath)) companionActivity = JSON.parse(readFileSync(actPath, 'utf8'));
+            } catch {}
+            response.writeHead(200, corsHeaders);
+            response.end(JSON.stringify({
+              ok: true,
+              online: true,
+              version: resolvedDesktopVersion,
+              checkedAt: Date.now(),
+              timetable,
+              notesCount,
+              localAi,
+              focus: {
+                active: Boolean(focusStatus?.active),
+                source: focusStatus?.source || 'idle',
+                label: focusStatus?.label || '',
+                strict: Boolean(focusStatus?.strict),
+                remainingSec: focusStatus?.remainingSec ?? null,
+              },
+              companionActivity,
+            }));
+          } catch (err) {
+            response.writeHead(500, corsHeaders);
+            response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '读取桌面概览失败' }));
+          }
+        })();
+        return true;
+      }
+
+      if (request.method !== 'POST') {
+        response.writeHead(405, corsHeaders);
+        response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+        return true;
+      }
+
+      const chunks = [];
+      let total = 0;
+      let tooLarge = false;
+      request.on('data', (c) => {
+        total += c.length;
+        if (total > 128 * 1024) {
+          tooLarge = true;
+          return;
+        }
+        chunks.push(c);
+      });
+      request.on('error', () => {
+        if (!response.headersSent) {
+          response.writeHead(400, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: '请求流异常中断' }));
+        }
+      });
+      request.on('end', () => {
+        if (tooLarge) {
+          response.writeHead(413, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: '请求体超过 128 KB 上限' }));
+          return;
+        }
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+
+          if (url.pathname === '/__desktop/v1/companion/open-app') {
+            const mode = String(body.mode || 'main');
+            if (mode === 'float') {
+              const preset = String(body.preset || 'ai-quick');
+              const allowedPresets = new Set(['ai-quick', 'timetable', 'focus-guard', 'pomodoro', 'keep-awake', 'ai-studio']);
+              if (!allowedPresets.has(preset)) {
+                response.writeHead(400, corsHeaders);
+                response.end(JSON.stringify({ ok: false, error: `不支持的桌面悬浮窗：${preset}` }));
+                return;
+              }
+              const params = new URLSearchParams();
+              if (typeof body.prompt === 'string' && body.prompt.trim()) params.set('prompt', body.prompt.trim().slice(0, 600));
+              if (typeof body.context === 'string' && body.context.trim()) params.set('context', body.context.trim().slice(0, 2200));
+              const res = openPresetWindow(preset, { query: params.toString() || undefined });
+              execFile('/usr/bin/open', ['-a', 'JackYun Desktop'], () => {});
+              response.writeHead(200, corsHeaders);
+              response.end(JSON.stringify({ ok: true, mode: 'float', preset, result: res }));
+              return;
+            }
+            const rawPath = String(body.path || '/dashboard').trim();
+            const safePath = rawPath.startsWith('/') && !rawPath.startsWith('//') && !rawPath.includes('\n') ? rawPath.slice(0, 200) : '/dashboard';
+            focusMainWindow(safePath);
+            execFile('/usr/bin/open', ['-a', 'JackYun Desktop'], () => {});
+            response.writeHead(200, corsHeaders);
+            response.end(JSON.stringify({ ok: true, mode: 'main', path: safePath }));
+            return;
+          }
+
+          if (url.pathname === '/__desktop/v1/companion/clip') {
+            const pageUrl = String(body.url || '').trim();
+            if (!/^https?:\/\//i.test(pageUrl)) {
+              response.writeHead(400, corsHeaders);
+              response.end(JSON.stringify({ ok: false, error: '仅支持剪藏 http/https 网页' }));
+              return;
+            }
+            const title = String(body.title || pageUrl).replace(/[\r\n]+/g, ' ').trim().slice(0, 120) || '网页剪藏';
+            const selection = String(body.selection || '').trim().slice(0, 8000);
+            const hostName = (() => { try { return new URL(pageUrl).hostname.replace(/^www\./, ''); } catch { return 'web'; } })();
+            const todayStr = new Date().toLocaleDateString('en-CA');
+            const safeSlug = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 48) || 'web-clip';
+            const filename = `剪藏-${todayStr}-${safeSlug}.md`;
+            const mdLines = [
+              `# ${title}`,
+              '',
+              `> 来源：[${hostName}](${pageUrl})`,
+              `> 剪藏时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+              `> 标签：#网页剪藏 #Companion #${hostName.replace(/[^\w\u4e00-\u9fa5-]/g, '-')}`,
+              '',
+              ...(selection ? ['## 摘录内容', '', selection, ''] : ['## 学习笔记', '', '- （由 JackYun Companion 剪藏，可在桌面端继续补充笔记或按 ⌘J 唤起 AI 总结）', '']),
+            ];
+            const note = writeNote(dataDir, filename, mdLines.join('\n'));
+            response.writeHead(200, corsHeaders);
+            response.end(JSON.stringify({ ok: true, note: { filename: note.filename, title, updatedAt: note.updatedAt } }));
+            return;
+          }
+
+          if (url.pathname === '/__desktop/v1/companion/activity-sync') {
+            const payload = {
+              date: String(body.date || new Date().toLocaleDateString('en-CA')).slice(0, 16),
+              todaySeconds: Math.max(0, Math.min(86400, Math.round(Number(body.todaySeconds) || 0))),
+              topSites: Array.isArray(body.topSites)
+                ? body.topSites.slice(0, 12).map((s) => ({
+                    hostname: String(s?.hostname || '').slice(0, 120),
+                    category: String(s?.category || '').slice(0, 40),
+                    activeSeconds: Math.max(0, Math.round(Number(s?.activeSeconds) || 0)),
+                  }))
+                : [],
+              syncedAt: Date.now(),
+            };
+            try {
+              ensurePrivateDirSync(dataDir);
+              atomicWriteFileSync(join(dataDir, 'companion-activity.json'), JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+            } catch {}
+            response.writeHead(200, corsHeaders);
+            response.end(JSON.stringify({ ok: true, saved: payload }));
+            return;
+          }
+
+          response.writeHead(404, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: 'Unknown companion endpoint' }));
+        } catch (err) {
+          response.writeHead(400, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '桌面端互通请求失败' }));
+        }
+      });
+      return true;
+    }
+
+    return handleSeiueBridgeApi(request, response, url);
+  }
+
+  // Authenticated Focus bridge endpoint (requires native desktop token OR paired browser bridge token)
+  if (url.pathname === '/__desktop/v1/focus/public-check') {
+    if (request.headers.host !== host) {
+      deny(response);
+      return true;
+    }
+    const headerToken = String(
+      request.headers['x-jackyun-desktop-token'] || request.headers['x-jackyun-focus-token'] || '',
+    ).trim();
+    if (!focusTokenMatches(headerToken)) {
+      deny(response);
+      return true;
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ error: 'Method Not Allowed' }));
+      return true;
+    }
+    const chunks = [];
+    let total = 0;
+    request.on('data', (c) => {
+      total += c.length;
+      if (total <= 16384) chunks.push(c);
+    });
+    request.on('end', () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const mode = body.mode === 'enforce' ? 'enforce' : 'query';
+        const res = mode === 'enforce'
+          ? defaultFocusEngine.enforceTarget({
+              appName: body.appName,
+              url: body.url,
+              title: body.title,
+            })
+          : defaultFocusEngine.evaluateTarget({
+              appName: body.appName,
+              url: body.url,
+              title: body.title,
+            });
+        if (res.redirectPath) {
+          res.redirectUrl = `${origin}${res.redirectPath}`;
+        }
+        response.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        response.end(JSON.stringify({ result: res }));
+      } catch {
+        response.writeHead(400, {
+          'Content-Type': 'application/json; charset=utf-8',
+        });
+        response.end(JSON.stringify({ error: 'Invalid payload' }));
+      }
+    });
+    return true;
+  }
+
+  // The sandboxed plugin iframe has an opaque origin and cannot send our
+  // SameSite session cookie. The SDK is static, contains no secrets, and only
+  // communicates through the host's permission-checked message bridge.
+  if (url.pathname === '/__desktop/v1/sdk.js' && request.headers.host === host && request.method === 'GET') {
+    response.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(sdkSource);
+    return true;
+  }
+
+  // Static Next.js build chunks & shared scripts on exact local host contain zero user data.
+  // Serving them without brittle SameSite cookie checks eliminates WKWebView ChunkLoadError / GlobalError crashes.
+  if (
+    request.headers.host === host &&
+    request.method === 'GET' &&
+    (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/shared/'))
+  ) {
+    return originalEmit.call(this, event, ...args);
+  }
+
+  // Allow /float/blocked to render cleanly when redirected from external browsers
+  if (url.pathname === '/float/blocked' && request.headers.host === host) {
+    return originalEmit.call(this, event, ...args);
+  }
+
+  if (
+    request.headers.host !== host ||
+    (request.headers.origin && request.headers.origin !== origin) ||
+    request.headers['sec-fetch-site'] === 'cross-site'
+  ) {
+    deny(response);
+    return true;
+  }
+
   if (url.pathname === '/__desktop_bootstrap') {
     if (request.method !== 'GET' || !tokenMatches(url.searchParams.get('token'))) {
       deny(response);
       return true;
     }
+    const rawNext = url.searchParams.get('next') || '';
+    const safeNext =
+      rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.includes('\n') && !rawNext.includes('\r')
+        ? rawNext
+        : '/dashboard?jy_boot=1';
     response.writeHead(303, {
-      'Set-Cookie': `jackyun_desktop_session=${secret}; HttpOnly; SameSite=Strict; Path=/`,
+      'Set-Cookie': `jackyun_desktop_session=${secret}; HttpOnly; SameSite=Lax; Path=/`,
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
-      Location: '/dashboard?jy_boot=1',
+      Location: safeNext,
     });
     response.end();
     return true;
@@ -82,13 +655,37 @@ http.Server.prototype.emit = function (event, ...args) {
     return true;
   }
 
+  if (url.pathname.startsWith(inboxPrefix)) {
+    const dir = process.env.JACKYUN_DESKTOP_DATA_DIR;
+    if (!dir) { deny(response); return true; }
+    void handleInbox(request, response, { dir, origin: String(request.headers.origin || ''), desktop: true, path: url.pathname.slice(inboxPrefix.length) });
+    return true;
+  }
+
   // Versioned desktop capability bus (/ __desktop/v1/*) + legacy aliases
   if (url.pathname === '/__desktop/v1/health') {
     handleHealth(request, response);
     return true;
   }
+  if (url.pathname === '/__desktop/v1/releases') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify({ result: loadDesktopReleasesManifest() }));
+    return true;
+  }
   if (url.pathname === '/__desktop/v1/diagnostics') {
     handleDiagnostics(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/windows') {
+    handleWindowsApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/timetable') {
+    handleTimetableApi(request, response, url);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/focus') {
+    handleFocusApi(request, response);
     return true;
   }
   if (url.pathname === '/__desktop/v1/sql') {
@@ -99,12 +696,106 @@ http.Server.prototype.emit = function (event, ...args) {
     handleLanApi(request, response);
     return true;
   }
+  if (url.pathname === '/__desktop/v1/lyrics') {
+    handleLyricsApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/seiue' || url.pathname.startsWith('/api/integrations/seiue/')) {
+    return handleSeiueApi(request, response, url);
+  }
+  if (url.pathname === '/__desktop/v1/companion/prepare-install') {
+    void (async () => {
+      try {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        let body = {};
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch {}
+        const action = String(body.action || 'extract-and-open');
+
+        if (action === 'open-chrome-extensions') {
+          execFile('/usr/bin/open', ['-a', 'Google Chrome', 'chrome://extensions'], () => {});
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: true }));
+          return;
+        }
+
+        const candidateDirs = [
+          join(__dirname, 'public', 'downloads'),
+          join(process.cwd(), 'public', 'downloads'),
+        ];
+        let downloadsDir = candidateDirs.find((d) => existsSync(d)) || candidateDirs[0];
+        let version = '2.5.0';
+        let zipRel = '/downloads/jackyun-companion-v2.5.0.zip';
+        const manifestPath = join(downloadsDir, 'companion-release.json');
+        if (existsSync(manifestPath)) {
+          try {
+            const meta = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            if (meta?.previewVersion) version = String(meta.previewVersion);
+            if (meta?.previewZip) zipRel = String(meta.previewZip);
+          } catch {}
+        }
+        const zipFileName = zipRel.split('/').pop() || `jackyun-companion-v${version}.zip`;
+        const zipPath = join(downloadsDir, zipFileName);
+        if (!existsSync(zipPath)) {
+          response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ error: `未找到内置扩展包：${zipFileName}` }));
+          return;
+        }
+
+        const targetDir = join(homedir(), 'Downloads', `JackYun-Companion-v${version}`);
+        mkdirSync(targetDir, { recursive: true });
+        await new Promise((resolve, reject) => {
+          execFile('/usr/bin/unzip', ['-o', '-q', zipPath, '-d', targetDir], (err, _stdout, stderr) => {
+            if (err) reject(new Error(stderr || err.message));
+            else resolve();
+          });
+        });
+        execFile('/usr/bin/open', [targetDir], () => {});
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, version, extractedDir: targetDir, zipUrl: zipRel }));
+      } catch (err) {
+        response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ error: err instanceof Error ? err.message : '准备 Companion 插件失败' }));
+      }
+    })();
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/alerts') {
+    return handleAlertsApi(request, response, url);
+  }
   if (url.pathname === '/__desktop/v1/local-ai/discover') {
     void (async () => {
       try {
-        const result = await discoverLocalAi(url.searchParams.get('port'));
+        const customPort = url.searchParams.get('port');
+        const autoStartParam = url.searchParams.get('autoStart') === '1' || url.searchParams.get('autoStart') === 'true';
+        const probeParam = url.searchParams.get('probe') === '1' || url.searchParams.get('probe') === 'true';
+        let result = await discoverLocalAi(customPort);
+        const hasOnline = Array.isArray(result.servers) && result.servers.some((s) => s.online);
+        let installedRuntimes = null;
+        let autoStart = null;
+
+        if (!hasOnline && autoStartParam && !customPort) {
+          const boot = await autoStartLocalAiServer({ target: 'auto', force: false }).catch(() => null);
+          if (boot) {
+            if (Array.isArray(boot.servers) && boot.servers.length > 0) {
+              result = { ...result, servers: boot.servers };
+            }
+            installedRuntimes = boot.installedRuntimes || null;
+            autoStart = {
+              started: Boolean(boot.started),
+              attempted: Boolean(boot.attempted),
+              target: boot.target || 'auto',
+              port: boot.port || null,
+              message: boot.message || '',
+              steps: Array.isArray(boot.steps) ? boot.steps : [],
+            };
+          }
+        } else if (!hasOnline || probeParam) {
+          installedRuntimes = await detectInstalledLocalRuntimes().catch(() => null);
+        }
+
         response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        response.end(JSON.stringify({ result }));
+        response.end(JSON.stringify({ result: { ...result, ...(installedRuntimes ? { installedRuntimes } : {}), ...(autoStart ? { autoStart } : {}) } }));
       } catch (err) {
         response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         response.end(JSON.stringify({ error: err instanceof Error ? err.message : '探测失败' }));
@@ -112,14 +803,69 @@ http.Server.prototype.emit = function (event, ...args) {
     })();
     return true;
   }
-  if (url.pathname === '/__desktop/v1/sdk.js') {
-    response.writeHead(200, {
-      'Content-Type': 'application/javascript; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    response.end(sdkSource);
+  if (url.pathname === '/__desktop/v1/local-ai/chat' || url.pathname === '/api/llm-proxy') {
+    handleLocalAiChatRoute(request, response);
     return true;
+  }
+  if (url.pathname === '/__desktop/v1/local-ai/profiles') {
+    handleLocalAiProfilesRoute(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/local-ai/context') {
+    handleLocalAiContextRoute(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/local-ai/start-server') {
+    handleLocalAiStartServerRoute(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/local-ai/parse-file') {
+    handleLocalAiParseFileRoute(request, response);
+    return true;
+  }
+  if (url.pathname.startsWith('/__desktop/v1/stt/')) {
+    return handleSttApi(request, response, url);
+  }
+  if (url.pathname.startsWith('/__desktop/v1/tts/')) {
+    return handleTtsApi(request, response, url);
+  }
+  if (url.pathname.startsWith('/__desktop/v1/onboarding/')) {
+    return handleOnboardingApi(request, response, url);
+  }
+  if (url.pathname === '/__desktop/v1/harness') {
+    handleHarnessApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/mcp') {
+    handleMcpApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/skills') {
+    handleSkillsApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/ai-chats') {
+    handleAiChatsApi(request, response, url);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/ai-memory') {
+    handleAiMemoryApi(request, response, url);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/ai-personas') {
+    void handleAiPersonaApi(request, response, url);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/kb') {
+    void handleKbRequest(request, response, process.env.JACKYUN_DESKTOP_DATA_DIR || join(require('node:os').homedir(), 'Library', 'Application Support', 'JackYun Desktop'));
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/notes') {
+    void handleNotesApi(request, response, process.env.JACKYUN_DESKTOP_DATA_DIR || join(require('node:os').homedir(), 'Library', 'Application Support', 'JackYun Desktop'));
+    return true;
+  }
+  if (url.pathname.startsWith('/__desktop/v1/translate/')) {
+    return handleTranslateApi(request, response, url);
   }
   if (url.pathname === '/__desktop/v1/storage') {
     handleUnifiedStorage(request, response);
@@ -137,5 +883,27 @@ http.Server.prototype.emit = function (event, ...args) {
     handleModuleRequest(request, response, url);
     return true;
   }
+  if (handleOfflineStudyApi(request, response, url, process.env.JACKYUN_DESKTOP_DATA_DIR || join(require('node:os').homedir(), 'Library', 'Application Support', 'JackYun Desktop'))) {
+    return true;
+  }
+
+  // Prevent WKWebView from caching stale HTML/RSC payloads across app rebuilds,
+  // which otherwise reference deleted /_next/static/chunks/* hashes (ChunkLoadError).
+  if (!url.pathname.startsWith('/_next/static/')) {
+    const origWriteHead = response.writeHead.bind(response);
+    response.writeHead = function patchedWriteHead(statusCode, statusMessage, headers) {
+      response.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      response.setHeader('Pragma', 'no-cache');
+      if (headers && typeof headers === 'object') {
+        delete headers['cache-control'];
+        delete headers['Cache-Control'];
+      } else if (statusMessage && typeof statusMessage === 'object') {
+        delete statusMessage['cache-control'];
+        delete statusMessage['Cache-Control'];
+      }
+      return origWriteHead(statusCode, statusMessage, headers);
+    };
+  }
+
   return originalEmit.call(this, event, ...args);
 };

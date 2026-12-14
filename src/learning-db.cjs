@@ -4,23 +4,78 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { ensurePrivateDirSync, hardenSqlite } = require('./safe-fs.cjs');
+const { openFocusDb } = require('./focus-db.cjs');
+const {
+  buildTimetableTaskContext,
+  buildRecurrenceRule,
+  describeRecurrenceRule,
+  computeNextRecurrenceDate,
+  parseSmartTaskInput,
+} = require('./task-smart-parser.cjs');
 
-const CURRENT_SCHEMA_VERSION = 3;
-const MAX_RAW_BYTES = 16 * 1024 * 1024;
-const MAX_SYNC_BACKUPS = 5;
+const CURRENT_SCHEMA_VERSION = 4;
+const MAX_RAW_BYTES = 512 * 1024 * 1024; // 512 MB local SQLite payload limit
+const MAX_SYNC_BACKUPS = 10;
 const ALLOWED_STATUSES = new Set(['stable', 'partial', 'unclear', 'active', 'review']);
+const ALLOWED_TASK_TYPES = new Set([
+  'course-review', 'interval-review', 'weekly-review', 'cue-review', 'completeness-audit',
+  'unit-review', 'cumulative-review', 'study', 'self-study', 'practice', 'repair',
+  'preview', 'special', 'exam', 'custom',
+]);
+const CUE_MAX_REVIEW_DAYS = 180;
 const dbCache = new Map();
+
+function localDateKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function addCalendarDaysYmd(ymd, days) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ymd || ''))) return '';
+  const [y, m, d] = String(ymd).split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 12);
+  dt.setDate(dt.getDate() + Number(days || 0));
+  return localDateKey(dt);
+}
+
+function isCueDueOnDate(cue, todayYmd = localDateKey()) {
+  if (!cue || typeof cue !== 'object') return false;
+  if (cue.reviewSuspended === true) return false;
+  if (cue.snoozeUntil && String(cue.snoozeUntil) > todayYmd) return false;
+  if (cue.reviewSkippedOn && String(cue.reviewSkippedOn) === todayYmd) return false;
+  const lastReviewedMs = cue.lastReviewedAt ? Date.parse(cue.lastReviewedAt) : NaN;
+  const updatedMs = cue.updatedAt ? Date.parse(cue.updatedAt) : NaN;
+  const changedSinceReview = Boolean(
+    Number.isFinite(lastReviewedMs) && Number.isFinite(updatedMs) && updatedMs > lastReviewedMs,
+  );
+  const nextReviewDate = typeof cue.nextReviewDate === 'string' ? cue.nextReviewDate.trim() : '';
+  if (cue.masteredIntervalDays && cue.status === 'stable' && nextReviewDate && nextReviewDate > todayYmd && !changedSinceReview) {
+    return false;
+  }
+  if (changedSinceReview) return true;
+  if (nextReviewDate && nextReviewDate < todayYmd) return true;
+  if (Number.isFinite(lastReviewedMs)) {
+    const lastReviewedDay = localDateKey(new Date(lastReviewedMs));
+    if (lastReviewedDay >= todayYmd) return false;
+  }
+  if (!nextReviewDate || nextReviewDate <= todayYmd) return true;
+  if (Number.isFinite(lastReviewedMs)) {
+    const ceiling = addCalendarDaysYmd(localDateKey(new Date(lastReviewedMs)), CUE_MAX_REVIEW_DAYS);
+    if (ceiling && ceiling <= todayYmd) return true;
+  }
+  return false;
+}
 
 function openLearningDb(dataDir) {
   if (!dataDir) throw new Error('桌面数据目录未初始化');
   if (dbCache.has(dataDir)) return dbCache.get(dataDir);
-  fs.mkdirSync(dataDir, { recursive: true });
+  ensurePrivateDirSync(dataDir);
   const dbPath = join(dataDir, 'learning.sqlite');
   const db = new DatabaseSync(dbPath);
+  hardenSqlite(db, dbPath);
   db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
@@ -135,6 +190,192 @@ function openLearningDb(dataDir) {
       db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
         3,
         'add_cue_reviews_and_migration_state',
+        new Date().toISOString(),
+      );
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  if (currentVersion < 4) {
+    db.exec('BEGIN');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          date TEXT NOT NULL,
+          scope_bucket TEXT NOT NULL DEFAULT 'today',
+          priority_tier TEXT NOT NULL DEFAULT 'should',
+          is_urgent INTEGER NOT NULL DEFAULT 0,
+          category TEXT NOT NULL DEFAULT 'homework',
+          status TEXT NOT NULL DEFAULT 'todo',
+          pinned INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          duration_minutes INTEGER NOT NULL DEFAULT 25,
+          actual_minutes INTEGER NOT NULL DEFAULT 0,
+          pomodoro_count INTEGER NOT NULL DEFAULT 0,
+          start_time TEXT NOT NULL DEFAULT '',
+          end_time TEXT NOT NULL DEFAULT '',
+          deadline TEXT NOT NULL DEFAULT '',
+          course_id TEXT NOT NULL DEFAULT '',
+          course_name TEXT NOT NULL DEFAULT '',
+          course_color TEXT NOT NULL DEFAULT '',
+          linked_session TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          unit TEXT NOT NULL DEFAULT '',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          recurrence_rule TEXT NOT NULL DEFAULT '',
+          recurrence_label TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          postpone_count INTEGER NOT NULL DEFAULT 0,
+          parent_task_id TEXT NOT NULL DEFAULT '',
+          payload_json TEXT NOT NULL,
+          completed_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tasks_date_bucket ON tasks(date, scope_bucket, status);
+        CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, pinned DESC, sort_order ASC);
+        CREATE INDEX IF NOT EXISTS idx_tasks_course ON tasks(course_id, subject);
+
+        CREATE TABLE IF NOT EXISTS task_subtasks (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL,
+          seq INTEGER NOT NULL DEFAULT 0,
+          title TEXT NOT NULL,
+          done INTEGER NOT NULL DEFAULT 0,
+          duration_minutes INTEGER NOT NULL DEFAULT 0,
+          completed_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_subtasks_task ON task_subtasks(task_id, seq ASC);
+
+        CREATE TABLE IF NOT EXISTS daily_task_plans (
+          date TEXT PRIMARY KEY,
+          available_minutes INTEGER NOT NULL DEFAULT 120,
+          independent_accuracy INTEGER,
+          weakness_resolved INTEGER NOT NULL DEFAULT 0,
+          weakness_note TEXT NOT NULL DEFAULT '',
+          memo_note TEXT NOT NULL DEFAULT '',
+          payload_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+
+      // Non-destructive backfill of any existing tasks and dailyTaskPlans from learning_state.raw_json
+      const existingState = db.prepare('SELECT raw_json, updated_at FROM learning_state WHERE id = 1').get();
+      if (existingState && existingState.raw_json) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(existingState.raw_json);
+        } catch {}
+        if (parsed && typeof parsed === 'object') {
+          const migNow = existingState.updated_at || new Date().toISOString();
+          const completions = parsed.completions && typeof parsed.completions === 'object' ? parsed.completions : {};
+          const cancellations = parsed.cancellations && typeof parsed.cancellations === 'object' ? parsed.cancellations : {};
+          const insertTaskMig = db.prepare(`
+            INSERT OR IGNORE INTO tasks (
+              id, title, date, scope_bucket, priority_tier, is_urgent, category, status,
+              pinned, sort_order, duration_minutes, actual_minutes, pomodoro_count,
+              start_time, end_time, deadline, course_id, course_name, course_color, linked_session,
+              subject, unit, tags_json, recurrence_rule, recurrence_label, note,
+              postpone_count, parent_task_id, payload_json, completed_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          const insertSubMig = db.prepare(`
+            INSERT OR IGNORE INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          if (Array.isArray(parsed.manualTasks)) {
+            parsed.manualTasks.forEach((t, idx) => {
+              if (!t || typeof t !== 'object' || !t.id || !t.title) return;
+              const id = String(t.id).trim();
+              const isCancelled = t.status === 'cancelled' || Boolean(cancellations[id]);
+              const isDone = !isCancelled && (t.status === 'done' || Boolean(completions[id]));
+              const st = isCancelled ? 'cancelled' : isDone ? 'done' : (t.status === 'in_progress' ? 'in_progress' : 'todo');
+              const completedAt = isDone ? String(t.completedAt || completions[id] || migNow) : '';
+              const tier = ['must', 'should', 'could'].includes(t.priorityTier) ? t.priorityTier : 'should';
+              insertTaskMig.run(
+                id,
+                String(t.title).trim().slice(0, 160),
+                /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '')) ? String(t.date) : localDateKey(),
+                ['today', 'weekly', 'inbox'].includes(t.scopeBucket) ? t.scopeBucket : 'today',
+                tier,
+                t.isUrgent !== undefined ? (t.isUrgent ? 1 : 0) : (tier === 'must' ? 1 : 0),
+                String(t.category || 'other'),
+                st,
+                t.pinned ? 1 : 0,
+                Number.isFinite(Number(t.sortOrder)) ? Number(t.sortOrder) : idx,
+                Math.min(240, Math.max(5, Math.round(Number(t.durationMinutes) || 25))),
+                Math.max(0, Math.round(Number(t.actualMinutes) || 0)),
+                Math.max(0, Math.round(Number(t.pomodoroCount) || 0)),
+                String(t.start || ''),
+                String(t.endTime || ''),
+                String(t.deadline || ''),
+                String(t.courseId || ''),
+                String(t.courseName || ''),
+                String(t.courseColor || ''),
+                String(t.linkedSession || ''),
+                String(t.subject || ''),
+                String(t.unit || ''),
+                JSON.stringify(Array.isArray(t.tags) ? t.tags : []),
+                String(t.recurrenceRule || ''),
+                String(t.recurrenceLabel || ''),
+                String(t.note || ''),
+                Math.max(0, Math.round(Number(t.postponeCount) || 0)),
+                String(t.parentTaskId || ''),
+                JSON.stringify({ ...t, status: st }),
+                completedAt,
+                String(t.createdAt || migNow),
+                String(t.updatedAt || migNow),
+              );
+              if (Array.isArray(t.subtasks)) {
+                t.subtasks.forEach((sub, sIdx) => {
+                  if (!sub || !sub.title) return;
+                  insertSubMig.run(
+                    String(sub.id || `${id}-sub-${sIdx}`),
+                    id,
+                    sIdx,
+                    String(sub.title).trim().slice(0, 140),
+                    sub.done ? 1 : 0,
+                    Math.max(0, Math.round(Number(sub.durationMinutes) || 0)),
+                    sub.done ? String(sub.completedAt || migNow) : '',
+                    String(sub.createdAt || migNow),
+                  );
+                });
+              }
+            });
+          }
+          if (parsed.dailyTaskPlans && typeof parsed.dailyTaskPlans === 'object' && !Array.isArray(parsed.dailyTaskPlans)) {
+            const insertPlanMig = db.prepare(`
+              INSERT OR IGNORE INTO daily_task_plans (
+                date, available_minutes, independent_accuracy, weakness_resolved, weakness_note, memo_note, payload_json, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `);
+            for (const [dKey, pVal] of Object.entries(parsed.dailyTaskPlans)) {
+              if (!/^\d{4}-\d{2}-\d{2}$/.test(dKey) || !pVal || typeof pVal !== 'object') continue;
+              insertPlanMig.run(
+                dKey,
+                Math.min(600, Math.max(30, Math.round(Number(pVal.availableMinutes) || 120))),
+                pVal.independentAccuracy === null || pVal.independentAccuracy === undefined ? null : Number(pVal.independentAccuracy),
+                Math.max(0, Math.round(Number(pVal.weaknessResolved) || 0)),
+                String(pVal.weaknessNote || ''),
+                String(pVal.memoNote || ''),
+                JSON.stringify(pVal),
+                String(pVal.updatedAt || migNow),
+              );
+            }
+          }
+        }
+      }
+
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+        4,
+        'add_normalized_tasks_subtasks_and_daily_plans',
         new Date().toISOString(),
       );
       db.exec('COMMIT');
@@ -271,6 +512,92 @@ function openLearningDb(dataDir) {
     return parsed;
   }
 
+  function readAllSubtasksByTask(reminderDate) {
+    const rows = reminderDate === undefined
+      ? db.prepare('SELECT * FROM task_subtasks ORDER BY task_id ASC, seq ASC, created_at ASC').all()
+      : db.prepare(`
+          SELECT task_subtasks.* FROM tasks JOIN task_subtasks ON tasks.id = task_subtasks.task_id
+          WHERE ${reminderTaskFilter}
+          ORDER BY task_id ASC, seq ASC, task_subtasks.created_at ASC
+        `).all(reminderDate, reminderDate);
+    const map = new Map();
+    for (const r of rows) {
+      if (!map.has(r.task_id)) map.set(r.task_id, []);
+      map.get(r.task_id).push({
+        id: r.id,
+        title: r.title,
+        done: Boolean(r.done),
+        ...(Number(r.duration_minutes) > 0 ? { durationMinutes: Number(r.duration_minutes) } : {}),
+        ...(r.completed_at ? { completedAt: r.completed_at } : {}),
+        createdAt: r.created_at,
+      });
+    }
+    return map;
+  }
+
+  function mapSqlTaskRow(row, subtasks = []) {
+    let payload = {};
+    try {
+      payload = JSON.parse(row.payload_json || '{}');
+    } catch {}
+    let tags = [];
+    try {
+      const parsedTags = JSON.parse(row.tags_json || '[]');
+      if (Array.isArray(parsedTags)) tags = parsedTags.map((x) => String(x || '').trim()).filter(Boolean);
+    } catch {}
+    const status = ['todo', 'in_progress', 'done', 'cancelled'].includes(row.status) ? row.status : 'todo';
+    const tier = ['must', 'should', 'could'].includes(row.priority_tier) ? row.priority_tier : 'should';
+    return {
+      ...payload,
+      id: row.id,
+      title: row.title,
+      date: row.date,
+      scopeBucket: ['today', 'weekly', 'inbox'].includes(row.scope_bucket) ? row.scope_bucket : 'today',
+      priorityTier: tier,
+      isUrgent: Boolean(row.is_urgent),
+      category: row.category || 'other',
+      status,
+      pinned: Boolean(row.pinned),
+      sortOrder: Number(row.sort_order || 0),
+      durationMinutes: Number(row.duration_minutes || 25),
+      actualMinutes: Number(row.actual_minutes || 0),
+      pomodoroCount: Number(row.pomodoro_count || 0),
+      ...(row.start_time ? { start: row.start_time } : {}),
+      ...(row.end_time ? { endTime: row.end_time } : {}),
+      ...(row.deadline ? { deadline: row.deadline } : {}),
+      ...(row.course_id ? { courseId: row.course_id } : {}),
+      ...(row.course_name ? { courseName: row.course_name } : {}),
+      ...(row.course_color ? { courseColor: row.course_color } : {}),
+      ...(row.linked_session ? { linkedSession: row.linked_session } : {}),
+      ...(row.subject ? { subject: row.subject } : {}),
+      ...(row.unit ? { unit: row.unit } : {}),
+      tags,
+      ...(row.recurrence_rule ? { recurrenceRule: row.recurrence_rule } : {}),
+      ...(row.recurrence_label ? { recurrenceLabel: row.recurrence_label } : {}),
+      ...(row.note ? { note: row.note } : {}),
+      postponeCount: Number(row.postpone_count || 0),
+      ...(row.parent_task_id ? { parentTaskId: row.parent_task_id } : {}),
+      subtasks,
+      ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  // Legacy unknown buckets and statuses map to today/todo in mapSqlTaskRow.
+  const reminderTaskFilter = `
+    tasks.scope_bucket NOT IN ('weekly', 'inbox')
+    AND (tasks.date = ? OR (tasks.date < ? AND tasks.status NOT IN ('done', 'cancelled')))
+  `;
+
+  function readAllSqlTasks() {
+    const subMap = readAllSubtasksByTask();
+    const rows = db
+      .prepare('SELECT * FROM tasks ORDER BY pinned DESC, sort_order ASC, created_at ASC, id ASC')
+      .all();
+    return rows.map((r) => mapSqlTaskRow(r, subMap.get(r.id) || []));
+  }
+
   function rebuildRawStateFromSql() {
     const stateRow = getStateStmt.get();
     let base = {
@@ -290,6 +617,42 @@ function openLearningDb(dataDir) {
     const reviewRows = db.prepare('SELECT payload_json FROM cue_reviews ORDER BY reviewed_at ASC, id ASC').all();
     base.cues = cueRows.map((r) => JSON.parse(r.payload_json));
     base.cueReviews = reviewRows.map((r) => JSON.parse(r.payload_json));
+
+    const sqlTasks = readAllSqlTasks();
+    if (sqlTasks.length > 0 || Array.isArray(base.manualTasks)) {
+      base.manualTasks = sqlTasks;
+      const completions = base.completions && typeof base.completions === 'object' && !Array.isArray(base.completions)
+        ? { ...base.completions }
+        : {};
+      const cancellations = base.cancellations && typeof base.cancellations === 'object' && !Array.isArray(base.cancellations)
+        ? { ...base.cancellations }
+        : {};
+      const knownIds = new Set(sqlTasks.map((t) => t.id));
+      for (const k of Object.keys(completions)) {
+        if (knownIds.has(k)) delete completions[k];
+      }
+      for (const k of Object.keys(cancellations)) {
+        if (knownIds.has(k)) delete cancellations[k];
+      }
+      for (const t of sqlTasks) {
+        if (t.status === 'done') completions[t.id] = t.completedAt || t.updatedAt;
+        else if (t.status === 'cancelled') cancellations[t.id] = t.updatedAt;
+      }
+      base.completions = completions;
+      base.cancellations = cancellations;
+    }
+
+    const planRows = db.prepare('SELECT date, payload_json FROM daily_task_plans ORDER BY date ASC').all();
+    if (planRows.length > 0 || (base.dailyTaskPlans && typeof base.dailyTaskPlans === 'object')) {
+      const plansObj = {};
+      for (const pr of planRows) {
+        try {
+          plansObj[pr.date] = JSON.parse(pr.payload_json);
+        } catch {}
+      }
+      base.dailyTaskPlans = plansObj;
+    }
+
     const serialized = JSON.stringify(base);
     const hash = createHash('sha256').update(serialized).digest('hex');
     const now = new Date().toISOString();
@@ -320,7 +683,69 @@ function openLearningDb(dataDir) {
     const now = new Date().toISOString();
     const subjectCounts = new Map();
     const prevState = getStateStmt.get();
+    const expectedSourceHash = typeof options.expectedSourceHash === 'string' ? options.expectedSourceHash.trim() : '';
+    if (prevState && prevState.source_hash === hash && !options.force && !options.replaceTasks && !options.recordMigration) {
+      const reviewCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM cue_reviews').get();
+      const subjectCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM subjects').get();
+      const reviewCount = Number(reviewCountRow ? reviewCountRow.cnt : reviews.length);
+      const subjectCount = Number(subjectCountRow ? subjectCountRow.cnt : 0);
+      return {
+        cueCount: existingCount,
+        reviewCount,
+        subjectCount,
+        orphanReviewCount: 0,
+        sourceHash: hash,
+        updatedAt: prevState.updated_at || now,
+        skippedUnchanged: true,
+        verification: {
+          verified: true,
+          cueCount: existingCount,
+          reviewCount,
+          subjectCount,
+          orphanReviewCount: 0,
+          verifiedAt: now,
+        },
+      };
+    }
+
+    if (
+      options.requireVersion &&
+      !expectedSourceHash &&
+      !options.force &&
+      !options.replaceTasks &&
+      !options.recordMigration &&
+      prevState &&
+      prevState.source_hash
+    ) {
+      const err = new Error(
+        `缺少同步版本号 expectedSourceHash：SQLite 已有主数据基线（${prevState.source_hash.slice(0, 8)}），已拒绝无版本号的完整快照覆盖`,
+      );
+      err.code = 'SYNC_CONFLICT';
+      err.statusCode = 409;
+      err.currentSourceHash = prevState.source_hash;
+      throw err;
+    }
+
+    if (
+      expectedSourceHash &&
+      !options.force &&
+      !options.replaceTasks &&
+      prevState &&
+      prevState.source_hash &&
+      prevState.source_hash !== expectedSourceHash
+    ) {
+      const err = new Error(
+        `检测到同步版本冲突：SQLite 主数据已被其他窗口更新（期望基线 ${expectedSourceHash.slice(0, 8)}，当前 ${prevState.source_hash.slice(0, 8)}），已阻止旧快照覆盖`,
+      );
+      err.code = 'SYNC_CONFLICT';
+      err.statusCode = 409;
+      err.currentSourceHash = prevState.source_hash;
+      err.expectedSourceHash = expectedSourceHash;
+      throw err;
+    }
+
     const cueIdSet = new Set();
+    let keptNewerSqlCueData = false;
 
     db.exec('BEGIN');
     try {
@@ -332,11 +757,35 @@ function openLearningDb(dataDir) {
         `);
       }
 
+      const existingCueMap = new Map();
+      if (!options.force && !options.replaceCues && !options.replaceTasks && !expectedSourceHash) {
+        const prevCueRows = db.prepare('SELECT id, updated_at, payload_json FROM cues').all();
+        for (const r of prevCueRows) {
+          try {
+            existingCueMap.set(r.id, { updatedAt: r.updated_at, payload: JSON.parse(r.payload_json) });
+          } catch {}
+        }
+      }
+
       db.exec('DELETE FROM cues; DELETE FROM cue_reviews; DELETE FROM subjects;');
       for (let i = 0; i < cues.length; i += 1) {
-        const cue = cues[i];
+        let cue = cues[i];
         const id = cue.id.trim();
         cueIdSet.add(id);
+        const prevEntry = existingCueMap.get(id);
+        if (prevEntry && prevEntry.payload) {
+          const prevCue = prevEntry.payload;
+          const curTime = prevCue.updatedAt ? Date.parse(prevCue.updatedAt) : (prevEntry.updatedAt ? Date.parse(prevEntry.updatedAt) : 0);
+          const incTime = cue.updatedAt ? Date.parse(cue.updatedAt) : 0;
+          const curVer = Number.isFinite(Number(prevCue.version)) ? Number(prevCue.version) : 0;
+          const incVer = Number.isFinite(Number(cue.version)) ? Number(cue.version) : 0;
+          const staleByTime = Number.isFinite(curTime) && Number.isFinite(incTime) && incTime > 0 && curTime > incTime;
+          const staleByVersion = curVer > 0 && incVer > 0 && curVer > incVer && (!incTime || curTime >= incTime);
+          if (staleByTime || staleByVersion) {
+            cue = prevCue;
+            keptNewerSqlCueData = true;
+          }
+        }
         const subjectName = typeof cue.subjectName === 'string' ? cue.subjectName.trim() : '';
         const unit = typeof cue.unit === 'string' ? cue.unit.trim() : String(cue.unit || '');
         const prompt = typeof cue.prompt === 'string' ? cue.prompt : '';
@@ -382,7 +831,90 @@ function openLearningDb(dataDir) {
       for (const [name, count] of subjectCounts.entries()) {
         insertSubjectStmt.run(name, count, now);
       }
-      upsertStateStmt.run(Number(parsed.schemaVersion || 1), hash, rawJson, now);
+
+      // Synchronize tasks & dailyTaskPlans with normalized SQLite tables without losing desktop tasks
+      if (options.replaceTasks) {
+        db.exec('DELETE FROM task_subtasks; DELETE FROM tasks; DELETE FROM daily_task_plans;');
+      }
+      const incomingTasks = Array.isArray(parsed.manualTasks) ? parsed.manualTasks : [];
+      let keptNewerSqlTaskData = false;
+      const incomingCompletions = parsed.completions && typeof parsed.completions === 'object' ? parsed.completions : {};
+      const incomingCancellations = parsed.cancellations && typeof parsed.cancellations === 'object' ? parsed.cancellations : {};
+      const selectTaskUpdatedStmt = db.prepare('SELECT updated_at FROM tasks WHERE id = ?');
+      for (let i = 0; i < incomingTasks.length; i += 1) {
+        const rawT = incomingTasks[i];
+        if (!rawT || typeof rawT !== 'object' || !rawT.id || !rawT.title) continue;
+        const tId = String(rawT.id).trim();
+        const existingRow = selectTaskUpdatedStmt.get(tId);
+        if (existingRow && !options.replaceTasks) {
+          const incTime = rawT.updatedAt ? Date.parse(rawT.updatedAt) : 0;
+          const curTime = existingRow.updated_at ? Date.parse(existingRow.updated_at) : 0;
+          if (curTime >= incTime) {
+            keptNewerSqlTaskData = true;
+            continue;
+          }
+        }
+        const isCancelled = rawT.status === 'cancelled' || Boolean(incomingCancellations[tId]);
+        const isDone = !isCancelled && (rawT.status === 'done' || Boolean(incomingCompletions[tId]));
+        const st = isCancelled ? 'cancelled' : isDone ? 'done' : (rawT.status === 'in_progress' ? 'in_progress' : 'todo');
+        persistNormalizedTaskObject({
+          ...rawT,
+          id: tId,
+          status: st,
+          completedAt: isDone ? (rawT.completedAt || incomingCompletions[tId] || now) : '',
+          sortOrder: Number.isFinite(Number(rawT.sortOrder)) ? Number(rawT.sortOrder) : i,
+          createdAt: rawT.createdAt || now,
+          updatedAt: rawT.updatedAt || now,
+        });
+      }
+      if (parsed.dailyTaskPlans && typeof parsed.dailyTaskPlans === 'object' && !Array.isArray(parsed.dailyTaskPlans)) {
+        for (const [dKey, pVal] of Object.entries(parsed.dailyTaskPlans)) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dKey) || !pVal || typeof pVal !== 'object') continue;
+          const existingPlan = db.prepare('SELECT updated_at FROM daily_task_plans WHERE date = ?').get(dKey);
+          if (existingPlan && !options.replaceTasks) {
+            const incT = pVal.updatedAt ? Date.parse(pVal.updatedAt) : 0;
+            const curT = existingPlan.updated_at ? Date.parse(existingPlan.updated_at) : 0;
+            if (curT >= incT) {
+              keptNewerSqlTaskData = true;
+              continue;
+            }
+          }
+          db.prepare(`
+            INSERT INTO daily_task_plans (date, available_minutes, independent_accuracy, weakness_resolved, weakness_note, memo_note, payload_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date) DO UPDATE SET
+              available_minutes = excluded.available_minutes,
+              independent_accuracy = excluded.independent_accuracy,
+              weakness_resolved = excluded.weakness_resolved,
+              weakness_note = excluded.weakness_note,
+              memo_note = excluded.memo_note,
+              payload_json = excluded.payload_json,
+              updated_at = excluded.updated_at
+          `).run(
+            dKey,
+            Math.min(600, Math.max(30, Math.round(Number(pVal.availableMinutes) || 120))),
+            pVal.independentAccuracy === null || pVal.independentAccuracy === undefined ? null : Number(pVal.independentAccuracy),
+            Math.max(0, Math.round(Number(pVal.weaknessResolved) || 0)),
+            String(pVal.weaknessNote || ''),
+            String(pVal.memoNote || ''),
+            JSON.stringify(pVal),
+            String(pVal.updatedAt || now),
+          );
+        }
+      }
+
+      const sqlTaskCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tasks').get().cnt);
+      const incomingIdSet = new Set(incomingTasks.map((t) => String(t?.id || '').trim()).filter(Boolean));
+      let finalSourceHash = hash;
+      if (!options.replaceTasks && (keptNewerSqlCueData || keptNewerSqlTaskData || sqlTaskCount > incomingIdSet.size)) {
+        // Preserve exact rawJson first, then merge newer SQLite CUEs/tasks so stale /schedule syncs never regress newer edits
+        upsertStateStmt.run(Number(parsed.schemaVersion || 1), hash, rawJson, now);
+        rebuildRawStateFromSql();
+        const rebuiltState = getStateStmt.get();
+        if (rebuiltState && rebuiltState.source_hash) finalSourceHash = rebuiltState.source_hash;
+      } else {
+        upsertStateStmt.run(Number(parsed.schemaVersion || 1), hash, rawJson, now);
+      }
 
       const verification = {
         verified: true,
@@ -395,7 +927,7 @@ function openLearningDb(dataDir) {
       if (options.recordMigration) {
         const currentMig = getMigrationStmt.get();
         const mode = currentMig && currentMig.mode ? currentMig.mode : 'browser';
-        upsertMigrationStmt.run(mode, now, hash, JSON.stringify(verification), now);
+        upsertMigrationStmt.run(mode, now, finalSourceHash, JSON.stringify(verification), now);
       }
       recordAudit(
         options.recordMigration ? 'sql_migrate' : 'sql_sync',
@@ -407,8 +939,9 @@ function openLearningDb(dataDir) {
         reviewCount: verifiedReviewCount,
         subjectCount: subjectCounts.size,
         orphanReviewCount,
-        sourceHash: hash,
+        sourceHash: finalSourceHash,
         updatedAt: now,
+        keptNewerSqlCueData,
         verification,
       };
     } catch (error) {
@@ -458,15 +991,33 @@ function openLearningDb(dataDir) {
     };
   }
 
-  function createCue(input) {
+  function createCue(input, options = {}) {
     if (!input || typeof input !== 'object') throw new Error('CUE 对象无效');
-    const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : `cue-${Date.now()}`;
-    const prompt = typeof input.prompt === 'string' && input.prompt.trim() ? input.prompt.trim() : '';
+    const id = typeof input.id === 'string' && input.id.trim()
+      ? input.id.trim()
+      : `cue-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const rawPrompt = typeof input.prompt === 'string' && input.prompt.trim()
+      ? input.prompt.trim()
+      : (typeof input.question === 'string' && input.question.trim()
+        ? input.question.trim()
+        : (typeof input.title === 'string' && input.title.trim() ? input.title.trim() : ''));
+    const prompt = rawPrompt;
     if (!prompt) throw new Error('CUE 题干（prompt）不能为空');
-    const existing = db.prepare('SELECT id FROM cues WHERE id = ?').get(id);
-    if (existing) throw new Error(`CUE ID (${id}) 已存在`);
+    const existing = db.prepare('SELECT id, payload_json FROM cues WHERE id = ?').get(id);
+    if (existing) {
+      if (options && options.allowExisting) {
+        try {
+          return { ...JSON.parse(existing.payload_json), alreadyExisted: true };
+        } catch {
+          return { id: existing.id, alreadyExisted: true };
+        }
+      }
+      throw new Error(`CUE ID (${id}) 已存在`);
+    }
     const now = new Date().toISOString();
-    const subjectName = typeof input.subjectName === 'string' ? input.subjectName.trim() : '';
+    const subjectName = typeof input.subjectName === 'string' && input.subjectName.trim()
+      ? input.subjectName.trim()
+      : (typeof input.subject === 'string' ? input.subject.trim() : '');
     const unit = typeof input.unit === 'string' ? input.unit.trim() : '';
     const answer = typeof input.answer === 'string' ? input.answer : '';
     const cueObj = {
@@ -477,6 +1028,8 @@ function openLearningDb(dataDir) {
       unit,
       subsection: typeof input.subsection === 'string' ? input.subsection.trim() : '',
       prompt,
+      ...(typeof input.subtitle === 'string' && input.subtitle.trim() ? { subtitle: input.subtitle.trim() } : {}),
+      ...(typeof input.notes === 'string' && input.notes.trim() ? { source: input.notes.trim().slice(0, 240) } : {}),
       answer,
       type: typeof input.type === 'string' ? input.type : 'general',
       markingPoints: Array.isArray(input.markingPoints) ? input.markingPoints : [],
@@ -654,10 +1207,24 @@ function openLearningDb(dataDir) {
     return row.raw_json;
   }
 
+  function exportWorkspaceSnapshot() {
+    const row = getStateStmt.get();
+    if (!row) return null;
+    return {
+      raw: row.raw_json,
+      sourceHash: row.source_hash,
+      updatedAt: row.updated_at,
+    };
+  }
+
   function queryCues(options = {}) {
     const subject = typeof options.subject === 'string' ? options.subject.trim() : '';
     const query = typeof options.query === 'string' ? options.query.trim() : '';
     const status = typeof options.status === 'string' ? options.status.trim() : '';
+    const dueOnly = options.dueOnly === true;
+    const todayYmd = typeof options.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.today)
+      ? options.today
+      : localDateKey();
     const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
     const offset = Math.max(Number(options.offset) || 0, 0);
 
@@ -681,10 +1248,49 @@ function openLearningDb(dataDir) {
       params.push(pattern, pattern, pattern, pattern);
     }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const mapRow = (row, parsed) => ({
+      id: row.id,
+      subjectName: row.subject_name || '未分类',
+      unit: row.unit,
+      prompt: row.prompt,
+      answer: row.answer,
+      status: row.status,
+      nextReviewDate: parsed?.nextReviewDate || null,
+      lastReviewedAt: parsed?.lastReviewedAt || null,
+      reviewSkippedOn: parsed?.reviewSkippedOn || null,
+      updatedAt: row.updated_at,
+    });
+
+    if (dueOnly) {
+      const allRows = db
+        .prepare(
+          `SELECT id, subject_name, unit, prompt, answer, status, updated_at, payload_json
+           FROM cues ${whereSql}
+           ORDER BY updated_at DESC, id ASC`,
+        )
+        .all(...params);
+      const matched = [];
+      for (const row of allRows) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(row.payload_json);
+        } catch {}
+        if (isCueDueOnDate(parsed || { updatedAt: row.updated_at }, todayYmd)) {
+          matched.push(mapRow(row, parsed));
+        }
+      }
+      return {
+        total: matched.length,
+        limit,
+        offset,
+        items: matched.slice(offset, offset + limit),
+      };
+    }
+
     const totalRow = db.prepare(`SELECT COUNT(*) AS cnt FROM cues ${whereSql}`).get(...params);
     const rows = db
       .prepare(
-        `SELECT id, subject_name, unit, prompt, answer, status, updated_at
+        `SELECT id, subject_name, unit, prompt, answer, status, updated_at, payload_json
          FROM cues ${whereSql}
          ORDER BY updated_at DESC, id ASC
          LIMIT ? OFFSET ?`,
@@ -695,16 +1301,1359 @@ function openLearningDb(dataDir) {
       total: Number(totalRow ? totalRow.cnt : 0),
       limit,
       offset,
-      items: rows.map((row) => ({
-        id: row.id,
-        subjectName: row.subject_name || '未分类',
-        unit: row.unit,
-        prompt: row.prompt,
-        answer: row.answer,
-        status: row.status,
-        updatedAt: row.updated_at,
-      })),
+      items: rows.map((row) => {
+        let parsed = null;
+        try { parsed = JSON.parse(row.payload_json); } catch {}
+        return mapRow(row, parsed);
+      }),
     };
+  }
+
+  const ALLOWED_PRIORITY_TIERS = new Set(['must', 'should', 'could']);
+  const ALLOWED_SCOPE_BUCKETS = new Set(['today', 'weekly', 'inbox']);
+  const ALLOWED_TASK_CATEGORIES = new Set(['homework', 'independent', 'cue-review', 'exam', 'note', 'preview', 'other']);
+  const ALLOWED_TASK_STATUSES = new Set(['todo', 'in_progress', 'done', 'cancelled']);
+
+  const upsertTaskRowStmt = db.prepare(`
+    INSERT INTO tasks (
+      id, title, date, scope_bucket, priority_tier, is_urgent, category, status,
+      pinned, sort_order, duration_minutes, actual_minutes, pomodoro_count,
+      start_time, end_time, deadline, course_id, course_name, course_color, linked_session,
+      subject, unit, tags_json, recurrence_rule, recurrence_label, note,
+      postpone_count, parent_task_id, payload_json, completed_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      title = excluded.title,
+      date = excluded.date,
+      scope_bucket = excluded.scope_bucket,
+      priority_tier = excluded.priority_tier,
+      is_urgent = excluded.is_urgent,
+      category = excluded.category,
+      status = excluded.status,
+      pinned = excluded.pinned,
+      sort_order = excluded.sort_order,
+      duration_minutes = excluded.duration_minutes,
+      actual_minutes = excluded.actual_minutes,
+      pomodoro_count = excluded.pomodoro_count,
+      start_time = excluded.start_time,
+      end_time = excluded.end_time,
+      deadline = excluded.deadline,
+      course_id = excluded.course_id,
+      course_name = excluded.course_name,
+      course_color = excluded.course_color,
+      linked_session = excluded.linked_session,
+      subject = excluded.subject,
+      unit = excluded.unit,
+      tags_json = excluded.tags_json,
+      recurrence_rule = excluded.recurrence_rule,
+      recurrence_label = excluded.recurrence_label,
+      note = excluded.note,
+      postpone_count = excluded.postpone_count,
+      parent_task_id = excluded.parent_task_id,
+      payload_json = excluded.payload_json,
+      completed_at = excluded.completed_at,
+      updated_at = excluded.updated_at
+  `);
+
+  const insertSubtaskRowStmt = db.prepare(`
+    INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  function normalizeSubtasksList(rawList, taskId, nowIso) {
+    if (!Array.isArray(rawList)) return [];
+    const out = [];
+    rawList.slice(0, 40).forEach((item, idx) => {
+      const title = typeof item === 'string' ? item.trim().slice(0, 140) : String(item?.title || '').trim().slice(0, 140);
+      if (!title) return;
+      const done = typeof item === 'object' && item ? Boolean(item.done) : false;
+      const id = typeof item === 'object' && typeof item?.id === 'string' && item.id.trim()
+        ? item.id.trim().slice(0, 100)
+        : `${taskId}-chk-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      out.push({
+        id,
+        title,
+        done,
+        ...(typeof item === 'object' && Number(item?.durationMinutes) > 0
+          ? { durationMinutes: Math.min(180, Math.round(Number(item.durationMinutes))) }
+          : {}),
+        ...(done ? { completedAt: (typeof item === 'object' && item?.completedAt) || nowIso } : {}),
+        createdAt: (typeof item === 'object' && item?.createdAt) || nowIso,
+      });
+    });
+    return out;
+  }
+
+  function persistNormalizedTaskObject(task) {
+    const now = new Date().toISOString();
+    const id = String(task.id).trim();
+    const tier = ALLOWED_PRIORITY_TIERS.has(task.priorityTier) ? task.priorityTier : 'should';
+    const bucket = ALLOWED_SCOPE_BUCKETS.has(task.scopeBucket) ? task.scopeBucket : 'today';
+    const status = ALLOWED_TASK_STATUSES.has(task.status) ? task.status : 'todo';
+    const category = ALLOWED_TASK_CATEGORIES.has(task.category) ? task.category : 'other';
+    const tags = Array.isArray(task.tags)
+      ? [...new Set(task.tags.map((x) => String(x || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 12)
+      : [];
+    const subtasks = normalizeSubtasksList(task.subtasks, id, task.updatedAt || now);
+    const cleanPayload = {
+      ...task,
+      id,
+      scopeBucket: bucket,
+      priorityTier: tier,
+      category,
+      status,
+      tags,
+      subtasks,
+    };
+
+    upsertTaskRowStmt.run(
+      id,
+      String(task.title || '').trim().slice(0, 160),
+      /^\d{4}-\d{2}-\d{2}$/.test(String(task.date || '')) ? String(task.date) : localDateKey(),
+      bucket,
+      tier,
+      task.isUrgent !== undefined ? (task.isUrgent ? 1 : 0) : (tier === 'must' ? 1 : 0),
+      category,
+      status,
+      task.pinned ? 1 : 0,
+      Number.isFinite(Number(task.sortOrder)) ? Math.round(Number(task.sortOrder)) : 0,
+      Math.min(360, Math.max(5, Math.round(Number(task.durationMinutes) || 25))),
+      Math.max(0, Math.round(Number(task.actualMinutes) || 0)),
+      Math.max(0, Math.round(Number(task.pomodoroCount) || 0)),
+      typeof task.start === 'string' ? task.start.trim() : '',
+      typeof task.endTime === 'string' ? task.endTime.trim() : '',
+      typeof task.deadline === 'string' ? task.deadline.trim() : '',
+      typeof task.courseId === 'string' ? task.courseId.trim().slice(0, 80) : '',
+      typeof task.courseName === 'string' ? task.courseName.trim().slice(0, 80) : '',
+      typeof task.courseColor === 'string' ? task.courseColor.trim().slice(0, 16) : '',
+      typeof task.linkedSession === 'string' ? task.linkedSession.trim().slice(0, 80) : '',
+      typeof task.subject === 'string' ? task.subject.trim().slice(0, 80) : '',
+      typeof task.unit === 'string' ? task.unit.trim().slice(0, 120) : '',
+      JSON.stringify(tags),
+      typeof task.recurrenceRule === 'string' ? task.recurrenceRule.trim().slice(0, 160) : '',
+      typeof task.recurrenceLabel === 'string' ? task.recurrenceLabel.trim().slice(0, 80) : '',
+      typeof task.note === 'string' ? task.note.trim().slice(0, 2000) : '',
+      Math.max(0, Math.round(Number(task.postponeCount) || 0)),
+      typeof task.parentTaskId === 'string' ? task.parentTaskId.trim().slice(0, 100) : '',
+      JSON.stringify(cleanPayload),
+      status === 'done' ? String(task.completedAt || now) : '',
+      String(task.createdAt || now),
+      String(task.updatedAt || now),
+    );
+
+    db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(id);
+    subtasks.forEach((sub, idx) => {
+      insertSubtaskRowStmt.run(
+        sub.id,
+        id,
+        idx,
+        sub.title,
+        sub.done ? 1 : 0,
+        Number(sub.durationMinutes || 0),
+        sub.done ? String(sub.completedAt || now) : '',
+        String(sub.createdAt || now),
+      );
+    });
+
+    const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    const savedSubs = db
+      .prepare('SELECT * FROM task_subtasks WHERE task_id = ? ORDER BY seq ASC')
+      .all(id)
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        done: Boolean(r.done),
+        ...(Number(r.duration_minutes) > 0 ? { durationMinutes: Number(r.duration_minutes) } : {}),
+        ...(r.completed_at ? { completedAt: r.completed_at } : {}),
+        createdAt: r.created_at,
+      }));
+    return mapSqlTaskRow(row, savedSubs);
+  }
+
+  function getSingleSqlTask(taskId) {
+    const id = String(taskId || '').trim();
+    if (!id) return null;
+    const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    if (!row) return null;
+    const subs = db
+      .prepare('SELECT * FROM task_subtasks WHERE task_id = ? ORDER BY seq ASC')
+      .all(id)
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        done: Boolean(r.done),
+        ...(Number(r.duration_minutes) > 0 ? { durationMinutes: Number(r.duration_minutes) } : {}),
+        ...(r.completed_at ? { completedAt: r.completed_at } : {}),
+        createdAt: r.created_at,
+      }));
+    return mapSqlTaskRow(row, subs);
+  }
+
+  function loadWorkspaceStateObject() {
+    const stateRow = getStateStmt.get();
+    let base = {
+      schemaVersion: 1,
+      timetable: null,
+      settings: { automaticTasksEnabled: true, mode: 'term' },
+      manualTasks: [],
+      dailyTaskPlans: {},
+      completions: {},
+      cancellations: {},
+      reviewProgress: {},
+      cues: [],
+      cueReviews: [],
+      learningRecords: [],
+      learningCatalog: [],
+      learningReminders: [],
+      cueCollectionUpdates: [],
+      cueChangeHistory: [],
+      cueSimilarityDecisions: [],
+      cueMemos: [],
+      cueAnswerCards: [],
+    };
+    if (stateRow && stateRow.raw_json) {
+      try {
+        base = { ...base, ...JSON.parse(stateRow.raw_json) };
+      } catch {}
+    }
+    return base;
+  }
+
+  function createManualTasks(tasksInput) {
+    const list = Array.isArray(tasksInput) ? tasksInput : (tasksInput ? [tasksInput] : []);
+    if (list.length === 0) throw new Error('至少需要 1 条学习任务');
+    if (list.length > 50) throw new Error('单次最多创建 50 条学习任务');
+    const todayYmd = localDateKey();
+    const now = new Date().toISOString();
+    const maxSortRow = db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM tasks').get();
+    let nextSort = Number(maxSortRow ? maxSortRow.m : -1) + 1;
+
+    const normalized = list.map((raw, idx) => {
+      if (!raw || typeof raw !== 'object') throw new Error(`第 ${idx + 1} 条任务格式无效`);
+      const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 160) : '';
+      if (!title) throw new Error(`第 ${idx + 1} 条任务标题不能为空`);
+      const scopeBucket = ALLOWED_SCOPE_BUCKETS.has(raw.scopeBucket) ? raw.scopeBucket : 'today';
+      const date = typeof raw.date === 'string' && raw.date.trim() ? raw.date.trim() : todayYmd;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${idx + 1} 条任务日期必须是 YYYY-MM-DD`);
+      const deadline = typeof raw.deadline === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.deadline.trim())
+        ? raw.deadline.trim()
+        : undefined;
+      const rawType = typeof raw.type === 'string' ? raw.type.trim() : 'cue-review';
+      const type = ALLOWED_TASK_TYPES.has(rawType) ? rawType : 'cue-review';
+      const priorityTier = ALLOWED_PRIORITY_TIERS.has(raw.priorityTier) ? raw.priorityTier : 'should';
+      const isUrgent = raw.isUrgent !== undefined
+        ? Boolean(raw.isUrgent)
+        : (priorityTier === 'must' || Boolean(deadline && deadline <= addCalendarDaysYmd(date, 1)));
+      const category = ALLOWED_TASK_CATEGORIES.has(raw.category)
+        ? raw.category
+        : (type === 'cue-review' ? 'cue-review' : type === 'exam' ? 'exam' : type === 'practice' ? 'independent' : 'homework');
+      const durationMinutes = Math.min(360, Math.max(5, Math.round(Number(raw.durationMinutes) || 25)));
+      const courseId = typeof raw.courseId === 'string' && raw.courseId.trim() ? raw.courseId.trim().slice(0, 80) : undefined;
+      const courseName = typeof raw.courseName === 'string' && raw.courseName.trim() ? raw.courseName.trim().slice(0, 80) : undefined;
+      const courseColor = typeof raw.courseColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.courseColor.trim())
+        ? raw.courseColor.trim()
+        : undefined;
+      const linkedSession = typeof raw.linkedSession === 'string' && raw.linkedSession.trim()
+        ? raw.linkedSession.trim().slice(0, 80)
+        : undefined;
+      const subject = typeof raw.subject === 'string' && raw.subject.trim()
+        ? raw.subject.trim().slice(0, 80)
+        : (courseName || undefined);
+      const subjectId = typeof raw.subjectId === 'string' && raw.subjectId.trim()
+        ? raw.subjectId.trim().slice(0, 80)
+        : (subject ? subject.toLowerCase().replace(/\s+/g, '-') : undefined);
+      const unit = typeof raw.unit === 'string' && raw.unit.trim() ? raw.unit.trim().slice(0, 120) : undefined;
+      const start = typeof raw.start === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw.start.trim())
+        ? raw.start.trim()
+        : undefined;
+      const endTime = typeof raw.endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw.endTime.trim())
+        ? raw.endTime.trim()
+        : undefined;
+      const note = typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim().slice(0, 2000) : undefined;
+      const tags = Array.isArray(raw.tags)
+        ? raw.tags.map((x) => String(x || '').trim().slice(0, 24)).filter(Boolean).slice(0, 12)
+        : [];
+      let recurrenceRule = '';
+      let recurrenceLabel = '';
+      if (raw.recurrenceRule || raw.recurrencePreset) {
+        const built = buildRecurrenceRule(raw.recurrencePreset || raw.recurrenceRule, {
+          dateYmd: date,
+          courseWeekdays: Array.isArray(raw.courseWeekdays) ? raw.courseWeekdays : [],
+        });
+        recurrenceRule = built.rule;
+        recurrenceLabel = typeof raw.recurrenceLabel === 'string' && raw.recurrenceLabel.trim()
+          ? raw.recurrenceLabel.trim()
+          : built.label;
+      }
+      const cueIds = Array.isArray(raw.cueIds)
+        ? raw.cueIds.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 50)
+        : (Array.isArray(raw.scope?.cueIds)
+          ? raw.scope.cueIds.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 50)
+          : []);
+      const id = typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().slice(0, 100)
+        : `ai-task-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+      return {
+        id,
+        title,
+        type,
+        date,
+        scopeBucket,
+        priorityTier,
+        isUrgent,
+        category,
+        pinned: Boolean(raw.pinned),
+        sortOrder: Number.isFinite(Number(raw.sortOrder)) ? Number(raw.sortOrder) : nextSort++,
+        ...(deadline ? { deadline } : {}),
+        ...(start ? { start } : {}),
+        ...(endTime ? { endTime } : {}),
+        durationMinutes,
+        actualMinutes: Math.max(0, Math.round(Number(raw.actualMinutes) || 0)),
+        pomodoroCount: Math.max(0, Math.round(Number(raw.pomodoroCount) || 0)),
+        postponeCount: Math.max(0, Math.round(Number(raw.postponeCount) || 0)),
+        status: ALLOWED_TASK_STATUSES.has(raw.status) ? raw.status : 'todo',
+        ...(courseId ? { courseId } : {}),
+        ...(courseName ? { courseName } : {}),
+        ...(courseColor ? { courseColor } : {}),
+        ...(linkedSession ? { linkedSession } : {}),
+        ...(subjectId ? { subjectId } : {}),
+        ...(subject ? { subject } : {}),
+        ...(unit ? { unit } : {}),
+        tags,
+        ...(recurrenceRule ? { recurrenceRule, recurrenceLabel: recurrenceLabel || describeRecurrenceRule(recurrenceRule) } : {}),
+        ...(raw.recurrenceOriginId ? { recurrenceOriginId: String(raw.recurrenceOriginId) } : {}),
+        ...(note ? { note } : {}),
+        subtasks: Array.isArray(raw.subtasks) ? raw.subtasks : [],
+        ...(cueIds.length ? { scope: { cueIds } } : {}),
+        guide: { tab: 'learn', subTab: 'review' },
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+
+    db.exec('BEGIN');
+    try {
+      const created = [];
+      for (const task of normalized) {
+        const exists = db.prepare('SELECT id FROM tasks WHERE id = ?').get(task.id);
+        if (exists) continue;
+        const saved = persistNormalizedTaskObject(task);
+        created.push(saved);
+      }
+      rebuildRawStateFromSql();
+      recordAudit('manual_task_create', `Created ${created.length} study task(s)`);
+      const totalManualTasks = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tasks').get().cnt);
+      db.exec('COMMIT');
+      return { created, totalManualTasks };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function updateManualTask(id, patch = {}) {
+    const taskId = typeof id === 'string' ? id.trim() : '';
+    if (!taskId) throw new Error('缺少有效的任务 ID');
+    if (!patch || typeof patch !== 'object') throw new Error('任务更新内容无效');
+    db.exec('BEGIN');
+    try {
+      const cur = getSingleSqlTask(taskId);
+      if (!cur) throw new Error(`未找到任务 (${taskId})`);
+      const now = new Date().toISOString();
+      const next = { ...cur, updatedAt: now };
+
+      if (typeof patch.title === 'string' && patch.title.trim()) next.title = patch.title.trim().slice(0, 160);
+      if (typeof patch.subject === 'string') {
+        const s = patch.subject.trim().slice(0, 80);
+        if (s) next.subject = s;
+        else delete next.subject;
+      }
+      if (typeof patch.unit === 'string') {
+        const u = patch.unit.trim().slice(0, 120);
+        if (u) next.unit = u;
+        else delete next.unit;
+      }
+      if (typeof patch.courseId === 'string') {
+        const cid = patch.courseId.trim().slice(0, 80);
+        if (cid) next.courseId = cid;
+        else {
+          delete next.courseId;
+          delete next.courseName;
+          delete next.courseColor;
+        }
+      }
+      if (typeof patch.courseName === 'string') next.courseName = patch.courseName.trim().slice(0, 80) || undefined;
+      if (typeof patch.courseColor === 'string') next.courseColor = patch.courseColor.trim().slice(0, 16) || undefined;
+      if (typeof patch.linkedSession === 'string') {
+        const ls = patch.linkedSession.trim().slice(0, 80);
+        if (ls) next.linkedSession = ls;
+        else delete next.linkedSession;
+      }
+      if (typeof patch.note === 'string') {
+        const n = patch.note.trim().slice(0, 2000);
+        if (n) next.note = n;
+        else delete next.note;
+      }
+      if (patch.pinned !== undefined) next.pinned = Boolean(patch.pinned);
+      if (patch.isUrgent !== undefined) next.isUrgent = Boolean(patch.isUrgent);
+      if (patch.sortOrder !== undefined && Number.isFinite(Number(patch.sortOrder))) {
+        next.sortOrder = Math.round(Number(patch.sortOrder));
+      }
+      if (patch.durationMinutes !== undefined) next.durationMinutes = Math.min(360, Math.max(5, Math.round(Number(patch.durationMinutes) || 25)));
+      if (patch.actualMinutes !== undefined) next.actualMinutes = Math.max(0, Math.round(Number(patch.actualMinutes) || 0));
+      if (typeof patch.completionNote === 'string') {
+        const cn = patch.completionNote.trim().slice(0, 400);
+        if (cn) next.completionNote = cn;
+        else delete next.completionNote;
+      }
+      if (['faster', 'on_time', 'overtime'].includes(String(patch.efficiencyRating || ''))) {
+        next.efficiencyRating = String(patch.efficiencyRating);
+      }
+      if (patch.pomodoroCount !== undefined) next.pomodoroCount = Math.max(0, Math.round(Number(patch.pomodoroCount) || 0));
+      if (ALLOWED_SCOPE_BUCKETS.has(patch.scopeBucket)) next.scopeBucket = patch.scopeBucket;
+      if (ALLOWED_PRIORITY_TIERS.has(patch.priorityTier)) next.priorityTier = patch.priorityTier;
+      if (ALLOWED_TASK_CATEGORIES.has(patch.category)) next.category = patch.category;
+      if (Array.isArray(patch.tags)) {
+        next.tags = patch.tags.map((x) => String(x || '').trim().slice(0, 24)).filter(Boolean).slice(0, 12);
+      }
+      if (Array.isArray(patch.subtasks)) {
+        next.subtasks = patch.subtasks;
+      }
+      if (patch.start === '' || patch.start === null) delete next.start;
+      else if (typeof patch.start === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(patch.start.trim())) next.start = patch.start.trim();
+      if (patch.endTime === '' || patch.endTime === null) delete next.endTime;
+      else if (typeof patch.endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(patch.endTime.trim())) next.endTime = patch.endTime.trim();
+
+      if (patch.recurrenceRule !== undefined || patch.recurrencePreset !== undefined) {
+        const rawRec = patch.recurrencePreset !== undefined ? patch.recurrencePreset : patch.recurrenceRule;
+        if (!rawRec || rawRec === 'none') {
+          delete next.recurrenceRule;
+          delete next.recurrenceLabel;
+        } else {
+          const built = buildRecurrenceRule(rawRec, {
+            dateYmd: next.date,
+            courseWeekdays: Array.isArray(patch.courseWeekdays) ? patch.courseWeekdays : [],
+          });
+          if (built.rule) {
+            next.recurrenceRule = built.rule;
+            next.recurrenceLabel = typeof patch.recurrenceLabel === 'string' && patch.recurrenceLabel.trim()
+              ? patch.recurrenceLabel.trim()
+              : built.label;
+          } else {
+            delete next.recurrenceRule;
+            delete next.recurrenceLabel;
+          }
+        }
+      }
+
+      if (patch.deadline === '' || patch.deadline === null) delete next.deadline;
+      else if (typeof patch.deadline === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.deadline.trim())) next.deadline = patch.deadline.trim();
+
+      if (typeof patch.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.date.trim())) {
+        const nextDate = patch.date.trim();
+        if (patch.incrementPostpone || (cur.scopeBucket === 'today' && next.scopeBucket === 'today' && nextDate > cur.date && cur.status !== 'done')) {
+          next.postponeCount = (cur.postponeCount || 0) + 1;
+        }
+        next.date = nextDate;
+      }
+
+      let nextRecurringTask = null;
+      if (ALLOWED_TASK_STATUSES.has(patch.status)) {
+        const wasDone = cur.status === 'done';
+        next.status = patch.status;
+        if (patch.status === 'done') {
+          next.completedAt = now;
+          // Automatic recurring task rollover with checklist reset (rrule + Donetick pattern)
+          if (!wasDone && !patch.skipRecurrence && next.recurrenceRule) {
+            const todayYmd = localDateKey();
+            const anchor = next.date >= todayYmd ? next.date : todayYmd;
+            const nextOccDate = computeNextRecurrenceDate(next.recurrenceRule, anchor);
+            if (nextOccDate) {
+              const originId = next.recurrenceOriginId || next.id;
+              const dupRow = db
+                .prepare("SELECT id FROM tasks WHERE date = ? AND title = ? AND status IN ('todo', 'in_progress')")
+                .get(nextOccDate, next.title);
+              if (!dupRow) {
+                const spawnedId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                const resetSubs = (Array.isArray(next.subtasks) ? next.subtasks : []).map((s, idx) => ({
+                  id: `${spawnedId}-chk-${idx}`,
+                  title: s.title,
+                  done: false,
+                  ...(s.durationMinutes ? { durationMinutes: s.durationMinutes } : {}),
+                  createdAt: now,
+                }));
+                nextRecurringTask = persistNormalizedTaskObject({
+                  ...next,
+                  id: spawnedId,
+                  date: nextOccDate,
+                  scopeBucket: 'today',
+                  status: 'todo',
+                  actualMinutes: 0,
+                  pomodoroCount: 0,
+                  postponeCount: 0,
+                  recurrenceOriginId: originId,
+                  subtasks: resetSubs,
+                  completedAt: '',
+                  createdAt: now,
+                  updatedAt: now,
+                });
+              }
+            }
+          }
+        } else {
+          delete next.completedAt;
+        }
+      }
+
+      const saved = persistNormalizedTaskObject(next);
+      rebuildRawStateFromSql();
+      recordAudit('manual_task_update', `Updated task ${taskId}`);
+      db.exec('COMMIT');
+      return { task: saved, ...(nextRecurringTask ? { nextRecurringTask } : {}) };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function manageTaskSubtask({ taskId, subAction, subtaskId, title, done, orderedIds } = {}) {
+    const cleanTaskId = String(taskId || '').trim();
+    if (!cleanTaskId) throw new Error('缺少任务 ID');
+    db.exec('BEGIN');
+    try {
+      const cur = getSingleSqlTask(cleanTaskId);
+      if (!cur) throw new Error(`未找到任务 (${cleanTaskId})`);
+      const now = new Date().toISOString();
+      let subs = Array.isArray(cur.subtasks) ? [...cur.subtasks] : [];
+
+      if (subAction === 'add') {
+        const cleanTitle = String(title || '').trim().slice(0, 140);
+        if (!cleanTitle) throw new Error('子任务检查项标题不能为空');
+        subs.push({
+          id: `${cleanTaskId}-chk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          title: cleanTitle,
+          done: false,
+          createdAt: now,
+        });
+      } else if (subAction === 'toggle') {
+        subs = subs.map((s) => {
+          if (s.id !== subtaskId) return s;
+          const nextDone = done !== undefined ? Boolean(done) : !s.done;
+          return {
+            ...s,
+            done: nextDone,
+            ...(nextDone ? { completedAt: now } : { completedAt: undefined }),
+          };
+        });
+      } else if (subAction === 'update') {
+        const cleanTitle = String(title || '').trim().slice(0, 140);
+        if (!cleanTitle) throw new Error('子任务检查项标题不能为空');
+        subs = subs.map((s) => (s.id === subtaskId ? { ...s, title: cleanTitle } : s));
+      } else if (subAction === 'delete') {
+        subs = subs.filter((s) => s.id !== subtaskId);
+      } else if (subAction === 'reorder' && Array.isArray(orderedIds)) {
+        const byId = new Map(subs.map((s) => [s.id, s]));
+        const reordered = [];
+        for (const oid of orderedIds) {
+          if (byId.has(oid)) {
+            reordered.push(byId.get(oid));
+            byId.delete(oid);
+          }
+        }
+        subs = [...reordered, ...byId.values()];
+      } else {
+        throw new Error(`不支持的子任务操作 (${subAction})`);
+      }
+
+      const saved = persistNormalizedTaskObject({ ...cur, subtasks: subs, updatedAt: now });
+      rebuildRawStateFromSql();
+      recordAudit('task_subtask_update', `${subAction} subtask on ${cleanTaskId}`);
+      db.exec('COMMIT');
+      return { task: saved };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function logTaskFocus(id, { minutes = 0, completedPomodoro = false, markDone = false, returnToTodo = false } = {}) {
+    const taskId = String(id || '').trim();
+    if (!taskId) throw new Error('缺少有效的任务 ID');
+    const addedMin = Math.max(0, Math.min(480, Math.round(Number(minutes) || 0)));
+    db.exec('BEGIN');
+    try {
+      const cur = getSingleSqlTask(taskId);
+      if (!cur) throw new Error(`未找到任务 (${taskId})`);
+      const now = new Date().toISOString();
+      let nextStatus = cur.status;
+      if (markDone) nextStatus = 'done';
+      else if (returnToTodo && cur.status === 'in_progress') nextStatus = 'todo';
+      else if (!returnToTodo && cur.status === 'todo' && (addedMin > 0 || completedPomodoro)) nextStatus = 'in_progress';
+      const next = {
+        ...cur,
+        actualMinutes: (cur.actualMinutes || 0) + addedMin,
+        pomodoroCount: (cur.pomodoroCount || 0) + (completedPomodoro ? 1 : 0),
+        status: nextStatus,
+        ...(nextStatus === 'done' && cur.status !== 'done' ? { completedAt: now } : {}),
+        updatedAt: now,
+      };
+      const saved = persistNormalizedTaskObject(next);
+      rebuildRawStateFromSql();
+      recordAudit('task_focus_log', `Logged ${addedMin}m focus on ${taskId}`);
+      db.exec('COMMIT');
+      return { task: saved };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function reorderManualTasks(orderedIds = []) {
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) return { updated: 0 };
+    const stmt = db.prepare('UPDATE tasks SET sort_order = ?, updated_at = ? WHERE id = ?');
+    const now = new Date().toISOString();
+    db.exec('BEGIN');
+    try {
+      let updated = 0;
+      orderedIds.forEach((rawId, idx) => {
+        const cleanId = String(rawId || '').trim();
+        if (!cleanId) return;
+        const res = stmt.run(idx, now, cleanId);
+        updated += Number(res.changes || 0);
+      });
+      rebuildRawStateFromSql();
+      db.exec('COMMIT');
+      return { updated };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function splitManualTask(id, subtasksInput) {
+    const taskId = typeof id === 'string' ? id.trim() : '';
+    if (!taskId) throw new Error('缺少有效的任务 ID');
+    const list = Array.isArray(subtasksInput) ? subtasksInput : [];
+    if (list.length < 2 || list.length > 6) throw new Error('请拆分为 2 到 6 个可执行的小任务');
+    db.exec('BEGIN');
+    try {
+      const parent = getSingleSqlTask(taskId);
+      if (!parent) throw new Error(`未找到任务 (${taskId})`);
+      const now = new Date().toISOString();
+      const created = [];
+      list.forEach((item, i) => {
+        const title = typeof item === 'string' ? item.trim().slice(0, 160) : String(item?.title || '').trim().slice(0, 160);
+        if (!title) return;
+        const mins = Math.min(180, Math.max(5, Math.round(Number(item?.durationMinutes) || Math.max(15, Math.round(parent.durationMinutes / list.length)))));
+        const bucket = ALLOWED_SCOPE_BUCKETS.has(item?.scopeBucket) ? item.scopeBucket : (i === 0 ? 'today' : 'weekly');
+        const tier = ALLOWED_PRIORITY_TIERS.has(item?.priorityTier) ? item.priorityTier : (i === 0 ? parent.priorityTier : 'should');
+        const sub = persistNormalizedTaskObject({
+          id: `sub-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          type: parent.type || 'study',
+          date: typeof item?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.date) ? item.date : localDateKey(),
+          scopeBucket: bucket,
+          priorityTier: tier,
+          isUrgent: tier === 'must' ? true : Boolean(parent.isUrgent),
+          category: parent.category || 'other',
+          ...(parent.deadline ? { deadline: parent.deadline } : {}),
+          ...(parent.courseId ? { courseId: parent.courseId } : {}),
+          ...(parent.courseName ? { courseName: parent.courseName } : {}),
+          ...(parent.courseColor ? { courseColor: parent.courseColor } : {}),
+          ...(parent.subject ? { subject: parent.subject } : {}),
+          ...(parent.unit ? { unit: parent.unit } : {}),
+          tags: Array.isArray(parent.tags) ? parent.tags : [],
+          durationMinutes: mins,
+          postponeCount: 0,
+          status: 'todo',
+          parentTaskId: parent.id,
+          guide: { tab: 'learn', subTab: 'review' },
+          createdAt: now,
+          updatedAt: now,
+        });
+        created.push(sub);
+      });
+      if (created.length < 2) throw new Error('至少需要 2 条非空子任务标题');
+      persistNormalizedTaskObject({
+        ...parent,
+        status: 'cancelled',
+        splitInto: created.map((c) => c.id),
+        updatedAt: now,
+      });
+      rebuildRawStateFromSql();
+      recordAudit('manual_task_split', `Split task ${taskId} into ${created.length} subtasks`);
+      db.exec('COMMIT');
+      return { parentId: taskId, created };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function deleteManualTask(id) {
+    const taskId = typeof id === 'string' ? id.trim() : '';
+    if (!taskId) throw new Error('缺少有效的任务 ID');
+    db.exec('BEGIN');
+    try {
+      const existing = db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId);
+      if (!existing) throw new Error(`未找到任务 (${taskId})`);
+      db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(taskId);
+      db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
+      rebuildRawStateFromSql();
+      recordAudit('manual_task_delete', `Deleted task ${taskId}`);
+      db.exec('COMMIT');
+      return { deleted: true, id: taskId };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function sanitizeFreeBlocks(rawBlocks) {
+    if (!Array.isArray(rawBlocks)) return null;
+    const toMin = (hhmm) => {
+      const m = String(hhmm || '').match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    const out = [];
+    for (let i = 0; i < Math.min(20, rawBlocks.length); i += 1) {
+      const b = rawBlocks[i];
+      if (!b || typeof b !== 'object') continue;
+      const sMin = toMin(b.start);
+      const eMin = toMin(b.end);
+      if (sMin === null || eMin === null || eMin - sMin < 10) continue;
+      out.push({
+        id: String(b.id || `fb-${sMin}-${eMin}-${i}`).slice(0, 48),
+        start: String(b.start),
+        end: String(b.end),
+        durationMinutes: eMin - sMin,
+        label: String(b.label || '空余自习').trim().slice(0, 40) || '空余自习',
+        ...(b.overridesClass ? { overridesClass: true } : {}),
+      });
+    }
+    out.sort((a, b) => a.start.localeCompare(b.start));
+    return out;
+  }
+
+  function weekdayKeyForDate(dateYmd) {
+    const [y, m, d] = dateYmd.split('-').map(Number);
+    const dow = new Date(y, m - 1, d, 12).getDay();
+    return { dow, key: `weekday-${dow}` };
+  }
+
+  function saveDailyTaskPlan(dateInput, patch = {}) {
+    const date = typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim()) ? dateInput.trim() : localDateKey();
+    db.exec('BEGIN');
+    try {
+      const existingRow = db.prepare('SELECT payload_json FROM daily_task_plans WHERE date = ?').get(date);
+      let cur = { availableMinutes: 120, independentAccuracy: null, weaknessResolved: 0, weaknessNote: '', memoNote: '' };
+      if (existingRow && existingRow.payload_json) {
+        try {
+          cur = { ...cur, ...JSON.parse(existingRow.payload_json) };
+        } catch {}
+      }
+      const next = { ...cur };
+      if (patch.availableMinutes !== undefined) next.availableMinutes = Math.min(720, Math.max(15, Math.round(Number(patch.availableMinutes) || 120)));
+      if (patch.freeBlocks !== undefined) {
+        const cleanedBlocks = sanitizeFreeBlocks(patch.freeBlocks) || [];
+        next.freeBlocks = cleanedBlocks;
+        next.freeBlocksConfirmed = patch.freeBlocksConfirmed !== false;
+        const totalMin = cleanedBlocks.reduce((s, b) => s + b.durationMinutes, 0);
+        if (totalMin > 0) {
+          next.availableMinutes = Math.min(720, Math.max(15, totalMin));
+        }
+      } else if (patch.freeBlocksConfirmed !== undefined) {
+        next.freeBlocksConfirmed = Boolean(patch.freeBlocksConfirmed);
+      }
+      if (patch.independentAccuracy === null || patch.independentAccuracy === '') next.independentAccuracy = null;
+      else if (patch.independentAccuracy !== undefined) next.independentAccuracy = Math.min(100, Math.max(0, Math.round(Number(patch.independentAccuracy))));
+      if (patch.weaknessResolved !== undefined) next.weaknessResolved = Math.min(99, Math.max(0, Math.round(Number(patch.weaknessResolved) || 0)));
+      if (typeof patch.weaknessNote === 'string') next.weaknessNote = patch.weaknessNote.trim().slice(0, 400);
+      if (typeof patch.memoNote === 'string') next.memoNote = patch.memoNote.trim().slice(0, 800);
+      next.updatedAt = new Date().toISOString();
+
+      const upsertStmt = db.prepare(`
+        INSERT INTO daily_task_plans (date, available_minutes, independent_accuracy, weakness_resolved, weakness_note, memo_note, payload_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(date) DO UPDATE SET
+          available_minutes = excluded.available_minutes,
+          independent_accuracy = excluded.independent_accuracy,
+          weakness_resolved = excluded.weakness_resolved,
+          weakness_note = excluded.weakness_note,
+          memo_note = excluded.memo_note,
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at
+      `);
+      upsertStmt.run(
+        date,
+        next.availableMinutes,
+        next.independentAccuracy,
+        next.weaknessResolved,
+        next.weaknessNote,
+        next.memoNote,
+        JSON.stringify(next),
+        next.updatedAt,
+      );
+
+      if (patch.saveAsWeekdayDefault === true && Array.isArray(next.freeBlocks)) {
+        const { key: wkKey } = weekdayKeyForDate(date);
+        const wkPayload = {
+          availableMinutes: next.availableMinutes,
+          freeBlocks: next.freeBlocks,
+          updatedAt: next.updatedAt,
+        };
+        upsertStmt.run(wkKey, next.availableMinutes, null, 0, '', '', JSON.stringify(wkPayload), next.updatedAt);
+      }
+
+      rebuildRawStateFromSql();
+      recordAudit('daily_task_plan_save', `Updated daily plan for ${date}`);
+      db.exec('COMMIT');
+      return { date, plan: next };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function getTimetableContextForDate(dateYmd) {
+    const base = loadWorkspaceStateObject();
+    const insights = getStudyInsights({ today: dateYmd });
+    let focusEntries = [];
+    let focusOverrides = [];
+    try {
+      const focusDbPath = join(dataDir, 'focus.sqlite');
+      if (fs.existsSync(focusDbPath)) {
+        const fdb = openFocusDb(dataDir);
+        focusEntries = fdb.listTimetable();
+        focusOverrides = fdb.listOverrides(dateYmd);
+      }
+    } catch {
+      // Non-fatal if focus.sqlite is unavailable
+    }
+    return buildTimetableTaskContext({
+      dateYmd,
+      scheduleTimetable: base.timetable || null,
+      focusEntries,
+      focusOverrides,
+      subjectInsights: insights.subjects || [],
+      learningCatalog: Array.isArray(base.learningCatalog) ? base.learningCatalog : [],
+    });
+  }
+
+  function createTasksFromCheckedCourses({ date, scopeBucket = 'today', items = [] } = {}) {
+    const targetDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? date.trim() : localDateKey();
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('请至少勾选一门课程并选择要做的事情');
+    }
+    const ttCtx = getTimetableContextForDate(targetDate);
+    const courseById = new Map(ttCtx.courses.map((c) => [c.courseId, c]));
+    const dayCourseById = new Map(ttCtx.groupedDayCourses.map((c) => [c.courseId, c]));
+
+    const ACTION_TEMPLATES = {
+      homework: {
+        titleSuffix: '课后作业 & 讲义订正',
+        category: 'homework',
+        type: 'study',
+        priorityTier: 'must',
+        isUrgent: true,
+        durationMinutes: 35,
+        tags: ['作业'],
+        defaultSubtasks: ['完成当堂布置作业', '对照答案订正并标注卡壳点'],
+      },
+      'note-cue': {
+        titleSuffix: '课堂笔记整理 & 提炼 CUE 卡片',
+        category: 'note',
+        type: 'course-review',
+        priorityTier: 'should',
+        isUrgent: false,
+        durationMinutes: 25,
+        tags: ['笔记', '制卡'],
+        defaultSubtasks: ['梳理今日课堂核心概念/公式', '将易错定义或题型录入 CUE'],
+      },
+      'cue-review': {
+        titleSuffix: '到期 CUE / 错题闭卷复习',
+        category: 'cue-review',
+        type: 'cue-review',
+        priorityTier: 'should',
+        isUrgent: false,
+        durationMinutes: 20,
+        tags: ['错题复习'],
+        defaultSubtasks: ['闭卷完成到期 CUE 自测', '针对 Partial/Unclear 卡片重做一遍'],
+      },
+      'unit-practice': {
+        titleSuffix: '章节专项独立刷题',
+        category: 'independent',
+        type: 'practice',
+        priorityTier: 'must',
+        isUrgent: false,
+        durationMinutes: 40,
+        tags: ['专项刷题'],
+        defaultSubtasks: ['限时独立完成目标题目（不翻答案）', '核对评分标准并记录首次正确率'],
+      },
+      exam: {
+        titleSuffix: 'Past Paper 限时模考训练',
+        category: 'exam',
+        type: 'exam',
+        priorityTier: 'should',
+        isUrgent: false,
+        durationMinutes: 60,
+        tags: ['模考'],
+        defaultSubtasks: ['严格计时完成整套/半套试卷', '按 Mark Scheme 逐题批改归因'],
+      },
+      preview: {
+        titleSuffix: '下节课预习 & 浏览讲义',
+        category: 'preview',
+        type: 'preview',
+        priorityTier: 'could',
+        isUrgent: false,
+        durationMinutes: 15,
+        tags: ['预习'],
+        defaultSubtasks: [],
+      },
+    };
+
+    const toCreate = [];
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const c = courseById.get(String(rawItem.courseId || ''));
+      const courseShort = c ? c.shortName : String(rawItem.courseName || rawItem.subject || '').trim();
+      if (!courseShort) continue;
+      const dayInfo = c ? dayCourseById.get(c.courseId) : null;
+      const actions = Array.isArray(rawItem.actions) && rawItem.actions.length > 0
+        ? rawItem.actions
+        : [rawItem.action || 'homework'];
+      const actionCounts = rawItem.actionCounts && typeof rawItem.actionCounts === 'object' ? rawItem.actionCounts : {};
+      const actionDurations = rawItem.actionDurations && typeof rawItem.actionDurations === 'object' ? rawItem.actionDurations : {};
+      const unitList = Array.isArray(rawItem.units) && rawItem.units.length > 0
+        ? rawItem.units.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 8)
+        : [typeof rawItem.unit === 'string' && rawItem.unit.trim() ? rawItem.unit.trim() : ''];
+      const customNote = typeof rawItem.customTitle === 'string' && rawItem.customTitle.trim() ? rawItem.customTitle.trim() : '';
+      const linkedSession = typeof rawItem.linkedSession === 'string' && rawItem.linkedSession.trim()
+        ? rawItem.linkedSession.trim()
+        : (dayInfo && dayInfo.slots.length > 0 ? `${dayInfo.slots[0]}${dayInfo.room ? ' · ' + dayInfo.room : ''}` : '');
+
+      let cursorStartMin = typeof rawItem.start === 'string' && /^\d{2}:\d{2}$/.test(rawItem.start)
+        ? Number(rawItem.start.slice(0, 2)) * 60 + Number(rawItem.start.slice(3, 5))
+        : null;
+      const takeSlot = (durMin) => {
+        if (cursorStartMin === null) return { start: rawItem.start, endTime: rawItem.endTime };
+        const sMin = Math.min(23 * 60 + 50, cursorStartMin);
+        const eMin = Math.min(23 * 60 + 59, sMin + durMin);
+        cursorStartMin = eMin;
+        const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+        return { start: fmt(sMin), endTime: fmt(eMin) };
+      };
+
+      for (const actKey of actions) {
+        const count = Math.min(10, Math.max(1, Math.round(Number(actionCounts[actKey]) || 1)));
+        const perActDur = Number(actionDurations[actKey]);
+
+        for (const unit of unitList) {
+          for (let seq = 1; seq <= count; seq += 1) {
+            const seqSuffix = count > 1 ? ` #${seq}` : '';
+            if (actKey === 'custom') {
+              if (!customNote) continue;
+              const dur = perActDur > 0 ? Math.min(360, Math.max(5, Math.round(perActDur))) : (Number(rawItem.durationMinutes) > 0 ? Number(rawItem.durationMinutes) : 30);
+              const slotTimes = takeSlot(dur);
+              toCreate.push({
+                title: `${courseShort} · ${unit ? unit + ' · ' : ''}${customNote}${seqSuffix}`,
+                date: targetDate,
+                scopeBucket: ALLOWED_SCOPE_BUCKETS.has(rawItem.scopeBucket) ? rawItem.scopeBucket : scopeBucket,
+                priorityTier: ALLOWED_PRIORITY_TIERS.has(rawItem.priorityTier) ? rawItem.priorityTier : 'should',
+                isUrgent: rawItem.isUrgent !== undefined ? Boolean(rawItem.isUrgent) : (rawItem.priorityTier === 'must'),
+                category: ALLOWED_TASK_CATEGORIES.has(rawItem.category) ? rawItem.category : 'other',
+                durationMinutes: dur,
+                courseId: c?.courseId,
+                courseName: courseShort,
+                courseColor: c?.color,
+                linkedSession,
+                subject: c?.cueSubject || courseShort,
+                unit: unit || undefined,
+                start: slotTimes.start,
+                endTime: slotTimes.endTime,
+                deadline: rawItem.deadline,
+                recurrencePreset: rawItem.recurrencePreset,
+                courseWeekdays: c?.weekdays || [],
+                tags: ['课表联动'],
+              });
+              continue;
+            }
+            const tpl = ACTION_TEMPLATES[actKey] || ACTION_TEMPLATES.homework;
+            const dur = perActDur > 0
+              ? Math.min(360, Math.max(5, Math.round(perActDur)))
+              : (Number(rawItem.durationMinutes) > 0 ? Number(rawItem.durationMinutes) : tpl.durationMinutes);
+            const slotTimes = takeSlot(dur);
+            const suffix = customNote ? `${tpl.titleSuffix}（${customNote}）` : tpl.titleSuffix;
+            const dueHint = actKey === 'cue-review' && c && c.dueCues > 0 ? `（${c.dueCues} 张待复习）` : '';
+            toCreate.push({
+              title: `${courseShort} · ${unit ? unit + ' · ' : ''}${suffix}${dueHint}${seqSuffix}`,
+              type: tpl.type,
+              date: targetDate,
+              scopeBucket: ALLOWED_SCOPE_BUCKETS.has(rawItem.scopeBucket) ? rawItem.scopeBucket : scopeBucket,
+              priorityTier: ALLOWED_PRIORITY_TIERS.has(rawItem.priorityTier) ? rawItem.priorityTier : tpl.priorityTier,
+              isUrgent: rawItem.isUrgent !== undefined ? Boolean(rawItem.isUrgent) : tpl.isUrgent,
+              category: tpl.category,
+              durationMinutes: dur,
+              courseId: c?.courseId,
+              courseName: courseShort,
+              courseColor: c?.color,
+              linkedSession,
+              subject: c?.cueSubject || courseShort,
+              unit: unit || undefined,
+              start: slotTimes.start,
+              endTime: slotTimes.endTime,
+              deadline: rawItem.deadline,
+              recurrencePreset: rawItem.recurrencePreset,
+              courseWeekdays: c?.weekdays || [],
+              tags: tpl.tags,
+              subtasks: rawItem.withChecklist === false ? [] : tpl.defaultSubtasks,
+            });
+          }
+        }
+      }
+    }
+
+    if (toCreate.length === 0) {
+      throw new Error('没有可生成的有效课程任务，请检查所选操作或自定义内容');
+    }
+    return createManualTasks(toCreate);
+  }
+
+  function smartParseTask(rawText, dateYmd) {
+    const targetDate = typeof dateYmd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateYmd.trim()) ? dateYmd.trim() : localDateKey();
+    const ttCtx = getTimetableContextForDate(targetDate);
+    return parseSmartTaskInput(rawText, { baseDate: targetDate, courses: ttCtx.courses });
+  }
+
+  function getTaskReminderState(options = {}) {
+    const date = typeof options.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.date.trim())
+      ? options.date.trim()
+      : localDateKey();
+    const rows = db.prepare(`
+      SELECT * FROM tasks WHERE ${reminderTaskFilter}
+      ORDER BY pinned DESC, sort_order ASC, created_at ASC, id ASC
+    `).all(date, date);
+    const subtasks = readAllSubtasksByTask(date);
+    const tasks = rows.map(row => mapSqlTaskRow(row, subtasks.get(row.id)));
+    return {
+      date,
+      todayTasks: tasks.filter(task => task.date === date),
+      backlogTasks: tasks.filter(task => task.date < date)
+        .sort((a, b) => (b.postponeCount - a.postponeCount) || a.date.localeCompare(b.date)),
+    };
+  }
+
+  function getTaskPlannerState(options = {}) {
+    const today = typeof options.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.date.trim()) ? options.date.trim() : localDateKey();
+    const horizonEnd = addCalendarDaysYmd(today, 7);
+    const allTasks = readAllSqlTasks();
+
+    const planRow = db.prepare('SELECT payload_json FROM daily_task_plans WHERE date = ?').get(today);
+    let savedPlan = {};
+    if (planRow && planRow.payload_json) {
+      try {
+        savedPlan = JSON.parse(planRow.payload_json);
+      } catch {}
+    }
+    const timetableContext = getTimetableContextForDate(today);
+    const { key: wkKey } = weekdayKeyForDate(today);
+    const wkRow = db.prepare('SELECT payload_json FROM daily_task_plans WHERE date = ?').get(wkKey);
+    let wkDefault = null;
+    if (wkRow && wkRow.payload_json) {
+      try {
+        wkDefault = JSON.parse(wkRow.payload_json);
+      } catch {}
+    }
+
+    // Build default evening/self-study blocks when neither today nor weekday default exists yet
+    const buildPresetFreeBlocks = () => {
+      const blocks = [];
+      for (const s of timetableContext.daySessions) {
+        if (s.isSelfStudy) {
+          blocks.push({
+            id: `preset-self-${s.startTime.replace(':', '')}`,
+            start: s.startTime,
+            end: s.endTime,
+            durationMinutes: s.durationMinutes,
+            label: s.shortName || '晚自习',
+          });
+        }
+      }
+      blocks.push(
+        { id: 'preset-eve-2100', start: '21:00', end: '21:45', durationMinutes: 45, label: '晚自习二' },
+        { id: 'preset-eve-2200', start: '22:00', end: '23:00', durationMinutes: 60, label: '晚自习三' },
+      );
+      blocks.sort((a, b) => a.start.localeCompare(b.start));
+      return blocks;
+    };
+
+    let resolvedFreeBlocks = [];
+    let freeBlocksSource = 'preset';
+    let freeBlocksConfirmed = false;
+    if (Array.isArray(savedPlan.freeBlocks)) {
+      resolvedFreeBlocks = savedPlan.freeBlocks;
+      freeBlocksSource = 'today';
+      freeBlocksConfirmed = Boolean(savedPlan.freeBlocksConfirmed);
+    } else if (wkDefault && Array.isArray(wkDefault.freeBlocks) && wkDefault.freeBlocks.length > 0) {
+      resolvedFreeBlocks = wkDefault.freeBlocks;
+      freeBlocksSource = 'weekday-default';
+      freeBlocksConfirmed = false;
+    } else {
+      resolvedFreeBlocks = buildPresetFreeBlocks();
+      freeBlocksSource = 'preset';
+      freeBlocksConfirmed = false;
+    }
+
+    const freeBlocksTotal = resolvedFreeBlocks.reduce((s, b) => s + (Number(b.durationMinutes) || 0), 0);
+    const effectiveAvailable = savedPlan.availableMinutes !== undefined
+      ? Number(savedPlan.availableMinutes)
+      : (freeBlocksTotal > 0 ? freeBlocksTotal : 120);
+
+    const dayPlan = {
+      availableMinutes: effectiveAvailable,
+      independentAccuracy: null,
+      weaknessResolved: 0,
+      weaknessNote: '',
+      memoNote: '',
+      ...savedPlan,
+      freeBlocks: resolvedFreeBlocks,
+      freeBlocksSource,
+      freeBlocksConfirmed,
+      hasWeekdayDefault: Boolean(wkDefault && Array.isArray(wkDefault.freeBlocks) && wkDefault.freeBlocks.length > 0),
+    };
+
+    // Merge user's freeBlocks into timetableContext.studySlots so Course Builder & Schedule use them directly
+    if (resolvedFreeBlocks.length > 0) {
+      const userSlots = resolvedFreeBlocks.map((b) => ({
+        id: `free-${b.id}`,
+        kind: 'self-study',
+        label: `${b.label}（${b.start}–${b.end} · ${b.durationMinutes}m）`,
+        startTime: b.start,
+        endTime: b.end,
+        durationMinutes: b.durationMinutes,
+      }));
+      const seenKey = new Set(userSlots.map((u) => `${u.startTime}-${u.endTime}`));
+      const extraSlots = timetableContext.studySlots.filter((s) => !seenKey.has(`${s.startTime}-${s.endTime}`));
+      timetableContext.studySlots = [...userSlots, ...extraSlots].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    }
+
+    const todayTasks = allTasks.filter((t) => t.scopeBucket === 'today' && t.date === today);
+    const weeklyPool = allTasks.filter((t) => t.scopeBucket === 'weekly' && t.status !== 'cancelled');
+    const inboxTasks = allTasks.filter((t) => t.scopeBucket === 'inbox' && t.status !== 'cancelled');
+    const upcoming7DaysTasks = allTasks
+      .filter((t) => t.scopeBucket === 'today' && t.date > today && t.date <= horizonEnd && t.status !== 'cancelled')
+      .sort((a, b) => a.date.localeCompare(b.date) || (a.start || '99:99').localeCompare(b.start || '99:99'));
+    const backlogTasks = allTasks
+      .filter((t) => t.scopeBucket === 'today' && t.date < today && (t.status === 'todo' || t.status === 'in_progress'))
+      .sort((a, b) => (b.postponeCount - a.postponeCount) || a.date.localeCompare(b.date));
+    const completedTasks = allTasks
+      .filter((t) => t.status === 'done')
+      .sort((a, b) => String(b.completedAt || b.updatedAt).localeCompare(String(a.completedAt || a.updatedAt)))
+      .slice(0, 60);
+    const allActiveTasks = allTasks.filter((t) => t.status !== 'cancelled');
+
+    const activeToday = todayTasks.filter((t) => t.status !== 'cancelled');
+    const plannedMinutes = activeToday.reduce((sum, t) => sum + t.durationMinutes, 0);
+    const completedMinutes = activeToday.filter((t) => t.status === 'done').reduce((sum, t) => sum + t.durationMinutes, 0);
+    const focusedMinutesToday = activeToday.reduce((sum, t) => sum + (t.actualMinutes || 0), 0);
+    const pomodorosToday = activeToday.reduce((sum, t) => sum + (t.pomodoroCount || 0), 0);
+    const mustTasks = activeToday.filter((t) => t.priorityTier === 'must');
+    const mustDone = mustTasks.filter((t) => t.status === 'done').length;
+    const mustMinutes = mustTasks.reduce((sum, t) => sum + t.durationMinutes, 0);
+    const shouldMinutes = activeToday.filter((t) => t.priorityTier === 'should').reduce((sum, t) => sum + t.durationMinutes, 0);
+    const couldMinutes = activeToday.filter((t) => t.priorityTier === 'could').reduce((sum, t) => sum + t.durationMinutes, 0);
+    const avail = Math.max(15, Number(dayPlan.availableMinutes) || 120);
+    const recommendedMin = Math.round(avail * 0.7);
+    const recommendedMax = Math.round(avail * 0.8);
+    const utilizationPct = Math.round((plannedMinutes / avail) * 100);
+    const loadStatus = plannedMinutes > recommendedMax ? 'overload' : plannedMinutes >= recommendedMin ? 'optimal' : 'light';
+
+    const categoryMinutes = { homework: 0, independent: 0, 'cue-review': 0, exam: 0, note: 0, preview: 0, other: 0 };
+    for (const t of activeToday) {
+      categoryMinutes[t.category] = (categoryMinutes[t.category] || 0) + t.durationMinutes;
+    }
+
+    const tagCounts = new Map();
+    const courseCounts = new Map();
+    for (const t of allActiveTasks) {
+      if (t.status === 'done') continue;
+      for (const tag of Array.isArray(t.tags) ? t.tags : []) {
+        tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+      }
+      const cKey = t.courseId || t.subject || '';
+      if (cKey) {
+        const cur = courseCounts.get(cKey) || { key: cKey, label: t.courseName || t.subject, color: t.courseColor || '#3b82f6', count: 0 };
+        cur.count += 1;
+        courseCounts.set(cKey, cur);
+      }
+    }
+
+    const recent7Days = [];
+    for (let offset = -6; offset <= 0; offset += 1) {
+      const ymd = addCalendarDaysYmd(today, offset);
+      const dayItems = allTasks.filter((t) => t.scopeBucket === 'today' && t.date === ymd && t.status !== 'cancelled');
+      const dayMust = dayItems.filter((t) => t.priorityTier === 'must');
+      const dayMustDone = dayMust.filter((t) => t.status === 'done').length;
+      const dayTotalMin = dayItems.reduce((s, t) => s + t.durationMinutes, 0);
+      const dayDoneMin = dayItems.filter((t) => t.status === 'done').reduce((s, t) => s + t.durationMinutes, 0);
+      const dayFocusMin = dayItems.reduce((s, t) => s + (t.actualMinutes || 0), 0);
+      recent7Days.push({
+        date: ymd,
+        totalCount: dayItems.length,
+        doneCount: dayItems.filter((t) => t.status === 'done').length,
+        mustTotal: dayMust.length,
+        mustDone: dayMustDone,
+        mustRate: dayMust.length > 0 ? Math.round((dayMustDone / dayMust.length) * 100) : null,
+        plannedMinutes: dayTotalMin,
+        completedMinutes: dayDoneMin,
+        focusedMinutes: dayFocusMin,
+      });
+    }
+
+    // Compute historical actual duration estimates & today's completion log for accurate future planning
+    const completedWithActual = allTasks.filter((t) => t.status === 'done' && Number(t.actualMinutes) > 0);
+    const bucketAgg = new Map();
+    let totalPlannedCompleted = 0;
+    let totalActualCompleted = 0;
+    for (const t of completedWithActual) {
+      const actual = Number(t.actualMinutes) || 0;
+      const planned = Math.max(5, Number(t.durationMinutes) || 25);
+      totalPlannedCompleted += planned;
+      totalActualCompleted += actual;
+      const keys = [
+        t.courseId ? `course:${t.courseId}:${t.category}` : null,
+        t.subject ? `subject:${String(t.subject).toLowerCase()}:${t.category}` : null,
+        `cat:${t.category}`,
+      ].filter(Boolean);
+      for (const k of keys) {
+        const entry = bucketAgg.get(k) || {
+          key: k,
+          courseId: t.courseId || '',
+          subject: t.courseName || t.subject || '',
+          category: t.category,
+          samples: 0,
+          sumActual: 0,
+          sumPlanned: 0,
+        };
+        entry.samples += 1;
+        entry.sumActual += actual;
+        entry.sumPlanned += planned;
+        bucketAgg.set(k, entry);
+      }
+    }
+    const durationEstimates = {};
+    const durationSummaryRows = [];
+    for (const entry of bucketAgg.values()) {
+      const avgActual = Math.round(entry.sumActual / entry.samples);
+      const avgPlanned = Math.round(entry.sumPlanned / entry.samples);
+      const biasPct = avgPlanned > 0 ? Math.round(((avgActual - avgPlanned) / avgPlanned) * 100) : 0;
+      const stat = {
+        avgActualMinutes: avgActual,
+        avgPlannedMinutes: avgPlanned,
+        biasPct,
+        samples: entry.samples,
+        courseId: entry.courseId,
+        subject: entry.subject,
+        category: entry.category,
+      };
+      durationEstimates[entry.key] = stat;
+      if (entry.key.startsWith('course:') || (entry.key.startsWith('cat:') && entry.samples >= 1)) {
+        durationSummaryRows.push(stat);
+      }
+    }
+    durationSummaryRows.sort((a, b) => b.samples - a.samples);
+
+    const todayCompletedLog = allTasks
+      .filter((t) => t.status === 'done' && (t.date === today || String(t.completedAt || '').startsWith(today)))
+      .sort((a, b) => String(b.completedAt || b.updatedAt).localeCompare(String(a.completedAt || a.updatedAt)))
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        courseName: t.courseName || t.subject || '',
+        courseColor: t.courseColor || '',
+        category: t.category,
+        plannedMinutes: t.durationMinutes,
+        actualMinutes: Number(t.actualMinutes) || 0,
+        efficiencyRating: t.efficiencyRating || '',
+        completionNote: t.completionNote || '',
+        completedAt: t.completedAt || t.updatedAt || '',
+      }));
+    const todayActualTotalMinutes = todayCompletedLog.reduce((s, r) => s + (r.actualMinutes > 0 ? r.actualMinutes : r.plannedMinutes), 0);
+
+    return {
+      date: today,
+      plan: dayPlan,
+      durationStats: {
+        estimates: durationEstimates,
+        summaryRows: durationSummaryRows.slice(0, 12),
+        totalSamples: completedWithActual.length,
+        avgAccuracyRatio: totalPlannedCompleted > 0 ? Number((totalActualCompleted / totalPlannedCompleted).toFixed(2)) : null,
+        todayCompletedLog,
+        todayActualTotalMinutes,
+      },
+      budget: {
+        availableMinutes: avail,
+        recommendedMin,
+        recommendedMax,
+        plannedMinutes,
+        completedMinutes,
+        focusedMinutesToday,
+        pomodorosToday,
+        bufferMinutes: Math.max(0, avail - plannedMinutes),
+        utilizationPct,
+        loadStatus,
+        mustMinutes,
+        shouldMinutes,
+        couldMinutes,
+        categoryMinutes,
+      },
+      metrics: {
+        mustTotal: mustTasks.length,
+        mustDone,
+        mustCompletionRate: mustTasks.length > 0 ? Math.round((mustDone / mustTasks.length) * 100) : null,
+        independentAccuracy: dayPlan.independentAccuracy,
+        weaknessResolved: dayPlan.weaknessResolved,
+      },
+      todayTasks,
+      weeklyPool,
+      inboxTasks,
+      upcoming7DaysTasks,
+      backlogTasks,
+      completedTasks,
+      allActiveTasks,
+      tagSummary: [...tagCounts.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count),
+      courseSummary: [...courseCounts.values()].sort((a, b) => b.count - a.count),
+      timetableContext,
+      recent7Days,
+    };
+  }
+
+  function listManualTasks(options = {}) {
+    let tasks = readAllSqlTasks();
+    const date = typeof options.date === 'string' ? options.date.trim() : '';
+    if (date) tasks = tasks.filter((t) => t && t.date === date);
+    if (options.scopeBucket) tasks = tasks.filter((t) => t.scopeBucket === options.scopeBucket);
+    if (options.status) tasks = tasks.filter((t) => t.status === options.status);
+    if (options.courseId) tasks = tasks.filter((t) => t.courseId === options.courseId);
+    if (options.subject) {
+      const sLow = String(options.subject).toLowerCase();
+      tasks = tasks.filter((t) => String(t.subject || '').toLowerCase().includes(sLow) || String(t.courseName || '').toLowerCase().includes(sLow));
+    }
+    if (options.tag) tasks = tasks.filter((t) => Array.isArray(t.tags) && t.tags.includes(options.tag));
+    if (options.query) {
+      const qLow = String(options.query).trim().toLowerCase();
+      if (qLow) {
+        tasks = tasks.filter(
+          (t) =>
+            t.title.toLowerCase().includes(qLow) ||
+            String(t.note || '').toLowerCase().includes(qLow) ||
+            String(t.subject || '').toLowerCase().includes(qLow) ||
+            String(t.courseName || '').toLowerCase().includes(qLow),
+        );
+      }
+    }
+    const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 300);
+    return { tasks: tasks.slice(0, limit), total: tasks.length };
   }
 
   function getStats() {
@@ -737,6 +2686,95 @@ function openLearningDb(dataDir) {
     };
   }
 
+  function getStudyInsights(options = {}) {
+    const todayYmd = typeof options.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.today)
+      ? options.today
+      : localDateKey();
+    const rows = db.prepare('SELECT id, subject_name, unit, prompt, answer, status, payload_json, updated_at FROM cues').all();
+    const subjectMap = new Map();
+    const weakCandidates = [];
+    let totalDue = 0;
+    let totalWeak = 0;
+
+    for (const r of rows) {
+      const subject = String(r.subject_name || '').trim() || '未分类';
+      const unit = String(r.unit || '').trim() || '综合单元';
+      let payload = null;
+      try {
+        payload = JSON.parse(r.payload_json);
+      } catch {}
+      const status = String(payload?.status || r.status || 'active');
+      const nextReviewDate = String(payload?.nextReviewDate || '');
+      const isDue = isCueDueOnDate(payload || { updatedAt: r.updated_at }, todayYmd);
+      const isWeak = status === 'unclear' || status === 'partial';
+      const isStable = status === 'stable';
+
+      if (isDue) totalDue += 1;
+      if (isWeak) totalWeak += 1;
+
+      if (!subjectMap.has(subject)) {
+        subjectMap.set(subject, {
+          subject,
+          total: 0,
+          due: 0,
+          weak: 0,
+          stable: 0,
+          units: new Map(),
+        });
+      }
+      const bucket = subjectMap.get(subject);
+      bucket.total += 1;
+      if (isDue) bucket.due += 1;
+      if (isWeak) {
+        bucket.weak += 1;
+        bucket.units.set(unit, (bucket.units.get(unit) || 0) + (status === 'unclear' ? 2 : 1));
+      }
+      if (isStable) bucket.stable += 1;
+
+      const urgency = (status === 'unclear' ? 10 : status === 'partial' ? 6 : 0) + (isDue ? 3 : 0);
+      if (urgency > 0) {
+        weakCandidates.push({
+          id: r.id,
+          subject,
+          unit,
+          prompt: String(r.prompt || '').slice(0, 180),
+          answer: String(r.answer || '').slice(0, 320),
+          status,
+          nextReviewDate,
+          urgency,
+        });
+      }
+    }
+
+    const subjects = [...subjectMap.values()]
+      .map((s) => ({
+        subject: s.subject,
+        total: s.total,
+        due: s.due,
+        weak: s.weak,
+        stable: s.stable,
+        masteryRate: s.total > 0 ? Math.round((s.stable / s.total) * 100) : 0,
+        topWeakUnits: [...s.units.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([unitName]) => unitName),
+      }))
+      .sort((a, b) => b.weak - a.weak || b.due - a.due || b.total - a.total);
+
+    const topWeakCues = weakCandidates
+      .sort((a, b) => b.urgency - a.urgency || a.nextReviewDate.localeCompare(b.nextReviewDate))
+      .slice(0, 6);
+
+    return {
+      totalCues: rows.length,
+      totalDue,
+      totalWeak,
+      subjects,
+      topWeakCues,
+      focusTarget: subjects[0] || null,
+    };
+  }
+
   function close() {
     db.close();
     dbCache.delete(dataDir);
@@ -754,8 +2792,24 @@ function openLearningDb(dataDir) {
     listCueReviews,
     listSyncBackups,
     exportWorkspaceJson,
+    exportWorkspaceSnapshot,
     queryCues,
+    createManualTasks,
+    updateManualTask,
+    manageTaskSubtask,
+    logTaskFocus,
+    reorderManualTasks,
+    createTasksFromCheckedCourses,
+    smartParseTask,
+    getTimetableContextForDate,
+    splitManualTask,
+    deleteManualTask,
+    saveDailyTaskPlan,
+    getTaskPlannerState,
+    getTaskReminderState,
+    listManualTasks,
     getStats,
+    getStudyInsights,
     recordAudit,
     close,
   };
@@ -763,4 +2817,4 @@ function openLearningDb(dataDir) {
   return api;
 }
 
-module.exports = { CURRENT_SCHEMA_VERSION, openLearningDb };
+module.exports = { CURRENT_SCHEMA_VERSION, openLearningDb, isCueDueOnDate, localDateKey };

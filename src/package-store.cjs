@@ -4,15 +4,28 @@ const { createHash, randomUUID } = require('node:crypto');
 const { cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
 const { dirname, isAbsolute, join, normalize, relative, resolve, sep } = require('node:path');
 
+const { readFileSync } = require('node:fs');
 const { verifyManifestSignature } = require('./package-signing.cjs');
 
-const DESKTOP_CORE_VERSION = '0.1.0';
+function loadDesktopCoreVersion() {
+  for (const candidate of [join(__dirname, 'releases.json'), join(__dirname, '..', 'releases.json')]) {
+    try {
+      const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+      if (parsed && typeof parsed.currentVersion === 'string' && /^\d+\.\d+\.\d+$/.test(parsed.currentVersion)) {
+        return parsed.currentVersion;
+      }
+    } catch {}
+  }
+  return process.env.JACKYUN_DESKTOP_VERSION || '0.4.0';
+}
+
+const DESKTOP_CORE_VERSION = loadDesktopCoreVersion();
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const validVersion = /^\d+\.\d+\.\d+$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
 const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command', 'backend']);
-const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm', 'native-backend']);
+const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm', 'native-backend', 'island-live', 'notes-vault', 'notifications']);
 const validBackendRuntimes = new Set(['node', 'python3', 'binary', 'java', 'dotnet']);
 
 function compareSemver(a, b) {
@@ -248,6 +261,9 @@ async function installPackage(store, source, options = {}) {
   await mkdir(lock);
   const stage = join(versions, `.stage-${randomUUID()}`);
   const target = join(versions, manifest.version);
+  const displaced = join(versions, `.displaced-${randomUUID()}`);
+  let displacedExisting = false;
+  let promotedStage = false;
   try {
     await mkdir(stage);
     for (const [filePath, hash] of Object.entries(manifest.files)) {
@@ -258,19 +274,29 @@ async function installPackage(store, source, options = {}) {
       await verifyFile(stage, filePath, hash);
     }
     await writeFile(join(stage, 'manifest.json'), JSON.stringify(manifest, null, 2), { flag: 'wx' });
-    // A version is immutable. Do not replace files referenced by a previous state.
-    await mkdir(target);
-    await rm(target, { recursive: true });
-    await rename(stage, target);
     let previous = null;
     let enabled = true;
     try {
       const oldState = await readState(root, manifest.id);
-      previous = oldState.active || null;
+      previous = oldState.active === manifest.version ? oldState.previous ?? null : oldState.active || null;
       if (typeof oldState.enabled === 'boolean') enabled = oldState.enabled;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+    if (options.allowOverwriteSameVersion) {
+      try {
+        await rename(target, displaced);
+        displacedExisting = true;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    } else {
+      // A version is immutable unless explicitly overwritten during bundled auto-update.
+      await mkdir(target);
+      await rm(target, { recursive: true });
+    }
+    await rename(stage, target);
+    promotedStage = true;
     const nextState = {
       active: manifest.version,
       previous,
@@ -280,6 +306,7 @@ async function installPackage(store, source, options = {}) {
       updatedAt: new Date().toISOString(),
     };
     await writeState(root, manifest.id, nextState);
+    if (displacedExisting) await rm(displaced, { recursive: true, force: true }).catch(() => {});
     return {
       id: manifest.id,
       name: manifest.name || manifest.id,
@@ -296,6 +323,10 @@ async function installPackage(store, source, options = {}) {
       ui: manifest.ui || null,
       backend: manifest.backend || null,
     };
+  } catch (error) {
+    if (promotedStage) await rm(target, { recursive: true, force: true });
+    if (displacedExisting) await rename(displaced, target);
+    throw error;
   } finally {
     await rm(stage, { recursive: true, force: true });
     await rm(lock, { recursive: true, force: true });

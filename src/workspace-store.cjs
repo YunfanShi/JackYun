@@ -1,17 +1,19 @@
 'use strict';
 const { DatabaseSync } = require('node:sqlite');
 const { createHash, randomUUID } = require('node:crypto');
-const { mkdirSync } = require('node:fs');
 const { join } = require('node:path');
-const MAX_SIZE = 8 * 1024 * 1024;
+const { ensurePrivateDirSync, hardenSqlite } = require('./safe-fs.cjs');
+const MAX_SIZE = 512 * 1024 * 1024;
 const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && !/[\x00-\x1f]/.test(id);
 function openWorkspace(dir) {
   if (!dir) throw new Error('Desktop data directory is missing');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(dir, 'learning-workspace.sqlite'));
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, sha256 TEXT NOT NULL, cue_count INTEGER NOT NULL, raw TEXT NOT NULL); CREATE TABLE IF NOT EXISTS snapshot_cues (snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE, cue_id TEXT NOT NULL, subject TEXT NOT NULL, unit TEXT NOT NULL, prompt TEXT NOT NULL, PRIMARY KEY(snapshot_id, cue_id)); CREATE INDEX IF NOT EXISTS snapshot_cues_subject ON snapshot_cues(snapshot_id, subject, unit);');
+  ensurePrivateDirSync(dir);
+  const dbPath = join(dir, 'learning-workspace.sqlite');
+  const db = new DatabaseSync(dbPath);
+  hardenSqlite(db, dbPath);
+  db.exec('PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, sha256 TEXT NOT NULL, cue_count INTEGER NOT NULL, raw TEXT NOT NULL); CREATE INDEX IF NOT EXISTS snapshots_sha256 ON snapshots(sha256); CREATE TABLE IF NOT EXISTS snapshot_cues (snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE, cue_id TEXT NOT NULL, subject TEXT NOT NULL, unit TEXT NOT NULL, prompt TEXT NOT NULL, PRIMARY KEY(snapshot_id, cue_id)); CREATE INDEX IF NOT EXISTS snapshot_cues_subject ON snapshot_cues(snapshot_id, subject, unit);');
   function save(raw) {
-    if (typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_SIZE) throw new Error('学习数据无效或超过 8 MB');
+    if (typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_SIZE) throw new Error('学习数据无效或超过 512 MB');
     let state; try { state = JSON.parse(raw); } catch { throw new Error('学习数据格式无效'); }
     if (!state || state.schemaVersion !== 1 || (state.cues !== undefined && !Array.isArray(state.cues))) throw new Error('学习数据结构无效，原数据已保留');
     const cues = state.cues ?? [];

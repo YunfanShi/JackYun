@@ -177,6 +177,7 @@ function createSidecarManager() {
             total += c.length;
             if (total <= 4 * 1024 * 1024) chunks.push(c);
           });
+          res.on('error', reject);
           res.on('end', () => {
             resolveRes({
               status: res.statusCode || 200,

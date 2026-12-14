@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "floating-island",
+  "description": "Allow the floating island to be dragged by its handle.",
+  "windows": ["float-timetable"],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:45817/*",
+      "http://127.0.0.1:45817"
+    ]
+  },
+  "permissions": [
+    "core:window:default",
+    "core:window:allow-start-dragging"
+  ]
+}

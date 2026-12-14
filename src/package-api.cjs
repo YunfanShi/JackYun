@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const { join } = require('node:path');
+const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
 const {
   DESKTOP_CORE_VERSION,
   previewPackage,
@@ -72,10 +73,11 @@ function loadSecurityConfig(dataDir) {
 
 function saveSecurityPolicy(dataDir, requireSignature) {
   const secDir = join(dataDir, 'security');
-  fs.mkdirSync(secDir, { recursive: true });
-  fs.writeFileSync(
+  ensurePrivateDirSync(secDir);
+  atomicWriteFileSync(
     join(secDir, 'policy.json'),
     JSON.stringify({ requireSignature: Boolean(requireSignature), updatedAt: new Date().toISOString() }, null, 2),
+    { encoding: 'utf8' },
   );
 }
 
@@ -167,9 +169,9 @@ function handlePackages(request, response) {
               throw new Error('仅接受标准 PEM 公钥，严禁提交私钥');
             }
             const secDir = join(dataDir, 'security');
-            fs.mkdirSync(secDir, { recursive: true });
+            ensurePrivateDirSync(secDir);
             const nextKeys = { ...security.trustedPublicKeys, [keyId]: pem };
-            fs.writeFileSync(join(secDir, 'trusted-keys.json'), JSON.stringify(nextKeys, null, 2));
+            atomicWriteFileSync(join(secDir, 'trusted-keys.json'), JSON.stringify(nextKeys, null, 2), { encoding: 'utf8' });
             const updated = loadSecurityConfig(dataDir);
             result = {
               keyId,
@@ -223,8 +225,8 @@ function handlePackages(request, response) {
             break;
           }
           case 'rollback': {
-            defaultSidecarManager.stop(body.id);
             const rolled = await rollbackPackage(store, body.id, { desktopVersion });
+            defaultSidecarManager.stop(body.id);
             result = {
               id: body.id,
               ...rolled,

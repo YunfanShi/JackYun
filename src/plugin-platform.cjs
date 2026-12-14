@@ -18,6 +18,9 @@ const VALID_PERMISSIONS = new Set([
   'power-control',
   'local-llm',
   'native-backend',
+  'island-live',
+  'notes-vault',
+  'notifications',
 ]);
 
 function candidateCatalogDirs() {
@@ -62,6 +65,7 @@ async function discoverCatalog(store) {
           permissions: manifest.permissions || [],
           ui: manifest.ui || null,
           backend: manifest.backend || null,
+          agentTools: manifest.agentTools || [],
           sourcePath: pkgDir,
           installed: Boolean(activePkg),
           installedVersion: activePkg?.version || null,
@@ -118,6 +122,21 @@ async function createAndInstallPlugin({ store, dataDir, desktopVersion, security
       healthPath: '/health',
     };
   }
+  const agentTools = hasBackend && Array.isArray(input?.agentTools)
+    ? input.agentTools
+        .filter((t) => t && typeof t.name === 'string' && t.name.trim())
+        .slice(0, 12)
+        .map((t) => ({
+          name: String(t.name).trim().slice(0, 48),
+          description: String(t.description || '').trim().slice(0, 240) || `调用插件 ${name} 工具`,
+          endpoint: String(t.endpoint || '/tool').startsWith('/') ? String(t.endpoint || '/tool').slice(0, 120) : '/tool',
+          parameters: t.parameters && typeof t.parameters === 'object' ? t.parameters : { type: 'object', properties: {} },
+          requiresApproval: Boolean(t.requiresApproval),
+        }))
+    : undefined;
+  if (agentTools && agentTools.length > 0 && !capabilities.includes('agent-tools')) {
+    capabilities.push('agent-tools');
+  }
 
   const workRoot = join(dataDir, 'creator-staging', `${id}-${randomUUID()}`);
   const srcDir = join(workRoot, 'src');
@@ -147,6 +166,7 @@ async function createAndInstallPlugin({ store, dataDir, desktopVersion, security
         category,
       },
       ...(backendMeta ? { backend: backendMeta } : {}),
+      ...(agentTools && agentTools.length > 0 ? { agentTools } : {}),
       minDesktopVersion: desktopVersion || DESKTOP_CORE_VERSION,
     });
     const installed = await installPackage(store, pkgDir, {
@@ -160,4 +180,67 @@ async function createAndInstallPlugin({ store, dataDir, desktopVersion, security
   }
 }
 
-module.exports = { discoverCatalog, createAndInstallPlugin };
+async function syncBundledPlugins(store, options = {}) {
+  const catalog = await discoverCatalog(store);
+  const installedList = await listPackages(store);
+  const installedMap = new Map(installedList.map((p) => [p.id, p]));
+  const updated = [];
+
+  for (const item of catalog) {
+    if (!item.sourcePath) continue;
+    const active = installedMap.get(item.id);
+    if (!active) {
+      if (['local-llm-studio', 'deep-calmness', 'pomodoro-focus', 'keep-awake'].includes(item.id)) {
+        try {
+          await installPackage(store, item.sourcePath, {
+            desktopVersion: options.desktopVersion || DESKTOP_CORE_VERSION,
+            requireSignature: false,
+            allowOverwriteSameVersion: true,
+          });
+          updated.push({ id: item.id, action: 'installed', version: item.version });
+        } catch {
+          // Ignore single plugin install error
+        }
+      }
+      continue;
+    }
+
+    let needsUpdate = false;
+    try {
+      const bundledManifest = JSON.parse(await readFile(join(item.sourcePath, 'manifest.json'), 'utf8'));
+      const installedManifest = JSON.parse(
+        await readFile(join(store, item.id, 'versions', active.active, 'manifest.json'), 'utf8'),
+      );
+      if (bundledManifest.version !== active.active) {
+        const pa = String(bundledManifest.version).split('.').map(Number);
+        const pb = String(active.active).split('.').map(Number);
+        for (let i = 0; i < 3; i += 1) {
+          if (pa[i] !== pb[i]) {
+            needsUpdate = pa[i] > pb[i];
+            break;
+          }
+        }
+      } else if (JSON.stringify(bundledManifest.files || {}) !== JSON.stringify(installedManifest.files || {})) {
+        needsUpdate = true;
+      }
+    } catch {
+      needsUpdate = true;
+    }
+
+    if (needsUpdate) {
+      try {
+        await installPackage(store, item.sourcePath, {
+          desktopVersion: options.desktopVersion || DESKTOP_CORE_VERSION,
+          requireSignature: false,
+          allowOverwriteSameVersion: true,
+        });
+        updated.push({ id: item.id, action: 'updated', from: active.active, version: item.version });
+      } catch {
+        // Ignore single plugin update error
+      }
+    }
+  }
+  return updated;
+}
+
+module.exports = { discoverCatalog, createAndInstallPlugin, syncBundledPlugins };

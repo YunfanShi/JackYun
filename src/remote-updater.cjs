@@ -3,7 +3,7 @@
 const { execFileSync } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { existsSync, lstatSync, readdirSync } = require('node:fs');
-const { mkdir, rm, writeFile } = require('node:fs/promises');
+const { mkdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./package-store.cjs');
 
@@ -88,6 +88,7 @@ async function checkGitHubRelease(options = {}) {
       tagName: data.tag_name || '',
       releaseVersion,
       name: data.name || data.tag_name || '',
+      releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 4000) : '',
       publishedAt: data.published_at || null,
       htmlUrl: typeof data.html_url === 'string' && data.html_url.startsWith('https://') ? data.html_url : null,
       currentDesktopVersion,
@@ -128,6 +129,10 @@ async function downloadAndVerifyAsset({ url, expectedSha256, destDir, filename, 
   try {
     const res = await fetchImpl(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`);
+    const contentLength = Number(res.headers?.get?.('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_BYTES) {
+      throw new Error('下载文件超过 250 MB 限制');
+    }
     const arrayBuf = await res.arrayBuffer();
     const buf = Buffer.from(arrayBuf);
     if (buf.length === 0) throw new Error('下载文件为空（网络可能中断）');
@@ -136,8 +141,8 @@ async function downloadAndVerifyAsset({ url, expectedSha256, destDir, filename, 
     if (actualHash !== expectedSha256) {
       throw new Error(`下载文件校验失败：预期 ${expectedSha256.slice(0, 12)}...，实际 ${actualHash.slice(0, 12)}...`);
     }
-    await writeFile(tempPath, buf, { flag: 'wx' });
-    await writeFile(finalPath, buf);
+    await writeFile(tempPath, buf, { flag: 'wx', mode: 0o600 });
+    await rename(tempPath, finalPath);
     return { filePath: finalPath, bytes: buf.length, sha256: actualHash };
   } finally {
     clearTimeout(timer);
@@ -151,6 +156,7 @@ function inspectTarArchiveSafety(archivePath, options = {}) {
   const verbose = execFileSync('tar', ['-tvzf', archivePath], {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 30_000,
   });
   const lines = verbose.split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) throw new Error('远程压缩包为空');

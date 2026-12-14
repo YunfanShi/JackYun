@@ -2,13 +2,17 @@
 
 const fs = require('node:fs');
 const { join } = require('node:path');
+const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
 const { openCueImages } = require('./cue-image-store.cjs');
 const { openWorkspace } = require('./workspace-store.cjs');
 const { openLearningDb } = require('./learning-db.cjs');
 const { openModuleKv } = require('./module-runtime.cjs');
+const { openFocusDb } = require('./focus-db.cjs');
+const { openAiChatDb } = require('./ai-chat-db.cjs');
+const { exportInbox, validateInbox, replaceInbox } = require('./companion-inbox.cjs');
 
 const BACKUP_FORMAT = 'jackyun-desktop-backup-v1';
-const MAX_UNIFIED_REQUEST = 64 * 1024 * 1024;
+const MAX_UNIFIED_REQUEST = 2 * 1024 * 1024 * 1024; // 2 GB local desktop backup limit
 
 function sendJson(response, status, data) {
   const body = JSON.stringify(data);
@@ -18,6 +22,18 @@ function sendJson(response, status, data) {
     'X-Content-Type-Options': 'nosniff',
   });
   response.end(body);
+}
+
+function collectOfflineStudyData(dataDir) {
+  const dir = join(dataDir, 'offline-study');
+  const out = {};
+  if (!fs.existsSync(dir)) return out;
+  for (const name of ['review-queue.json', 'focus-sessions.json', 'navigation-usage.json']) {
+    const p = join(dir, name);
+    if (!fs.existsSync(p)) continue;
+    try { out[name] = JSON.parse(fs.readFileSync(p, 'utf8')); } catch {}
+  }
+  return out;
 }
 
 function collectModuleData(dataDir) {
@@ -38,18 +54,30 @@ function exportUnifiedBackup(dataDir) {
   const cueStore = openCueImages(dataDir);
   const workspaceStore = openWorkspace(dataDir);
   const learningDb = openLearningDb(dataDir);
+  const focusDb = openFocusDb(dataDir);
   const cueBackup = cueStore.backup();
   const snapshots = workspaceStore.list();
   const latestSnapshotRaw = snapshots.length ? workspaceStore.read(snapshots[0].id) : null;
   const learningDbRaw = learningDb.exportWorkspaceJson();
   const moduleData = collectModuleData(dataDir);
+  const focusData = {
+    timetable: focusDb.listTimetable(),
+    rules: focusDb.listRules(),
+    settings: focusDb.getSettings(),
+  };
+  const aiChatsData = openAiChatDb(dataDir).exportAllJson();
+  const offlineStudyData = collectOfflineStudyData(dataDir);
   return {
     format: BACKUP_FORMAT,
     createdAt: new Date().toISOString(),
     cueImages: cueBackup,
     learningSnapshotRaw: latestSnapshotRaw,
     learningDbRaw,
+    focusData,
+    aiChatsData,
+    offlineStudyData,
     moduleData,
+    companionInbox: exportInbox(dataDir),
   };
 }
 
@@ -60,10 +88,13 @@ function normalizeArchive(archive) {
   if (archive.format === BACKUP_FORMAT) {
     return {
       sourceKind: 'unified',
+      companionInbox: Object.hasOwn(archive, 'companionInbox') ? archive.companionInbox : undefined,
       createdAt: archive.createdAt || null,
       cueImages: archive.cueImages && Array.isArray(archive.cueImages.images) ? archive.cueImages : null,
       learningSnapshotRaw: typeof archive.learningSnapshotRaw === 'string' ? archive.learningSnapshotRaw : null,
       learningDbRaw: typeof archive.learningDbRaw === 'string' ? archive.learningDbRaw : null,
+      focusData: archive.focusData && typeof archive.focusData === 'object' ? archive.focusData : null,
+      aiChatsData: archive.aiChatsData && typeof archive.aiChatsData === 'object' ? archive.aiChatsData : null,
       moduleData: archive.moduleData && typeof archive.moduleData === 'object' ? archive.moduleData : {},
     };
   }
@@ -74,6 +105,7 @@ function normalizeArchive(archive) {
       cueImages: archive,
       learningSnapshotRaw: null,
       learningDbRaw: null,
+      focusData: null,
       moduleData: {},
     };
   }
@@ -85,10 +117,33 @@ function normalizeArchive(archive) {
       cueImages: null,
       learningSnapshotRaw: raw,
       learningDbRaw: raw,
+      focusData: null,
       moduleData: {},
     };
   }
   throw new Error('无法识别的备份或导入文件格式');
+}
+
+function validateFocusRule(rule, idx) {
+  if (!rule || typeof rule !== 'object') {
+    return `第 ${idx + 1} 条专注规则格式无效`;
+  }
+  const ruleType = String(rule.ruleType || '').trim();
+  const pattern = String(rule.pattern || '').trim();
+  if (!['app_block', 'url_block', 'url_allow', 'title_block'].includes(ruleType)) {
+    return `第 ${idx + 1} 条专注规则类型无效 (${ruleType || 'empty'})`;
+  }
+  if (!pattern) {
+    return `第 ${idx + 1} 条专注规则缺少匹配模式 (pattern)`;
+  }
+  if (rule.matchMode === 'regex') {
+    try {
+      new RegExp(pattern, 'i');
+    } catch {
+      return `第 ${idx + 1} 条专注规则的正则表达式无效`;
+    }
+  }
+  return null;
 }
 
 function previewUnifiedImport(dataDir, archive) {
@@ -114,24 +169,41 @@ function previewUnifiedImport(dataDir, archive) {
       const parsed = JSON.parse(normalized.learningSnapshotRaw);
       snapshotCueCount = Array.isArray(parsed.cues) ? parsed.cues.length : 0;
     } catch {
-      warnings.push('学习数据快照 JSON 无法解析，将在导入时跳过。');
+      warnings.push('学习数据快照 JSON 无法解析，将在导入时中止。');
     }
   }
   if (normalized.learningDbRaw) {
     try {
       const parsed = JSON.parse(normalized.learningDbRaw);
       if (Array.isArray(parsed.cues)) learningDbCueCount = parsed.cues.length;
-      else warnings.push('SQL 索引数据缺少有效 cues 数组，将在导入时跳过。');
+      else warnings.push('SQL 索引数据缺少有效 cues 数组，将在导入时中止。');
     } catch {
-      warnings.push('SQL 索引数据 JSON 无法解析，将在导入时跳过。');
+      warnings.push('SQL 索引数据 JSON 无法解析，将在导入时中止。');
     }
+  }
+  const focusTimetableCount = Array.isArray(normalized.focusData?.timetable) ? normalized.focusData.timetable.length : 0;
+  const focusRulesCount = Array.isArray(normalized.focusData?.rules) ? normalized.focusData.rules.length : 0;
+  if (Array.isArray(normalized.focusData?.rules)) {
+    normalized.focusData.rules.forEach((rule, idx) => {
+      const err = validateFocusRule(rule, idx);
+      if (err) warnings.push(err);
+    });
+  }
+  const aiChatsCount = Array.isArray(normalized.aiChatsData?.conversations) ? normalized.aiChatsData.conversations.length : 0;
+  if (normalized.aiChatsData && !Array.isArray(normalized.aiChatsData.conversations)) {
+    warnings.push('AI 会话备份缺少有效的 conversations 数组，将在导入时中止。');
+  }
+  let companionInboxCount = null;
+  if (normalized.companionInbox !== undefined) {
+    try { companionInboxCount = validateInbox(normalized.companionInbox).length; }
+    catch (error) { warnings.push(error instanceof Error ? error.message : '收件箱备份无效'); }
   }
   const moduleSummary = Object.entries(normalized.moduleData).map(([id, items]) => ({
     id,
     keyCount: Array.isArray(items) ? items.length : 0,
   }));
   return {
-    valid: true,
+    valid: warnings.length === 0,
     sourceKind: normalized.sourceKind,
     createdAt: normalized.createdAt,
     cueImageCount,
@@ -141,9 +213,25 @@ function previewUnifiedImport(dataDir, archive) {
     snapshotCueCount,
     hasLearningDb: Boolean(normalized.learningDbRaw),
     learningDbCueCount,
+    hasFocusData: Boolean(normalized.focusData),
+    focusTimetableCount,
+    focusRulesCount,
+    hasAiChatsData: Boolean(normalized.aiChatsData),
+    aiChatsCount,
     moduleSummary,
+    companionInboxCount,
     warnings,
   };
+}
+
+function savePreRestoreUnifiedSnapshot(dataDir) {
+  const backupDir = join(dataDir, 'backups');
+  ensurePrivateDirSync(backupDir);
+  const snapshot = exportUnifiedBackup(dataDir);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const snapshotPath = join(backupDir, `pre-unified-restore-${stamp}.json`);
+  atomicWriteFileSync(snapshotPath, JSON.stringify(snapshot), { encoding: 'utf8' });
+  return { snapshot, snapshotPath };
 }
 
 function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
@@ -152,7 +240,9 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
   const workspaceStore = openWorkspace(dataDir);
   const learningDb = openLearningDb(dataDir);
 
-  // Pre-flight validation BEFORE mutating any database so failed imports never leave half-restored state
+  const inboxRecords = normalized.companionInbox === undefined ? undefined : validateInbox(normalized.companionInbox);
+
+  // Full upfront pre-check BEFORE mutating any store
   const sqlSource = normalized.learningDbRaw || normalized.learningSnapshotRaw;
   if (sqlSource) {
     learningDb.validateWorkspacePayload(sqlSource);
@@ -167,6 +257,31 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
       }
     }
   }
+  if (normalized.focusData) {
+    if (normalized.focusData.timetable !== undefined && !Array.isArray(normalized.focusData.timetable)) {
+      throw new Error('备份中的课表数据格式无效，已中止导入');
+    }
+    if (normalized.focusData.rules !== undefined) {
+      if (!Array.isArray(normalized.focusData.rules)) {
+        throw new Error('备份中的专注规则格式无效，已中止导入');
+      }
+      for (let i = 0; i < normalized.focusData.rules.length; i += 1) {
+        const ruleErr = validateFocusRule(normalized.focusData.rules[i], i);
+        if (ruleErr) throw new Error(`${ruleErr}，已中止导入（未修改任何现有数据）`);
+      }
+    }
+  }
+  if (normalized.aiChatsData) {
+    if (!Array.isArray(normalized.aiChatsData.conversations)) {
+      throw new Error('备份中的 AI 会话列表格式无效，已中止导入');
+    }
+    for (let i = 0; i < normalized.aiChatsData.conversations.length; i += 1) {
+      const conv = normalized.aiChatsData.conversations[i];
+      if (!conv || typeof conv !== 'object' || typeof conv.id !== 'string' || !conv.id.trim()) {
+        throw new Error(`备份中第 ${i + 1} 条 AI 会话记录损坏，已中止导入（未修改任何现有数据）`);
+      }
+    }
+  }
   for (const [moduleId, items] of Object.entries(normalized.moduleData)) {
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(moduleId) || !Array.isArray(items)) {
       throw new Error(`备份中的模块数据 (${moduleId}) 格式无效，已中止导入`);
@@ -178,47 +293,148 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
     }
   }
 
-  // Safety guard: before importing, save a non-destructive snapshot of current local learning data if provided
+  // Create full pre-restore unified safety snapshot across all stores BEFORE writing
+  const { snapshot: preRestoreSnapshot, snapshotPath: preRestoreSnapshotPath } = savePreRestoreUnifiedSnapshot(dataDir);
+
   let safetySnapshotId = null;
   if (typeof currentLearningRaw === 'string' && currentLearningRaw.trim()) {
     try {
       const saved = workspaceStore.save(currentLearningRaw);
       safetySnapshotId = saved.id;
     } catch {
-      // Non-fatal if current browser data is empty or invalid
+      // Non-fatal
     }
   }
 
+  const completedSteps = [];
+  let currentStep = 'init';
   let restoredImages = { added: 0, skipped: 0 };
-  if (normalized.cueImages) {
-    restoredImages = cueStore.restore(normalized.cueImages);
-  }
-
   let importedSnapshot = null;
-  if (normalized.learningSnapshotRaw) {
-    importedSnapshot = workspaceStore.save(normalized.learningSnapshotRaw);
-  }
-
   let restoredLearningDb = null;
-  if (sqlSource) {
-    restoredLearningDb = learningDb.syncFromWorkspaceJson(sqlSource);
-  }
-
+  let restoredFocus = null;
+  let restoredAiChats = null;
   let restoredModuleKeys = 0;
-  for (const [moduleId, items] of Object.entries(normalized.moduleData)) {
-    const kv = openModuleKv(dataDir, moduleId);
-    for (const item of items) {
-      kv.set(item.key, item.value);
-      restoredModuleKeys += 1;
+
+  try {
+    if (normalized.cueImages) {
+      currentStep = 'cueImages';
+      restoredImages = cueStore.restore(normalized.cueImages);
+      completedSteps.push('cueImages');
     }
+
+    if (normalized.learningSnapshotRaw) {
+      currentStep = 'learningSnapshot';
+      importedSnapshot = workspaceStore.save(normalized.learningSnapshotRaw);
+      completedSteps.push('learningSnapshot');
+    }
+
+    if (sqlSource) {
+      currentStep = 'learningDb';
+      restoredLearningDb = learningDb.syncFromWorkspaceJson(sqlSource, { replaceTasks: true });
+      completedSteps.push('learningDb');
+    }
+
+    if (normalized.focusData) {
+      currentStep = 'focusData';
+      const focusDb = openFocusDb(dataDir);
+      let timetableCount = 0;
+      let rulesCount = 0;
+      if (Array.isArray(normalized.focusData.timetable)) {
+        timetableCount = focusDb.replaceTimetable(normalized.focusData.timetable).length;
+      }
+      if (Array.isArray(normalized.focusData.rules)) {
+        for (const r of normalized.focusData.rules) {
+          focusDb.upsertRule(r);
+          rulesCount += 1;
+        }
+      }
+      if (normalized.focusData.settings && typeof normalized.focusData.settings === 'object') {
+        focusDb.updateSettings(normalized.focusData.settings);
+      }
+      restoredFocus = { timetableCount, rulesCount };
+      completedSteps.push('focusData');
+    }
+
+    if (normalized.aiChatsData && Array.isArray(normalized.aiChatsData.conversations)) {
+      currentStep = 'aiChats';
+      const aiDb = openAiChatDb(dataDir);
+      restoredAiChats = aiDb.importAllJson(normalized.aiChatsData, { createBackup: true, backupLabel: 'pre-unified-restore' });
+      completedSteps.push('aiChats');
+    }
+
+    if (Object.keys(normalized.moduleData).length > 0) {
+      currentStep = 'moduleData';
+      for (const [moduleId, items] of Object.entries(normalized.moduleData)) {
+        const kv = openModuleKv(dataDir, moduleId);
+        for (const item of items) {
+          kv.set(item.key, item.value);
+          restoredModuleKeys += 1;
+        }
+      }
+      completedSteps.push('moduleData');
+    }
+    if (inboxRecords !== undefined) {
+      currentStep = 'companionInbox';
+      replaceInbox(dataDir, inboxRecords);
+      completedSteps.push('companionInbox');
+    }
+    if (archive.offlineStudyData && typeof archive.offlineStudyData === 'object') {
+      const dir = join(dataDir, 'offline-study');
+      ensurePrivateDirSync(dir);
+      for (const [name, payload] of Object.entries(archive.offlineStudyData)) {
+        if (/^[a-z0-9-]+\.json$/.test(name)) {
+          atomicWriteFileSync(join(dir, name), JSON.stringify(payload, null, 2), { encoding: 'utf8' });
+        }
+      }
+      completedSteps.push('offlineStudyData');
+    }
+  } catch (err) {
+    const rollbackNotes = [];
+    if (completedSteps.includes('companionInbox')) {
+      try {
+        replaceInbox(dataDir, preRestoreSnapshot.companionInbox);
+        rollbackNotes.push('companionInbox:已回滚');
+      } catch {
+        rollbackNotes.push('companionInbox:回滚失败');
+      }
+    }
+    if (completedSteps.includes('learningDb') && preRestoreSnapshot.learningDbRaw) {
+      try {
+        learningDb.syncFromWorkspaceJson(preRestoreSnapshot.learningDbRaw, { allowEmpty: true, replaceTasks: true });
+        rollbackNotes.push('learningDb:已回滚');
+      } catch {
+        rollbackNotes.push('learningDb:回滚失败');
+      }
+    }
+    if (completedSteps.includes('focusData') && preRestoreSnapshot.focusData) {
+      try {
+        const focusDb = openFocusDb(dataDir);
+        if (Array.isArray(preRestoreSnapshot.focusData.timetable)) {
+          focusDb.replaceTimetable(preRestoreSnapshot.focusData.timetable);
+        }
+        rollbackNotes.push('focusData:已回滚');
+      } catch {
+        rollbackNotes.push('focusData:回滚失败');
+      }
+    }
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const writtenList = completedSteps.length > 0 ? completedSteps.join(', ') : '无';
+    const rbSummary = rollbackNotes.length > 0 ? `；自动回滚结果：${rollbackNotes.join(', ')}` : '';
+    throw new Error(
+      `统一恢复在步骤 [${currentStep}] 失败：${baseMsg}。此前已写入步骤：[${writtenList}]${rbSummary}。完整恢复前快照已保存于：${preRestoreSnapshotPath}`,
+    );
   }
 
   return {
     sourceKind: normalized.sourceKind,
     safetySnapshotId,
+    preRestoreSnapshotPath,
+    completedSteps,
     restoredImages,
     importedSnapshot,
     restoredLearningDb,
+    restoredFocus,
+    restoredAiChats,
     restoredModuleKeys,
   };
 }

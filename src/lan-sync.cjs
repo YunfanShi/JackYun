@@ -5,11 +5,12 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { getLiveLyricsSnapshot, runPlaybackCommand } = require('./lyrics-api.cjs');
 
 const DEFAULT_LAN_PORT = 45818;
-const MAX_LAN_BODY = 64 * 1024;
-const MAX_DROP_FILE_BYTES = 25 * 1024 * 1024;
-const MAX_DROP_ITEMS = 40;
+const MAX_LAN_BODY = 512 * 1024;
+const MAX_DROP_FILE_BYTES = 512 * 1024 * 1024;
+const MAX_DROP_ITEMS = 100;
 const MAX_RECENT_EVENTS = 30;
 const PIN_MAX_FAILURES = 5;
 const PIN_WINDOW_MS = 60_000;
@@ -154,9 +155,34 @@ function companionHtml() {
     </div>
 
     <div class="card" id="roomCard" style="display:none">
-      <h2>同步音乐播放器</h2>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <h2 style="margin:0">同步音乐 &amp; 网易云局域网歌词</h2>
+        <button id="transToggleBtn" type="button" style="padding:4px 10px;font-size:11px">译文：开</button>
+      </div>
       <p class="muted" id="clockInfo">时钟偏差计算中…</p>
-      <div id="musicBox" class="drop-item" style="display:block">等待桌面端广播音频或播放状态…</div>
+      <div id="musicBox" class="drop-item" style="display:block;line-height:1.45">等待桌面端广播音频或网易云播放状态…</div>
+      <div id="neteaseLyricCard" style="display:none;margin-top:10px;padding:14px;border-radius:14px;background:rgba(244,63,94,0.08);border:1px solid rgba(244,63,94,0.22)">
+        <div id="lyricPrev" style="font-size:12px;color:#71717a;line-height:1.45;word-break:break-word"></div>
+        <div id="lyricCurr" style="font-size:17px;font-weight:700;color:#fff;margin-top:6px;line-height:1.45;word-break:break-word">等待歌词同步…</div>
+        <div id="lyricTrans" style="font-size:13px;color:#fda4af;margin-top:4px;line-height:1.45;word-break:break-word"></div>
+        <div id="lyricNext" style="font-size:12.5px;color:#a1a1aa;margin-top:8px;line-height:1.45;word-break:break-word"></div>
+        <div style="margin-top:10px;height:4px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden">
+          <div id="lyricBar" style="height:100%;width:0%;background:#f43f5e;transition:width 180ms linear"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:#a1a1aa;margin-top:5px;font-variant-numeric:tabular-nums">
+          <span id="lyricElapsed">00:00</span>
+          <span id="lyricDuration">00:00</span>
+        </div>
+      </div>
+      <div id="neteaseCtrlRow" class="row" style="display:none">
+        <button id="ncPrevBtn" type="button">⏮ 上一首</button>
+        <button id="ncPlayBtn" class="primary" type="button">⏯ 播放/暂停</button>
+        <button id="ncNextBtn" type="button">⏭ 下一首</button>
+      </div>
+      <div id="neteaseOpenRow" class="row" style="display:none">
+        <a id="ncAppLink" class="btn" style="flex:1" href="#">在网易云 App 打开</a>
+        <a id="ncWebLink" class="btn" style="flex:1" href="#" target="_blank" rel="noopener">网易云网页版</a>
+      </div>
       <audio id="player" controls playsinline preload="auto"></audio>
       <div class="row">
         <button id="unlockBtn" class="primary" type="button">解锁自动同步播放</button>
@@ -234,12 +260,102 @@ function companionHtml() {
       clockInfo.textContent = 'RTT: ' + rtt + ' ms · 时钟偏差: ' + clockOffsetMs + ' ms';
     }
 
+    let showTrans = true;
+    const transToggleBtn = document.getElementById('transToggleBtn');
+    const neteaseLyricCard = document.getElementById('neteaseLyricCard');
+    const lyricPrev = document.getElementById('lyricPrev');
+    const lyricCurr = document.getElementById('lyricCurr');
+    const lyricTrans = document.getElementById('lyricTrans');
+    const lyricNext = document.getElementById('lyricNext');
+    const lyricBar = document.getElementById('lyricBar');
+    const lyricElapsed = document.getElementById('lyricElapsed');
+    const lyricDuration = document.getElementById('lyricDuration');
+    const neteaseCtrlRow = document.getElementById('neteaseCtrlRow');
+    const neteaseOpenRow = document.getElementById('neteaseOpenRow');
+    const ncAppLink = document.getElementById('ncAppLink');
+    const ncWebLink = document.getElementById('ncWebLink');
+
+    transToggleBtn.onclick = () => {
+      showTrans = !showTrans;
+      transToggleBtn.textContent = showTrans ? '译文：开' : '译文：关';
+      renderLiveLyrics();
+    };
+
+    function fmtClock(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const m = Math.floor(s / 60);
+      return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    function currentMusicPos(m) {
+      if (!m) return 0;
+      const rate = m.playing ? (Number(m.playbackRate) > 0 ? Number(m.playbackRate) : 1) : 0;
+      const elapsed = m.playing ? Math.max(0, (Date.now() + clockOffsetMs - (m.updatedAtMs || Date.now())) / 1000) * rate : 0;
+      const raw = Math.max(0, Number(m.positionSec || 0) + elapsed);
+      return m.durationSec > 0 ? Math.min(m.durationSec, raw) : raw;
+    }
+
+    function renderLiveLyrics() {
+      const m = lastMusic;
+      if (!m || m.source !== 'netease') {
+        neteaseLyricCard.style.display = 'none';
+        neteaseCtrlRow.style.display = 'none';
+        neteaseOpenRow.style.display = 'none';
+        return;
+      }
+      neteaseLyricCard.style.display = 'block';
+      neteaseCtrlRow.style.display = 'flex';
+      if (m.songId) {
+        neteaseOpenRow.style.display = 'flex';
+        ncAppLink.href = 'orpheus://song/' + encodeURIComponent(m.songId);
+        ncWebLink.href = 'https://music.163.com/#/song?id=' + encodeURIComponent(m.songId);
+      } else {
+        neteaseOpenRow.style.display = 'none';
+      }
+      const pos = currentMusicPos(m);
+      const dur = Number(m.durationSec || 0);
+      lyricElapsed.textContent = fmtClock(pos);
+      lyricDuration.textContent = dur > 0 ? fmtClock(dur) : '--:--';
+      lyricBar.style.width = dur > 0 ? Math.min(100, (pos / dur) * 100).toFixed(1) + '%' : '0%';
+      const lines = Array.isArray(m.lyrics) ? m.lyrics : [];
+      let idx = -1;
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i].timeSec <= pos + 0.15) idx = i;
+        else break;
+      }
+      const prev = idx > 0 ? lines[idx - 1] : null;
+      const curr = idx >= 0 ? lines[idx] : null;
+      const next = idx + 1 < lines.length ? lines[idx + 1] : null;
+      lyricPrev.textContent = prev ? prev.text : '';
+      lyricCurr.textContent = curr ? curr.text : (lines.length ? lines[0].text : '纯音乐或暂无滚动歌词');
+      lyricTrans.textContent = showTrans && curr && curr.translation ? curr.translation : '';
+      lyricTrans.style.display = lyricTrans.textContent ? 'block' : 'none';
+      lyricNext.textContent = next ? next.text : '';
+    }
+
+    setInterval(() => {
+      if (lastMusic && lastMusic.source === 'netease' && lastMusic.playing) renderLiveLyrics();
+    }, 150);
+
+    async function sendNeteaseControl(command) {
+      if (!pin) return;
+      await fetch('/lan/music/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-JackYun-Pin': pin },
+        body: JSON.stringify({ command }),
+      }).catch(() => {});
+    }
+    document.getElementById('ncPrevBtn').onclick = () => sendNeteaseControl('prev');
+    document.getElementById('ncPlayBtn').onclick = () => sendNeteaseControl('playpause');
+    document.getElementById('ncNextBtn').onclick = () => sendNeteaseControl('next');
+
     function applyAudioSync(m) {
       if (!m) return;
       lastMusic = m;
-      const elapsed = m.playing ? Math.max(0, (Date.now() + clockOffsetMs - m.updatedAtMs) / 1000) : 0;
-      const targetSec = Math.max(0, Number(m.positionSec || 0) + elapsed);
-      musicBox.textContent = (m.playing ? '▶ 播放中：' : '⏸ 已暂停：') + (m.title || '未命名音轨') + '（' + targetSec.toFixed(1) + 's）';
+      const targetSec = currentMusicPos(m);
+      const artistPart = m.artist ? ' · ' + m.artist : '';
+      musicBox.textContent = (m.playing ? '▶ 播放中：' : '⏸ 已暂停：') + (m.title || '未命名音轨') + artistPart + '（' + fmtClock(targetSec) + '）';
+      renderLiveLyrics();
       const src = m.url && m.url.startsWith('/lan/audio')
         ? m.url + (m.url.includes('?') ? '&' : '?') + 'pin=' + encodeURIComponent(pin)
         : m.url;
@@ -248,7 +364,8 @@ function companionHtml() {
         player.src = src;
         player.load();
       }
-      if (!src) { syncPill.textContent = '仅状态同步'; return; }
+      player.style.display = src ? 'block' : 'none';
+      if (!src) { syncPill.textContent = m.source === 'netease' ? '网易云实时歌词 & 遥控同步中' : '仅状态同步'; return; }
       if (Math.abs(player.currentTime - targetSec) > 0.22) {
         try { player.currentTime = targetSec; } catch {}
       }
@@ -351,6 +468,9 @@ function createLanSyncHub() {
   let pin = generatePin();
   let musicState = null;
   let hostedAudioFile = null;
+  let neteaseBridgeTimer = null;
+  let neteaseSyncInFlight = false;
+  let lastNeteasePushAt = 0;
   const recentEvents = [];
   const dropItems = []; // { id, kind: 'file'|'text', name, mime, size, filePath, text, from, createdAt }
   const sseClients = new Set();
@@ -415,10 +535,83 @@ function createLanSyncHub() {
       interfaces: server && activePort ? interfaces.map((i) => ({ ...i, url: `http://${i.address}:${activePort}` })) : [],
       urls: server && activePort ? interfaces.map((i) => `http://${i.address}:${activePort}`) : [],
       peerCount: sseClients.size,
+      neteaseBridge: Boolean(neteaseBridgeTimer),
       music: musicState,
       drops: publicDropList(),
       recentEvents: recentEvents.slice(-12),
     };
+  }
+
+  async function syncNeteaseOnce(forcePush = false) {
+    if (neteaseSyncInFlight) return musicState;
+    neteaseSyncInFlight = true;
+    try {
+      const live = await getLiveLyricsSnapshot();
+      if (!live || !live.active || !live.track) {
+        return musicState;
+      }
+      const nowMs = Date.now();
+      const prev = musicState && musicState.source === 'netease' ? musicState : null;
+      const predictedPos = prev
+        ? Number(prev.positionSec || 0) + (prev.playing ? Math.max(0, (nowMs - (prev.updatedAtMs || nowMs)) / 1000) * (prev.playbackRate || 1) : 0)
+        : -999;
+      const livePos = Number(live.elapsedSec || 0);
+      const changed =
+        forcePush ||
+        !prev ||
+        prev.title !== live.track.title ||
+        prev.artist !== (live.track.artist || '') ||
+        prev.songId !== (live.track.songId || '') ||
+        prev.playing !== Boolean(live.playing) ||
+        Math.abs(livePos - predictedPos) > 0.75 ||
+        nowMs - lastNeteasePushAt >= 6000;
+      if (changed) {
+        musicState = {
+          source: 'netease',
+          title: live.track.title,
+          artist: live.track.artist || '',
+          album: live.track.album || '',
+          songId: live.track.songId || '',
+          url: '',
+          playing: Boolean(live.playing),
+          positionSec: livePos,
+          durationSec: Number(live.durationSec || 0),
+          playbackRate: live.playing ? (Number(live.playbackRate) > 0 ? Number(live.playbackRate) : 1) : 0,
+          syncedTimeline: Boolean(live.syncedTimeline),
+          lyrics: Array.isArray(live.lines) ? live.lines : [],
+          updatedAtMs: live.fetchedAtMs || nowMs,
+        };
+        lastNeteasePushAt = nowMs;
+        pushToPeers();
+      }
+      return musicState;
+    } catch {
+      return musicState;
+    } finally {
+      neteaseSyncInFlight = false;
+    }
+  }
+
+  async function startNeteaseBridge(port = DEFAULT_LAN_PORT) {
+    if (!server) await start(port);
+    if (!neteaseBridgeTimer) {
+      neteaseBridgeTimer = setInterval(() => {
+        if (sseClients.size === 0) return;
+        void syncNeteaseOnce(false);
+      }, 1500);
+      if (typeof neteaseBridgeTimer.unref === 'function') neteaseBridgeTimer.unref();
+    }
+    await syncNeteaseOnce(true);
+    return snapshot();
+  }
+
+  function stopNeteaseBridge() {
+    if (neteaseBridgeTimer) {
+      clearInterval(neteaseBridgeTimer);
+      neteaseBridgeTimer = null;
+    }
+    pushToPeers();
+    return snapshot();
   }
 
   function pushToPeers() {
@@ -734,6 +927,33 @@ function createLanSyncHub() {
           });
           return;
         }
+        if (req.method === 'POST' && url.pathname === '/lan/music/control') {
+          let bytes = 0;
+          const chunks = [];
+          req.on('data', (chunk) => {
+            bytes += chunk.length;
+            if (bytes <= 4096) chunks.push(chunk);
+          });
+          req.on('end', () => {
+            void (async () => {
+              try {
+                const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+                const cmd = String(body.command || '');
+                if (!['prev', 'playpause', 'next'].includes(cmd)) {
+                  return sendJson(res, 400, { error: '无效的播放控制指令' });
+                }
+                const ok = await runPlaybackCommand(cmd);
+                if (neteaseBridgeTimer) {
+                  setTimeout(() => { void syncNeteaseOnce(true); }, 200);
+                }
+                return sendJson(res, 200, { ok });
+              } catch {
+                return sendJson(res, 400, { error: '控制请求解析失败' });
+              }
+            })();
+          });
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/lan/broadcast') {
           let bytes = 0;
           const chunks = [];
@@ -767,6 +987,10 @@ function createLanSyncHub() {
   }
 
   function stop() {
+    if (neteaseBridgeTimer) {
+      clearInterval(neteaseBridgeTimer);
+      neteaseBridgeTimer = null;
+    }
     if (!server) return Promise.resolve(snapshot());
     for (const res of sseClients) {
       try {
@@ -804,6 +1028,9 @@ function createLanSyncHub() {
     stop,
     rotatePin,
     broadcast,
+    startNeteaseBridge,
+    stopNeteaseBridge,
+    syncNeteaseOnce,
     setLocalAudioFile,
     saveDropFile,
     addTextDrop,
@@ -863,6 +1090,12 @@ function handleLanApi(request, response) {
             break;
           case 'broadcast':
             result = defaultLanHub.broadcast(body.channel, body.payload);
+            break;
+          case 'netease-bridge-start':
+            result = await defaultLanHub.startNeteaseBridge(body.port);
+            break;
+          case 'netease-bridge-stop':
+            result = defaultLanHub.stopNeteaseBridge();
             break;
           case 'files-list':
             result = { drops: defaultLanHub.listDrops() };

@@ -1,9 +1,9 @@
 'use strict';
 
-const fs = require('node:fs');
 const { readFile } = require('node:fs/promises');
 const { extname, join, normalize } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { ensurePrivateDirSync, hardenSqlite } = require('./safe-fs.cjs');
 const { DESKTOP_CORE_VERSION, resolveActiveModule } = require('./package-store.cjs');
 const { openLearningDb } = require('./learning-db.cjs');
 const { defaultLanHub } = require('./lan-sync.cjs');
@@ -43,10 +43,11 @@ function openModuleKv(dataDir, moduleId) {
   const key = `${dataDir}::${moduleId}`;
   if (moduleDbCache.has(key)) return moduleDbCache.get(key);
   const dir = join(dataDir, 'module-data', moduleId);
-  fs.mkdirSync(dir, { recursive: true });
-  const db = new DatabaseSync(join(dir, 'kv.sqlite'));
+  ensurePrivateDirSync(dir);
+  const dbPath = join(dir, 'kv.sqlite');
+  const db = new DatabaseSync(dbPath);
+  hardenSqlite(db, dbPath);
   db.exec(`
-    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS module_kv (
       k TEXT PRIMARY KEY,
       v TEXT NOT NULL,

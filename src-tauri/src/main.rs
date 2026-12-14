@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -11,7 +11,10 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
+    Manager, TitleBarStyle, WebviewUrl, WebviewWindowBuilder,
+};
 
 const PORT: u16 = 45817;
 const DESKTOP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -85,6 +88,372 @@ fn extract_json_string(raw: &str, key: &str) -> Option<String> {
     None
 }
 
+fn extract_json_f64(raw: &str, key: &str) -> Option<f64> {
+    let needle = format!("\"{key}\":");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    let num_str: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    if num_str.is_empty() {
+        None
+    } else {
+        num_str.parse::<f64>().ok()
+    }
+}
+
+fn extract_json_bool(raw: &str, key: &str) -> Option<bool> {
+    let needle = format!("\"{key}\":");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn encode_uri_component(input: &str) -> String {
+    input
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn handle_window_command(
+    handle: &tauri::AppHandle,
+    raw_json: &str,
+    address: &str,
+    secret: &str,
+    data_dir: &Path,
+) {
+    let cmd = match extract_json_string(raw_json, "cmd") {
+        Some(c) => c,
+        None => return,
+    };
+
+    if cmd == "focus_enforce" {
+        #[cfg(target_os = "macos")]
+        if let Some(target_app) = extract_json_string(raw_json, "target") {
+            let clean = target_app.replace('\\', "").replace('"', "");
+            if !clean.is_empty() && !clean.to_lowercase().contains("jackyun") {
+                let action = extract_json_string(raw_json, "action").unwrap_or_else(|| "hide".to_string());
+                let script = if action == "quit" {
+                    format!("tell application \"{clean}\" to quit")
+                } else {
+                    format!("tell application \"System Events\" to set visible of process \"{clean}\" to false")
+                };
+                let log_dir = data_dir.to_path_buf();
+                let app_handle = handle.clone();
+                let clean_target = clean.clone();
+                thread::spawn(move || {
+                    match Command::new("/usr/bin/osascript").args(["-e", &script]).output() {
+                        Ok(out) if out.status.success() => {
+                            log_line(&log_dir, "INFO", &format!("Focus enforce ({action}) succeeded on '{clean_target}'"));
+                        }
+                        Ok(out) => {
+                            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                            let perm_hint = if stderr.contains("-1743") || stderr.to_lowercase().contains("not authorized") {
+                                "（缺少 macOS 自动化/辅助功能权限，请在系统设置中授权）"
+                            } else {
+                                ""
+                            };
+                            log_line(&log_dir, "WARN", &format!("Focus enforce ({action}) failed on '{clean_target}': {stderr} {perm_hint}"));
+                            let msg = format!("专注拦截未完全生效（{clean_target}）：{}{perm_hint}", if stderr.is_empty() { "执行失败" } else { &stderr });
+                            let escaped = msg.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', " ");
+                            let ui_handle = app_handle.clone();
+                            let _ = app_handle.run_on_main_thread(move || {
+                                if let Some(win) = ui_handle.get_webview_window("focus-guard").or_else(|| ui_handle.get_webview_window("main")) {
+                                    let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('jackyun:focus-enforce-error', {{ detail: '{escaped}' }}));"));
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            log_line(&log_dir, "ERROR", &format!("Failed to invoke osascript for '{clean_target}': {err}"));
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(win) = handle.get_webview_window("focus-guard") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_focus();
+        } else if let Some(win) = handle.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        return;
+    }
+
+    if cmd == "open_system_settings" {
+        let pane = extract_json_string(raw_json, "pane").unwrap_or_else(|| "accessibility".to_string());
+        let url = match pane.as_str() {
+            "automation" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+            "screen" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "notifications" => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        };
+        let _ = Command::new("open").arg(url).spawn();
+        return;
+    }
+
+    if cmd == "reveal_path" {
+        let target = extract_json_string(raw_json, "target").unwrap_or_else(|| "data".to_string());
+        let resolved = match target.as_str() {
+            "logs" => {
+                let log_file = data_dir.join("logs").join("desktop.log");
+                if log_file.is_file() {
+                    let _ = Command::new("open").args(["-R"]).arg(&log_file).spawn();
+                    return;
+                }
+                data_dir.join("logs")
+            }
+            "packages" => data_dir.join("packages"),
+            _ => data_dir.to_path_buf(),
+        };
+        let _ = fs::create_dir_all(&resolved);
+        let _ = Command::new("open").arg(&resolved).spawn();
+        return;
+    }
+
+    if cmd == "notify" {
+        #[cfg(target_os = "macos")]
+        {
+            let sanitize = |s: String| -> String {
+                s.replace('\\', "")
+                    .replace('"', "'")
+                    .replace(['\r', '\n'], " ")
+                    .chars()
+                    .take(180)
+                    .collect()
+            };
+            let title = sanitize(extract_json_string(raw_json, "title").unwrap_or_else(|| "JackYun Desktop".to_string()));
+            let subtitle = sanitize(extract_json_string(raw_json, "subtitle").unwrap_or_default());
+            let body = sanitize(extract_json_string(raw_json, "body").unwrap_or_default());
+            if !body.is_empty() {
+                let script = if subtitle.is_empty() {
+                    format!("display notification \"{body}\" with title \"{title}\"")
+                } else {
+                    format!("display notification \"{body}\" with title \"{title}\" subtitle \"{subtitle}\"")
+                };
+                thread::spawn(move || {
+                    let _ = Command::new("/usr/bin/osascript").args(["-e", &script]).output();
+                });
+            }
+        }
+        return;
+    }
+
+    if cmd == "focus_main" {
+        let next_path = extract_json_string(raw_json, "path");
+        if let Some(win) = handle.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            if let Some(p) = next_path {
+                if p.starts_with('/') && !p.starts_with("//") {
+                    let escaped = p.replace('\\', "\\\\").replace('\'', "\\'");
+                    let _ = win.eval(&format!("if (window.location.pathname + window.location.search !== '{escaped}') window.location.href = '{escaped}';"));
+                }
+            }
+        }
+        return;
+    }
+
+    let id = match extract_json_string(raw_json, "id") {
+        Some(v) if !v.is_empty() && v != "main" => v,
+        _ => return,
+    };
+
+    if cmd == "close" {
+        if let Some(win) = handle.get_webview_window(&id) {
+            let _ = win.close();
+        }
+        return;
+    }
+
+    if cmd == "toggle" {
+        if let Some(win) = handle.get_webview_window(&id) {
+            let _ = win.close();
+            return;
+        }
+    }
+
+    let center_top = |win: &tauri::WebviewWindow, w: f64| {
+        if let Ok(Some(monitor)) = win.current_monitor().or_else(|_| handle.primary_monitor()) {
+            let scale = monitor.scale_factor();
+            let area = monitor.work_area();
+            let area_x = area.position.x as f64 / scale;
+            let area_y = area.position.y as f64 / scale;
+            let area_w = area.size.width as f64 / scale;
+            let x = area_x + ((area_w - w) / 2.0).max(0.0);
+            let y = area_y + 4.0;
+            let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
+        }
+    };
+
+    let is_island = id == "float-timetable";
+    let min_width = if is_island { 56.0 } else { 240.0 };
+
+    if cmd == "resize" {
+        let width = extract_json_f64(raw_json, "width").unwrap_or(396.0).clamp(min_width, 1400.0);
+        let height = extract_json_f64(raw_json, "height").unwrap_or(60.0).clamp(52.0, 900.0);
+        if let Some(win) = handle.get_webview_window(&id) {
+            let next_origin = if is_island {
+                match (win.current_monitor(), win.outer_position(), win.outer_size()) {
+                    (Ok(Some(monitor)), Ok(origin), Ok(old)) => {
+                        let scale = monitor.scale_factor();
+                        let area = monitor.work_area();
+                        let w = (width * scale).round() as i32;
+                        let h = (height * scale).round() as i32;
+                        let right = area.position.x + area.size.width as i32;
+                        let bottom = area.position.y + area.size.height as i32;
+                        let center_x = origin.x + old.width as i32 / 2;
+                        let on_bottom = origin.y + old.height as i32 / 2 >= area.position.y + area.size.height as i32 / 2;
+                        let x = center_x - w / 2;
+                        let y = if on_bottom { origin.y + old.height as i32 - h } else { origin.y };
+                        Some(tauri::PhysicalPosition {
+                            x: x.clamp(area.position.x, (right - w).max(area.position.x)),
+                            y: y.clamp(area.position.y, (bottom - h).max(area.position.y)),
+                        })
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
+            if let Some(origin) = next_origin {
+                let _ = win.set_position(tauri::Position::Physical(origin));
+            }
+        }
+        return;
+    }
+
+    if cmd == "open" || cmd == "toggle" {
+        let path = extract_json_string(raw_json, "path").unwrap_or_else(|| "/float/timetable".to_string());
+        let safe_path = if path.starts_with('/') && !path.starts_with("//") {
+            path
+        } else {
+            "/float/timetable".to_string()
+        };
+        let title = extract_json_string(raw_json, "title").unwrap_or_else(|| "JackYun Float".to_string());
+        let width = extract_json_f64(raw_json, "width").unwrap_or(360.0).clamp(min_width, 1400.0);
+        let height = extract_json_f64(raw_json, "height").unwrap_or(240.0).clamp(52.0, 900.0);
+        let always_on_top = extract_json_bool(raw_json, "alwaysOnTop").unwrap_or(true);
+        let all_workspaces = extract_json_bool(raw_json, "visibleOnAllWorkspaces").unwrap_or(true);
+        let resizable = extract_json_bool(raw_json, "resizable").unwrap_or(true);
+        let decorations = extract_json_bool(raw_json, "decorations").unwrap_or(true);
+        let position_mode = extract_json_string(raw_json, "position").unwrap_or_default();
+
+        if let Some(existing) = handle.get_webview_window(&id) {
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_always_on_top(always_on_top);
+            let _ = existing.set_visible_on_all_workspaces(all_workspaces);
+            if position_mode == "top-center" {
+                center_top(&existing, width);
+            }
+            if !is_island { let _ = existing.set_focus(); }
+            let escaped = safe_path.replace('\\', "\\\\").replace('\'', "\\'");
+            let _ = existing.eval(&format!(
+                "if (window.location.pathname + window.location.search !== '{escaped}') window.location.href = '{escaped}';"
+            ));
+            return;
+        }
+
+        let bootstrap_url = format!(
+            "http://{address}/__desktop_bootstrap?token={secret}&next={}",
+            encode_uri_component(&safe_path)
+        );
+        let parsed_url = match bootstrap_url.parse() {
+            Ok(u) => u,
+            Err(err) => {
+                log_line(data_dir, "ERROR", &format!("Invalid floating window URL: {err}"));
+                return;
+            }
+        };
+
+        let nav_log_dir = data_dir.to_path_buf();
+        let mut builder = WebviewWindowBuilder::new(handle, &id, WebviewUrl::External(parsed_url))
+            .title(&title)
+            .inner_size(width, height)
+            .min_inner_size(if is_island { 56.0 } else { 220.0 }, 52.0)
+            .focused(!is_island)
+            .transparent(is_island)
+            .shadow(!is_island)
+            .always_on_top(always_on_top)
+            .visible_on_all_workspaces(all_workspaces)
+            .decorations(decorations)
+            .resizable(resizable)
+            .minimizable(false)
+            .maximizable(false)
+            .on_navigation(move |url| {
+                if url.scheme() == "about" || url.scheme() == "blob" || url.scheme() == "data" {
+                    return true;
+                }
+                if url.scheme() == "http"
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port() == Some(PORT)
+                {
+                    return true;
+                }
+                if url.scheme() == "https" {
+                    log_line(&nav_log_dir, "INFO", &format!("Opening external link from float window: {}", url.as_str()));
+                    let _ = Command::new("open").arg(url.as_str()).spawn();
+                }
+                false
+            });
+
+        if position_mode == "top-center" {
+            if let Ok(Some(monitor)) = handle.primary_monitor() {
+                let scale = monitor.scale_factor();
+                let area = monitor.work_area();
+                let area_x = area.position.x as f64 / scale;
+                let area_y = area.position.y as f64 / scale;
+                let area_w = area.size.width as f64 / scale;
+                let x = area_x + ((area_w - width) / 2.0).max(0.0);
+                builder = builder.position(x, area_y + 4.0);
+            }
+        }
+
+        if position_mode == "bottom-right" {
+            if let Ok(Some(monitor)) = handle.primary_monitor() {
+                let area = monitor.work_area();
+                let scale = monitor.scale_factor();
+                let x = (area.position.x as f64 + area.size.width as f64) / scale - width - 16.0;
+                let y = (area.position.y as f64 + area.size.height as f64) / scale - height - 16.0;
+                builder = builder.position(x, y);
+            }
+        }
+
+        match builder.build() {
+            Ok(win) => {
+                let _ = win.set_always_on_top(always_on_top);
+                let _ = win.set_visible_on_all_workspaces(all_workspaces);
+                if position_mode == "top-center" {
+                    center_top(&win, width);
+                }
+                log_line(data_dir, "INFO", &format!("Opened native floating window: {id} ({safe_path})"));
+            }
+            Err(err) => {
+                log_line(data_dir, "ERROR", &format!("Failed to open floating window {id}: {err}"));
+            }
+        }
+    }
+}
+
 fn bundled_launch(bundled_dir: &Path, rollback_notice: String) -> PortalLaunch {
     PortalLaunch {
         dir: bundled_dir.to_path_buf(),
@@ -151,6 +520,7 @@ fn spawn_and_wait(
     secret: &str,
     data_dir: &Path,
     restart_tx: mpsc::Sender<()>,
+    cmd_tx: mpsc::Sender<String>,
 ) -> Result<Child, String> {
     log_line(data_dir, "INFO", &format!("Starting portal ({})", launch.source));
     let mut child = Command::new(runtime)
@@ -200,6 +570,10 @@ fn spawn_and_wait(
                     log_line(&log_dir_stdout, "INFO", "Portal requested hot restart");
                     let _ = restart_tx.send(());
                 }
+                Ok(line) if line.starts_with("JACKYUN_DESKTOP_CMD:") => {
+                    let payload = line["JACKYUN_DESKTOP_CMD:".len()..].to_string();
+                    let _ = cmd_tx.send(payload);
+                }
                 Ok(_) => (),
                 Err(_) => break,
             }
@@ -245,20 +619,21 @@ fn start_portal_with_fallback(
     secret: &str,
     data_dir: &Path,
     restart_tx: mpsc::Sender<()>,
+    cmd_tx: mpsc::Sender<String>,
 ) -> Result<Child, String> {
     let launch = resolve_portal(runtime, control, data_dir, bundled_dir);
-    match spawn_and_wait(runtime, guard, &launch, secret, data_dir, restart_tx.clone()) {
+    match spawn_and_wait(runtime, guard, &launch, secret, data_dir, restart_tx.clone(), cmd_tx.clone()) {
         Ok(child) => Ok(child),
         Err(first_err) if launch.source != "bundled" => {
             let fallback = rollback_portal(runtime, control, data_dir, bundled_dir, &launch.source);
-            match spawn_and_wait(runtime, guard, &fallback, secret, data_dir, restart_tx.clone()) {
+            match spawn_and_wait(runtime, guard, &fallback, secret, data_dir, restart_tx.clone(), cmd_tx.clone()) {
                 Ok(child) => Ok(child),
                 Err(_) if fallback.source != "bundled" => {
                     let bundled = bundled_launch(
                         bundled_dir,
                         format!("更新包 {} 与上一版本均启动失败，已回退到内置版本。", launch.source),
                     );
-                    spawn_and_wait(runtime, guard, &bundled, secret, data_dir, restart_tx)
+                    spawn_and_wait(runtime, guard, &bundled, secret, data_dir, restart_tx, cmd_tx)
                 }
                 Err(err) => Err(format!("{first_err}; rollback also failed: {err}")),
             }
@@ -290,15 +665,11 @@ fn show_diagnostic_window(app: &tauri::App, title: &str, detail: &str, data_dir:
         escape_html(&log_path.display().to_string()),
         PORT
     );
-    let encoded: String = html
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect();
-    let url = format!("data:text/html;charset=utf-8,{encoded}");
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+    let diag_path = data_dir.join("logs").join("startup-diagnostic.html");
+    let _ = fs::create_dir_all(data_dir.join("logs"));
+    let _ = fs::write(&diag_path, &html);
+    let file_url = format!("file://{}", diag_path.display());
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(file_url.parse()?))
         .title("JackYun Desktop · 启动诊断")
         .inner_size(760.0, 520.0)
         .build()?;
@@ -334,6 +705,29 @@ fn main() {
             let runtime = resources.join("runtime").join("node");
 
             let (restart_tx, restart_rx) = mpsc::channel::<()>();
+            let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
+
+            // Native floating window command dispatcher
+            let cmd_handle = app.handle().clone();
+            let cmd_address = address.clone();
+            let cmd_secret = secret.clone();
+            let cmd_data_dir = data_dir.clone();
+            let cmd_shutdown = Arc::clone(&shutting_down_setup);
+            thread::spawn(move || {
+                while let Ok(payload) = cmd_rx.recv() {
+                    if cmd_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let h = cmd_handle.clone();
+                    let addr = cmd_address.clone();
+                    let sec = cmd_secret.clone();
+                    let ddir = cmd_data_dir.clone();
+                    let _ = cmd_handle.run_on_main_thread(move || {
+                        handle_window_command(&h, &payload, &addr, &sec, &ddir);
+                    });
+                }
+            });
+
             let child = match start_portal_with_fallback(
                 &runtime,
                 &guard,
@@ -342,6 +736,7 @@ fn main() {
                 &secret,
                 &data_dir,
                 restart_tx.clone(),
+                cmd_tx.clone(),
             ) {
                 Ok(child) => child,
                 Err(err) => {
@@ -355,15 +750,25 @@ fn main() {
 
             let url = format!("http://{address}/__desktop_bootstrap?token={secret}");
             let nav_log_dir = data_dir.clone();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+            let mut main_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("JackYun Desktop")
-                .inner_size(1360.0, 880.0)
+                .inner_size(1380.0, 880.0)
                 .min_inner_size(1040.0, 680.0)
-                .center()
+                .center();
+            #[cfg(target_os = "macos")]
+            {
+                main_builder = main_builder
+                    .title_bar_style(TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+            main_builder
                 .on_navigation(move |url| {
+                    if url.scheme() == "about" || url.scheme() == "blob" || url.scheme() == "data" {
+                        return true;
+                    }
                     if url.scheme() == "http"
-                        && url.host_str() == Some("127.0.0.1")
-                        && url.port() == Some(PORT)
+                        && (url.host_str() == Some("127.0.0.1") || url.host_str() == Some("localhost"))
+                        && (url.port() == Some(PORT) || url.port() == Some(3080))
                     {
                         return true;
                     }
@@ -374,6 +779,207 @@ fn main() {
                     false
                 })
                 .build()?;
+
+            // Native macOS Application Menu Bar with real native keyboard shortcuts
+            let nav_dashboard = MenuItemBuilder::with_id("nav_dashboard", "今日工作台").accelerator("CmdOrCtrl+1").build(app)?;
+            let nav_ai = MenuItemBuilder::with_id("nav_ai", "JackYun AI Studio").accelerator("CmdOrCtrl+2").build(app)?;
+            let nav_focus = MenuItemBuilder::with_id("nav_focus", "课表与专注中心").accelerator("CmdOrCtrl+3").build(app)?;
+            let nav_schedule = MenuItemBuilder::with_id("nav_schedule", "日程与 CUE 错题库").accelerator("CmdOrCtrl+4").build(app)?;
+            let nav_plugins = MenuItemBuilder::with_id("nav_plugins", "插件与微内核中心").accelerator("CmdOrCtrl+5").build(app)?;
+            let nav_tasks = MenuItemBuilder::with_id("nav_tasks", "任务工作台").accelerator("CmdOrCtrl+6").build(app)?;
+            let nav_notes = MenuItemBuilder::with_id("nav_notes", "本地笔记库").accelerator("CmdOrCtrl+7").build(app)?;
+            let nav_settings = MenuItemBuilder::with_id("nav_settings", "偏好设置与系统诊断…").accelerator("CmdOrCtrl+,").build(app)?;
+            let open_data_dir = MenuItemBuilder::with_id("open_data_dir", "在 Finder 中打开数据目录").build(app)?;
+            let open_logs_dir = MenuItemBuilder::with_id("open_logs_dir", "查看运行日志").build(app)?;
+
+            let new_workspace_win = MenuItemBuilder::with_id("new_workspace_win", "新建工作台窗口").accelerator("CmdOrCtrl+N").build(app)?;
+            let float_timetable = MenuItemBuilder::with_id("float_timetable", "显示 / 隐藏课表灵动岛").accelerator("CmdOrCtrl+Shift+T").build(app)?;
+            let float_ai_quick = MenuItemBuilder::with_id("float_ai_quick", "AI 悬浮快问窗").accelerator("CmdOrCtrl+Shift+A").build(app)?;
+            let float_guard = MenuItemBuilder::with_id("float_guard", "弹出专注守护窗").accelerator("CmdOrCtrl+Shift+F").build(app)?;
+            let float_pomo = MenuItemBuilder::with_id("float_pomo", "弹出悬浮番茄钟").accelerator("CmdOrCtrl+Shift+O").build(app)?;
+            let open_privacy = MenuItemBuilder::with_id("open_privacy", "打开 macOS 辅助功能权限…").build(app)?;
+            let reload_win = MenuItemBuilder::with_id("reload_win", "重新加载当前页面").accelerator("CmdOrCtrl+R").build(app)?;
+
+            let app_menu = SubmenuBuilder::new(app, "JackYun Desktop")
+                .item(&nav_settings)
+                .item(&open_data_dir)
+                .item(&open_logs_dir)
+                .separator()
+                .item(&PredefinedMenuItem::hide(app, Some("隐藏 JackYun Desktop"))?)
+                .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+                .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+                .separator()
+                .item(&PredefinedMenuItem::quit(app, Some("退出 JackYun Desktop"))?)
+                .build()?;
+
+            let workspace_menu = SubmenuBuilder::new(app, "工作台")
+                .item(&nav_dashboard)
+                .item(&nav_ai)
+                .item(&nav_focus)
+                .item(&nav_schedule)
+                .item(&nav_plugins)
+                .item(&nav_tasks)
+                .item(&nav_notes)
+                .separator()
+                .item(&new_workspace_win)
+                .item(&reload_win)
+                .build()?;
+
+            let focus_menu = SubmenuBuilder::new(app, "专注与悬浮窗")
+                .item(&float_timetable)
+                .item(&float_ai_quick)
+                .item(&float_guard)
+                .item(&float_pomo)
+                .separator()
+                .item(&open_privacy)
+                .build()?;
+
+            let edit_menu = SubmenuBuilder::new(app, "编辑")
+                .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+                .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+                .separator()
+                .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+                .item(&PredefinedMenuItem::copy(app, Some("拷贝"))?)
+                .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+                .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+                .build()?;
+
+            let window_menu = SubmenuBuilder::new(app, "窗口")
+                .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+                .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+                .item(&PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?)
+                .build()?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&app_menu)
+                .item(&workspace_menu)
+                .item(&focus_menu)
+                .item(&edit_menu)
+                .item(&window_menu)
+                .build()?;
+            app.set_menu(menu)?;
+
+            let menu_addr = address.clone();
+            let menu_sec = secret.clone();
+            let menu_ddir = data_dir.clone();
+            app.on_menu_event(move |handle, event| {
+                let id = event.id().as_ref();
+                let nav_target = match id {
+                    "nav_dashboard" => Some("/dashboard"),
+                    "nav_ai" => Some("/ai"),
+                    "nav_focus" => Some("/focus"),
+                    "nav_schedule" => Some("/schedule"),
+                    "nav_plugins" => Some("/plugins"),
+                    "nav_tasks" => Some("/study/tasks"),
+                    "nav_notes" => Some("/notes"),
+                    "nav_settings" => Some("/settings"),
+                    _ => None,
+                };
+                if let Some(route) = nav_target {
+                    if let Some(win) = handle.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                        let _ = win.eval(&format!("window.location.href = '{route}';"));
+                    }
+                    return;
+                }
+                match id {
+                    "reload_win" => {
+                        if let Some(win) = handle.get_webview_window("main") {
+                            let _ = win.eval("window.location.reload();");
+                        }
+                    }
+                    "new_workspace_win" => {
+                        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() % 100000).unwrap_or(1);
+                        let payload = format!(r#"{{"cmd":"open","id":"win-menu-{ts}","title":"JackYun Desktop","path":"/dashboard","width":1280,"height":840,"alwaysOnTop":false,"visibleOnAllWorkspaces":false,"resizable":true,"decorations":true}}"#);
+                        handle_window_command(handle, &payload, &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "float_timetable" => {
+                        let payload = r#"{"cmd":"toggle","id":"float-timetable","title":"JackYun · 课表灵动岛","path":"/float/timetable","width":396,"height":60,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":false,"decorations":false,"position":"top-center"}"#;
+                        handle_window_command(handle, payload, &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "float_ai_quick" => {
+                        let payload = r#"{"cmd":"toggle","id":"float-ai-quick","title":"JackYun · AI 悬浮快问","path":"/float/ai-quick","width":430,"height":600,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":true,"decorations":true}"#;
+                        handle_window_command(handle, payload, &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "float_guard" => {
+                        let payload = r#"{"cmd":"toggle","id":"float-focus-guard","title":"JackYun · 专注守护","path":"/float/focus-guard","width":390,"height":300,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":true}"#;
+                        handle_window_command(handle, payload, &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "float_pomo" => {
+                        let payload = r#"{"cmd":"toggle","id":"float-pomodoro","title":"JackYun · 悬浮番茄钟","path":"/float/plugin?id=pomodoro-focus","width":344,"height":400,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":true}"#;
+                        handle_window_command(handle, payload, &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "open_data_dir" => {
+                        handle_window_command(handle, r#"{"cmd":"reveal_path","target":"data"}"# , &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "open_logs_dir" => {
+                        handle_window_command(handle, r#"{"cmd":"reveal_path","target":"logs"}"# , &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "open_privacy" => {
+                        let _ = Command::new("open")
+                            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                            .spawn();
+                    }
+                    _ => {}
+                }
+            });
+
+            // Native macOS frontmost app watcher for Focus Shield (authenticated with desktop session secret)
+            #[cfg(target_os = "macos")]
+            {
+                let watcher_shutdown = Arc::clone(&shutting_down_setup);
+                let watcher_addr = address.clone();
+                let watcher_secret = secret.clone();
+                thread::spawn(move || {
+                    loop {
+                        if watcher_shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_secs(2));
+                        if watcher_shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let front_out = Command::new("/usr/bin/lsappinfo").arg("front").output();
+                        let asn = match front_out {
+                            Ok(o) if o.status.success() => {
+                                String::from_utf8_lossy(&o.stdout).trim().to_string()
+                            }
+                            _ => continue,
+                        };
+                        if asn.is_empty() {
+                            continue;
+                        }
+                        let info_out = Command::new("/usr/bin/lsappinfo")
+                            .args(["info", "-only", "name", "-app", &asn])
+                            .output();
+                        let app_name = match info_out {
+                            Ok(o) if o.status.success() => {
+                                let raw = String::from_utf8_lossy(&o.stdout);
+                                raw.split('"').nth(1).unwrap_or("").trim().to_string()
+                            }
+                            _ => continue,
+                        };
+                        if app_name.is_empty() {
+                            continue;
+                        }
+                        let escaped = app_name.replace('\\', "\\\\").replace('"', "\\\"");
+                        let body = format!("{{\"appName\":\"{escaped}\",\"mode\":\"enforce\"}}");
+                        if let Ok(mut stream) = TcpStream::connect(&watcher_addr) {
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                            let req = format!(
+                                "POST /__desktop/v1/focus/public-check HTTP/1.1\r\nHost: {watcher_addr}\r\nX-JackYun-Desktop-Token: {watcher_secret}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(req.as_bytes());
+                            let mut sink = [0u8; 256];
+                            let _ = stream.read(&mut sink);
+                        }
+                    }
+                });
+            }
 
             // Supervisor thread: handles both explicit hot-restart requests and unexpected runtime crash recovery.
             let handle = app.handle().clone();
@@ -446,6 +1052,7 @@ fn main() {
                         &supervisor_secret,
                         &supervisor_data_dir,
                         restart_tx.clone(),
+                        cmd_tx.clone(),
                     ) {
                         Ok(new_child) => {
                             if let Some(portal) = handle.try_state::<Portal>() {
@@ -453,8 +1060,12 @@ fn main() {
                                     *guard_child = Some(new_child);
                                 }
                             }
-                            if let Some(window) = handle.get_webview_window("main") {
-                                let _ = window.eval("window.location.reload()");
+                            for (_label, window) in handle.webview_windows() {
+                                let sec = supervisor_secret.clone();
+                                let addr = supervisor_address.clone();
+                                let _ = window.eval(&format!(
+                                    "window.location.replace('http://{addr}/__desktop_bootstrap?token={sec}&next=' + encodeURIComponent(window.location.pathname + window.location.search))"
+                                ));
                             }
                         }
                         Err(err) => {
