@@ -12,7 +12,7 @@
 
 ---
 
-- **当前桌面端版本**：`v0.4.1`（版本单一真源：[releases.json](./releases.json)）
+- **当前桌面端版本**：`v0.4.2`（版本单一真源：[releases.json](./releases.json)）
 - **Portal 基线版本**：`jackyun-portal` `v3.86.2`（上游固定提交见 [website-version.json](./website-version.json)）
 - **更新日志**：面向用户的通俗亮点见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) · 面向开发者的技术变更见 [CHANGELOG.md](./CHANGELOG.md)
 - **开发进度与架构**：[PROGRESS.md](./PROGRESS.md) · [docs/architecture.md](./docs/architecture.md) · [docs/version-management.md](./docs/version-management.md)

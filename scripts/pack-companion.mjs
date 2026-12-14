@@ -63,6 +63,10 @@ const release = existsSync(releaseJsonPath)
   : { product: 'JackYun Companion' };
 
 const today = new Date().toISOString().slice(0, 10);
+release.version = version;
+release.status = 'published';
+release.releaseZip = `/downloads/${zipName}`;
+release.zipSha256 = sha256;
 release.previewVersion = version;
 release.previewZip = `/downloads/${zipName}`;
 release.previewZipSha256 = sha256;

@@ -2,9 +2,31 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.1`
+- **Current Desktop Version**: `v0.4.2`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-14
+
+## [v0.4.2] - 2026-12-14
+
+### 全链路原子 .app 自更新、版本体系对齐、组件性能优化与 CSP 安全收紧
+
+实现 SHA256SUMS.txt 自动校验绑定与 macOS .app 同盘原子替换/健康检查回退，将 Portal 热更新包版本号与桌面版本联动（3.86.2-desktop.0.4.2），统一 Companion v2.5.0 发布清单，拆分高危超大组件并收紧 Tauri CSP 策略。
+
+#### Added
+- src/remote-updater.cjs 与 src/package-api.cjs 新增 parseSha256Sums、SHA256SUMS.txt 自动绑定与 stageAndApplyCoreAppUpdate（action: 'core-self-update'），支持 .app.tar.gz 同盘兄弟目录原子交换、/api/health 启动健康检查与失败自动回退。
+- 新增 scripts/build-dmg.mjs（npm run pack:dmg）生成 1320×880 Retina 背景、Finder 自动精排与「首次无法打开修复.command」，新增 scripts/pack-companion.mjs（npm run pack:companion）与 scripts/run-e2e.mjs（npm run test:e2e）。
+- 新增 overlays/desktop-tasks-quick-add.tsx（React.memo 独立任务快速添加）、overlays/desktop-ai-workspace-utils.tsx、overlays/companion-extension/vpn-diagnostics.mjs（从 background.js 拆出 733 行 VPN 诊断引擎）、overlays/desktop-exam-timer.tsx 与 src/tts-api.cjs（Edge Neural TTS 后端代理）。
+- 新增 tests/atomic-updater.test.mjs 与 tests/adblock-engine.test.mjs 单元测试。
+
+#### Changed
+- scripts/pack-portal.mjs、src/package-store.cjs 与 src/remote-updater.cjs 支持带桌面后缀的 Portal 版本号（3.86.2-desktop.0.4.2），彻底避免 overlays 改动与基线版本号冲突。
+- scripts/pack-companion.mjs 将 companion-release.json 主 version 统一为 2.5.0（status: 'published'），消除 1.1.0 / 2.5.0 双版本口径混杂。
+- scripts/prepare-portal.mjs 打包桌面端内置 public/downloads/ 时仅保留当前最新 Companion ZIP 与清单，内置下载目录由 12 MB 瘦身至 187 KB。
+- src-tauri/tauri.conf.json 将 security.csp 从 null 收紧为显式白名单策略（锁定 127.0.0.1:45817、Tauri IPC/Asset、Whisper WASM Worker 及 object-src 'none'）。
+
+#### Fixed
+- 修复退出时 sendBeacon 未确认即标记同步（desktop-schedule-sql-bridge.ts）、HTTP sync 未带 expectedSourceHash 覆盖（learning-db.cjs / sql-api.cjs）、Companion 原图误判跳过（cue-image-store.cjs / desktop-inbox-page.tsx）及非严格考试超时总时长溢出（desktop-practice-timer.js）。
+- 修复 4 项单测回归：companion-inbox.test.mjs 与 companion-seiue-bridge.test.mjs 多行 ESM import / 多监听器兼容、desktop-i18n-pack.json 补齐 72 条英文译文、desktop-legacy-theme.js 默认浅色回退。
 
 ## [v0.4.1] - 2026-12-14
 
@@ -13,7 +35,7 @@
 新增桌面端批量编号与 AI 识图 CUE 图片导入器，建立按硬件与场景自动分级的本地 Whisper 路由及内存释放机制，并整合 AI 工作台套件与 Companion v2.5.0 本地互通。
 
 #### Added
-- 新增 overlays/desktop-cue-batch-images.tsx 并在 CueManagerDialog（schedule-control.tsx）接入入口：支持学科/单元筛选、1-based 编号对照表一键复制、按文件名编号/CUE ID/关键词零 AI 成本自动归类，以及按需调用视觉/文本大模型批量匹配并写入 POST /__desktop/v1/cue-images。
+- 新增 overlays/desktop-cue-batch-images.tsx 批量/AI 识图配图导入器：支持学科/单元筛选、1-based 编号对照表一键复制、按文件名编号/CUE ID/关键词零 AI 成本自动归类，以及按需调用视觉/文本大模型批量匹配并写入 POST /__desktop/v1/cue-images。
 - overlays/desktop-local-whisper-stt.ts 新增 onnx-community/whisper-large-v3-turbo 与 whisper-medium，并实现按设备核心数/内存与场景（fast / accurate）自动路由的 resolveSmartWhisperModel 与全局持久化（jackyun_whisper_model，默认 auto）。
 - AI 工作台整合画布（desktop-ai-canvas.tsx）、知识库 RAG / 角色市场 / 实时语音（desktop-ai-chatgpt-suite.tsx）、长期记忆与多模型竞技场（desktop-ai-power-tools.tsx、src/ai-memory-store.cjs、src/ai-persona-store.cjs）。
 

@@ -35,7 +35,7 @@ function parseSha256Sums(text) {
 }
 
 function extractPortalAssetVersion(name) {
-  const m = String(name || '').match(/^jackyun-portal-v?(\d+\.\d+\.\d+)\.tar\.gz$/i);
+  const m = String(name || '').match(/^jackyun-portal-v?(\d+\.\d+\.\d+(?:-desktop\.\d+\.\d+\.\d+)?)\.tar\.gz$/i);
   return m ? m[1] : null;
 }
 
@@ -153,7 +153,7 @@ async function checkGitHubRelease(options = {}) {
     const latestPortalAsset = portalAssets.find((a) => Boolean(a.sha256)) || portalAssets[0] || null;
     const portalUpdateAvailable = Boolean(
       latestPortalAsset?.version &&
-        /^\d+\.\d+\.\d+$/.test(String(currentPortalVersion || '')) &&
+        /^\d+\.\d+\.\d+(?:-desktop\.\d+\.\d+\.\d+)?$/.test(String(currentPortalVersion || '')) &&
         compareSemver(latestPortalAsset.version, currentPortalVersion) > 0,
     );
     const recommendedAction = coreUpdateAvailable && atomicCoreAsset

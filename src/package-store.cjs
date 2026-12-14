@@ -21,18 +21,31 @@ function loadDesktopCoreVersion() {
 
 const DESKTOP_CORE_VERSION = loadDesktopCoreVersion();
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
-const validVersion = /^\d+\.\d+\.\d+$/;
+const validVersion = /^\d+\.\d+\.\d+(?:-desktop\.\d+\.\d+\.\d+)?$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
 const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command', 'backend']);
 const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm', 'native-backend', 'island-live', 'notes-vault', 'notifications']);
 const validBackendRuntimes = new Set(['node', 'python3', 'binary', 'java', 'dotnet']);
 
+function parseSemverParts(v) {
+  const [base, suffix] = String(v || '').split('-desktop.');
+  const b = base.split('.').map(Number);
+  const s = suffix ? suffix.split('.').map(Number) : null;
+  return { b, s };
+}
+
 function compareSemver(a, b) {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
   for (let i = 0; i < 3; i += 1) {
-    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    if (pa.b[i] !== pb.b[i]) return pa.b[i] > pb.b[i] ? 1 : -1;
+  }
+  if (!pa.s && !pb.s) return 0;
+  if (pa.s && !pb.s) return 1;
+  if (!pa.s && pb.s) return -1;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa.s[i] !== pb.s[i]) return pa.s[i] > pb.s[i] ? 1 : -1;
   }
   return 0;
 }
