@@ -221,6 +221,12 @@
       )]
         .filter(enabledControl).at(-1) || null;
     }
+    if (host === 'gemini.google.com') {
+      return [...document.querySelectorAll(
+        'button.send-button, button.send-icon, button[aria-label*="Send message" i], button[aria-label="Send" i], button[aria-label="发送"], .send-button-container button',
+      )]
+        .filter(enabledControl).at(-1) || null;
+    }
     if (host === 'chat.deepseek.com') {
       return controls.filter((control) => enabledControl(control) && control.matches('.ds-button--primary[role="button"]')).at(-1) || null;
     }
@@ -260,9 +266,11 @@
     const selectors = [
       '#pending-conversation-input', '[data-composer-input] textarea', '[data-composer-body] textarea',
       '[data-composer-input] [contenteditable="true"]',
+      '.initial-input-area-container textarea', 'rich-textarea .ql-editor[contenteditable="true"]',
+      'rich-textarea div[contenteditable="true"]',
       '#prompt-textarea', 'textarea[data-testid*="composer"]', 'textarea[placeholder]',
       'div[contenteditable="true"][role="textbox"]', 'div[contenteditable="true"][data-lexical-editor="true"]',
-      'rich-textarea div[contenteditable="true"]', 'textarea', 'div[contenteditable="true"]',
+      'textarea', 'div[contenteditable="true"]',
     ];
     for (const selector of selectors) {
       const element = [...document.querySelectorAll(selector)].find((item) => item.getClientRects().length && !item.closest('[aria-hidden="true"]'));
@@ -275,7 +283,7 @@
     const selectors = {
       'chatgpt.com': '[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], [data-turn-role="assistant"] .markdown, [data-turn-role="assistant"], article[data-turn="assistant"] .markdown, article[data-turn="assistant"]',
       'claude.ai': '[data-is-streaming="false"], .font-claude-response',
-      'gemini.google.com': 'message-content .markdown, message-content',
+      'gemini.google.com': 'message-content .markdown, model-response .markdown, .model-response-text .markdown, message-content',
       'chat.deepseek.com': '.ds-markdown',
       'chat.qwen.ai': '.qwen-markdown, [class*="response-content"]',
       'perplexity.ai': '[data-testid="answer"] .prose, [data-testid="answer"]',
@@ -320,7 +328,7 @@
   }
 
   function generationBusy() {
-    if (document.querySelector('[data-is-streaming="true"], [data-thread-streaming="true"], [data-testid="stop-button"], [data-composer-trailing-controls] button[aria-label*="Stop" i]')) {
+    if (document.querySelector('[data-is-streaming="true"], [data-thread-streaming="true"], [data-testid="stop-button"], [data-composer-trailing-controls] button[aria-label*="Stop" i], button.stop, .stop-icon, mat-icon[data-mat-icon-name="stop"]')) {
       return true;
     }
     return [...document.querySelectorAll('button')].some((button) => {
@@ -389,7 +397,7 @@
     if (host === 'chatgpt.com') {
       trigger = chatGptModelTrigger();
     } else if (host === 'gemini.google.com') {
-      trigger = document.querySelector('[data-test-id="bard-mode-menu-button"], button[aria-label^="Open mode picker"]');
+      trigger = document.querySelector('[data-test-id="bard-mode-menu-button"], [data-test-id*="mode-picker"], bard-mode-switcher button, button[aria-label^="Open mode picker"]');
     } else {
       trigger = [...document.querySelectorAll('button, [role="button"]')].find((button) => visible(button) && /(model|模型|模式)/i.test(`${button.getAttribute('aria-label') || ''} ${button.textContent || ''}`)) || null;
     }
