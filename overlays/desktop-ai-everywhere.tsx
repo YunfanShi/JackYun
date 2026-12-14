@@ -1,0 +1,2420 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { usePathname, useRouter } from 'next/navigation';
+import { useLanguage } from '@/components/language-provider';
+import { readAiStream } from '@/lib/ai-stream';
+import MarkdownRenderer from '@/components/modules/markdown-renderer';
+import { AiProgressBar, useSmoothAiProgress } from '@/components/ui/ai-progress-bar';
+import { useDesktopLiveActivity } from '@/lib/desktop-live-activities';
+import { getSavedBuiltinWhisperModel, transcribeWithBuiltinWhisper } from '@/lib/learning/local-whisper-stt';
+import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
+import { speakWithConfig, stopSpeaking } from '@/lib/tts-config';
+import {
+  DESKTOP_AI_CONTEXT_EVENT,
+  normalizeScopeKey,
+  resolvePageAiProfile,
+  resolveScopeQuickChips,
+  shouldResetAiThread,
+  type DesktopAiContextDetail,
+  type DesktopAiContextKind,
+} from '@/lib/desktop-ai-context';
+
+export const OPEN_DESKTOP_AI_WIDGET_EVENT = 'jackyun-desktop-ai-ask';
+
+export interface DesktopAiAskDetail {
+  prompt?: string;
+  context?: string;
+  contextLabel?: string;
+  autoSend?: boolean;
+  mode?: 'ask' | 'explain' | 'cue' | 'practice' | 'summary';
+  scopeKey?: string;
+  kind?: DesktopAiContextKind;
+  subject?: string;
+  unit?: string;
+}
+
+export function dispatchDesktopAiAsk(detail: DesktopAiAskDetail = {}) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<DesktopAiAskDetail>(OPEN_DESKTOP_AI_WIDGET_EVENT, { detail }));
+}
+
+type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
+
+interface LocalModel {
+  id: string;
+  modelSpec: string;
+  providerName: string;
+  loaded?: boolean;
+  visionCapability: 'yes' | 'no' | 'unknown';
+}
+
+interface QuickToolTraceItem {
+  call: { name: string; arguments?: Record<string, unknown> };
+  output: {
+    tool?: string;
+    pendingApproval?: boolean;
+    approvalId?: string;
+    rejected?: boolean;
+    blocked?: boolean;
+    error?: string;
+    message?: string;
+    summary?: string;
+    [key: string]: unknown;
+  };
+  durationMs?: number;
+}
+
+interface QuickMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  quotedText?: string;
+  thinking?: string;
+  images?: Array<{ name: string; dataUrl: string }>;
+  toolTrace?: QuickToolTraceItem[];
+  agentStatus?: string;
+  createdAt: string;
+  contextLabel?: string;
+  status?: 'streaming' | 'done' | 'error' | 'aborted';
+}
+
+interface SelectionPopoverState {
+  text: string;
+  x: number;
+  y: number;
+  placement: 'top' | 'bottom';
+}
+
+function splitThinking(raw: string): { thinking: string; answer: string; inThink: boolean } {
+  if (!raw) return { thinking: '', answer: '', inThink: false };
+  const closeIdx = raw.indexOf('</think>');
+  const openIdx = raw.indexOf('<think>');
+  if (openIdx !== -1 && closeIdx !== -1 && closeIdx > openIdx) {
+    const thinking = raw.slice(openIdx + 7, closeIdx).trim();
+    const answer = (raw.slice(0, openIdx) + raw.slice(closeIdx + 8)).trim();
+    return { thinking, answer, inThink: false };
+  }
+  if (openIdx !== -1 && closeIdx === -1) {
+    return {
+      thinking: raw.slice(openIdx + 7).trim(),
+      answer: raw.slice(0, openIdx).trim(),
+      inThink: true,
+    };
+  }
+  if (closeIdx !== -1) {
+    return {
+      thinking: raw.slice(0, closeIdx).trim(),
+      answer: raw.slice(closeIdx + 8).trim(),
+      inThink: false,
+    };
+  }
+  return { thinking: '', answer: raw, inThink: false };
+}
+
+function captureVisiblePageContext(
+  pathname: string,
+  isEn = false,
+): { label: string; text: string; kind: DesktopAiContextKind; scopeKey: string } {
+  const profile = resolvePageAiProfile(pathname, isEn);
+  const routeScope = normalizeScopeKey(profile.routeKey || `route:${pathname || '/'}`);
+  const baseLabel = profile.label;
+  if (typeof document === 'undefined') {
+    return { label: baseLabel, text: '', kind: 'page', scopeKey: routeScope };
+  }
+
+  // 1. If fullscreen CUE Study Page is active, extract the current card directly
+  const cueStage = document.querySelector<HTMLElement>('[data-cue-study-page]');
+  if (cueStage) {
+    const priority = cueStage.querySelector<HTMLElement>('[data-cue-priority]')?.innerText?.trim() || '';
+    const recall = cueStage.querySelector<HTMLElement>('[data-cue-recall]')?.innerText?.trim()
+      || cueStage.querySelector<HTMLElement>('[data-cue-definition]')?.innerText?.trim()
+      || cueStage.querySelector<HTMLElement>('[aria-label="触屏学习卡片"]')?.innerText?.trim()
+      || '';
+    const snippet = [priority, recall].filter(Boolean).join('\n').slice(0, 1800);
+    if (snippet) {
+      return {
+        label: isEn ? 'Current CUE Card' : '当前 CUE 复习卡片',
+        text: snippet,
+        kind: 'cue',
+        scopeKey: routeScope,
+      };
+    }
+  }
+
+  // 2. Otherwise read the main heading and visible page excerpt
+  const mainEl = document.querySelector<HTMLElement>('[data-portal-main]');
+  const heading = mainEl?.querySelector<HTMLElement>('h1, h2')?.innerText?.trim() || '';
+  const bodySnippet = (mainEl?.innerText || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+  const label = baseLabel || heading || (isEn ? 'Current Page' : '当前页面');
+  const headerLine = heading && heading !== label
+    ? (isEn ? `Current page: ${label} (${heading})` : `当前所在页面：${label}（${heading}）`)
+    : (isEn ? `Current page: ${label}` : `当前所在页面：${label}`);
+  const text = bodySnippet ? `${headerLine}\n${bodySnippet}` : headerLine;
+  return { label, text, kind: 'page', scopeKey: routeScope };
+}
+
+function isEditableElement(node: Node | null): boolean {
+  if (!node) return false;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  if (!el) return false;
+  return Boolean(el.closest('input, textarea, select, [contenteditable="true"], [data-desktop-ai-widget]'));
+}
+
+export default function DesktopAiEverywhere({
+  embedded = false,
+  initialPrompt = '',
+  initialContext = '',
+  initialContextLabel = '',
+}: {
+  embedded?: boolean;
+  initialPrompt?: string;
+  initialContext?: string;
+  initialContextLabel?: string;
+}) {
+  const pathname = usePathname() || '';
+  const router = useRouter();
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const isOnAiPage = !embedded && pathname.startsWith('/ai');
+
+  const [open, setOpen] = useState(embedded);
+  const [widgetVisible, setWidgetVisible] = useState(embedded);
+  useEffect(() => {
+    if (open) {
+      setWidgetVisible(true);
+      return;
+    }
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setWidgetVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setWidgetVisible(false), 160);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+  const [selectionBar, setSelectionBar] = useState<SelectionPopoverState | null>(null);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [selectedModelKey, setSelectedModelKey] = useState('');
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('off');
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelScanFailed, setModelScanFailed] = useState(false);
+  const modelScanPending = useRef(false);
+  const [vaultNotes, setVaultNotes] = useState<Array<{ filename: string; title: string }>>([]);
+  const [notePickerOpen, setNotePickerOpen] = useState(false);
+
+  const [contextText, setContextText] = useState(initialContext);
+  const [contextLabel, setContextLabel] = useState(initialContextLabel || (initialContext ? '选中内容' : ''));
+  const [attachContext, setAttachContext] = useState(Boolean(initialContext));
+  const [contextMeta, setContextMeta] = useState<{ subject?: string; unit?: string }>({});
+  const [boundScopeKind, setBoundScopeKind] = useState<DesktopAiContextKind>('page');
+  const activeScopeKeyRef = useRef<string>(normalizeScopeKey(`route:${pathname || '/'}`));
+  const explicitScopeRef = useRef<DesktopAiContextDetail | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const messagesCountRef = useRef(0);
+
+  const [input, setInput] = useState(initialPrompt);
+  const [attachedImages, setAttachedImages] = useState<Array<{ name: string; dataUrl: string }>>([]);
+  const [messages, setMessages] = useState<QuickMessage[]>([]);
+  const [streaming, setStreaming] = useState(false);
+  const lastStreamingMsg = streaming ? messages[messages.length - 1] : null;
+  const quickAiStage: 1 | 2 | 3 = !streaming
+    ? 1
+    : lastStreamingMsg?.content
+      ? 3
+      : lastStreamingMsg?.thinking
+        ? 2
+        : 1;
+  const quickAiSmooth = useSmoothAiProgress(
+    streaming,
+    quickAiStage === 1 ? 12 : quickAiStage === 2 ? 32 : 55,
+    quickAiStage === 1 ? 30 : quickAiStage === 2 ? 68 : 95,
+  );
+  const quickAiIslandActivity = useMemo(() => {
+    if (!streaming) return null;
+    return {
+      label: quickAiStage === 2 ? (isEn ? 'Quick AI Thinking' : 'AI 快问思考中') : (isEn ? 'Quick AI Replying' : 'AI 快问生成中'),
+      subtitle: contextLabel || (isEn ? 'Floating Quick AI' : '悬浮快问'),
+      pct: quickAiSmooth.percent,
+      path: '/ai',
+    };
+  }, [contextLabel, isEn, quickAiSmooth.percent, quickAiStage, streaming]);
+  useDesktopLiveActivity('ai', quickAiIslandActivity);
+  const [error, setError] = useState('');
+  const [toast, setToast] = useState('');
+  const [expandedThinkIds, setExpandedThinkIds] = useState<Record<string, boolean>>({});
+  const [agentMode, setAgentMode] = useState(true);
+  const [allowWebSearch, setAllowWebSearch] = useState(false);
+  const [approvingToolKey, setApprovingToolKey] = useState<string | null>(null);
+  const sessionIdRef = useRef<string>(`quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+
+  // Inline "Save as CUE" form inside the floating widget (no page navigation!)
+  const [cueDraft, setCueDraft] = useState<{
+    open: boolean;
+    subjectName: string;
+    unit: string;
+    prompt: string;
+    answer: string;
+    saving: boolean;
+  }>({ open: false, subjectName: '', unit: '', prompt: '', answer: '', saving: false });
+
+  // Draggable floating position (anchored bottom-right by default)
+  const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 20, bottom: 84 });
+  const dragRef = useRef<{ startX: number; startY: number; startRight: number; startBottom: number } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const userScrolledUpRef = useRef(false);
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+
+  // Microphone Dictation & Full-Duplex Voice Conversation Mode
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceTranscribing, setVoiceTranscribing] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'>('idle');
+  const [voiceHint, setVoiceHint] = useState('');
+  const voiceModeRef = useRef(false);
+  const voiceCancelledRef = useRef(false);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceVadCleanupRef = useRef<(() => void) | null>(null);
+  const sendMessageRef = useRef<((overridePrompt?: string) => Promise<void>) | null>(null);
+  const prevStreamingForVoiceRef = useRef(false);
+
+  useEffect(() => { voiceModeRef.current = voiceMode; }, [voiceMode]);
+
+  const cleanupQuickVoice = useCallback(() => {
+    if (voiceVadCleanupRef.current) {
+      voiceVadCleanupRef.current();
+      voiceVadCleanupRef.current = null;
+    }
+    if (voiceStreamRef.current) {
+      voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+    }
+  }, []);
+
+  const stopQuickVoiceRecording = useCallback((cancel = false) => {
+    if (cancel) voiceCancelledRef.current = true;
+    setVoiceRecording(false);
+    const rec = voiceRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        cleanupQuickVoice();
+      }
+    } else {
+      cleanupQuickVoice();
+    }
+  }, [cleanupQuickVoice]);
+
+  const speakQuickReply = useCallback((rawText: string, onDone?: () => void) => {
+    if (typeof window === 'undefined') {
+      onDone?.();
+      return;
+    }
+    const clean = String(rawText || '')
+      .replace(/```[\s\S]*?```/g, ' 代码块已省略 ')
+      .replace(/\$\$[\s\S]*?\$\$/g, ' 公式 ')
+      .replace(/\$[^$]+\$/g, ' 公式 ')
+      .replace(/[#*_>`~\[\]()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
+    if (!clean) {
+      onDone?.();
+      return;
+    }
+    setVoicePhase('speaking');
+    setVoiceHint(isEn ? '🔊 Speaking reply…' : '🔊 AI 语音播报中…');
+    speakWithConfig(
+      clean,
+      undefined,
+      () => {
+        if (voiceModeRef.current) {
+          onDone?.();
+        } else {
+          setVoicePhase('idle');
+          setVoiceHint('');
+        }
+      },
+    );
+  }, [isEn]);
+
+  const startQuickVoiceRecording = useCallback(async (autoSend = false) => {
+    if (voiceRecording || voiceTranscribing) return;
+    stopSpeaking();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      voiceCancelledRef.current = false;
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : 'audio/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      voiceChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+
+      if (autoSend) {
+        try {
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            const src = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            src.connect(analyser);
+            const buf = new Uint8Array(analyser.fftSize);
+            let heardSpeech = false;
+            let lastSpeechAt = Date.now();
+            const startedAt = Date.now();
+            const timer = window.setInterval(() => {
+              if (!voiceModeRef.current) return;
+              analyser.getByteTimeDomainData(buf);
+              let sumSq = 0;
+              for (let i = 0; i < buf.length; i += 1) {
+                const v = (buf[i] - 128) / 128;
+                sumSq += v * v;
+              }
+              const rms = Math.sqrt(sumSq / buf.length);
+              const nowTs = Date.now();
+              if (rms > 0.025) {
+                heardSpeech = true;
+                lastSpeechAt = nowTs;
+              }
+              if ((heardSpeech && nowTs - lastSpeechAt >= 1750) || nowTs - startedAt >= 35_000) {
+                stopQuickVoiceRecording(false);
+              }
+            }, 140);
+            voiceVadCleanupRef.current = () => {
+              window.clearInterval(timer);
+              void ctx.close().catch(() => {});
+            };
+          }
+        } catch {
+          // Continue without VAD
+        }
+      }
+
+      recorder.onstop = () => {
+        cleanupQuickVoice();
+        setVoiceRecording(false);
+        if (voiceCancelledRef.current) {
+          voiceChunksRef.current = [];
+          setVoiceTranscribing(false);
+          setVoicePhase('idle');
+          setVoiceHint('');
+          return;
+        }
+        const blob = new Blob(voiceChunksRef.current, { type: mimeType });
+        voiceChunksRef.current = [];
+        if (!blob.size) {
+          if (voiceModeRef.current) setVoicePhase('idle');
+          return;
+        }
+        setVoiceTranscribing(true);
+        if (voiceModeRef.current) setVoicePhase('transcribing');
+        setVoiceHint(isEn ? '⏳ Transcribing with built-in Whisper…' : '⏳ 内置 Whisper 本地转写中…');
+        void transcribeWithBuiltinWhisper(blob, {
+          modelId: getSavedBuiltinWhisperModel('fast'),
+          useMirror: true,
+          language: 'auto',
+        })
+          .then((txt) => {
+            if (voiceCancelledRef.current) return;
+            const cleaned = String(txt || '').trim();
+            if (!cleaned) {
+              setVoiceHint(isEn ? 'No speech detected.' : '未识别到有效语音。');
+              if (voiceModeRef.current) setVoicePhase('idle');
+              return;
+            }
+            if (autoSend || voiceModeRef.current) {
+              setVoicePhase('thinking');
+              setVoiceHint(isEn ? '🧠 Sending to AI…' : '🧠 已识别，正在发给 AI…');
+              void sendMessageRef.current?.(cleaned);
+            } else {
+              setInput((prev) => (prev.trim() ? `${prev.trim()} ${cleaned}` : cleaned));
+              setVoiceHint(isEn ? '✓ Transcribed to input.' : '✓ 语音已转写到输入框');
+              inputRef.current?.focus();
+            }
+          })
+          .catch((err) => {
+            if (!voiceCancelledRef.current) {
+              setError(err instanceof Error ? err.message : (isEn ? 'Speech recognition failed' : '语音识别失败'));
+              setVoiceHint('');
+            }
+            if (voiceModeRef.current) setVoicePhase('idle');
+          })
+          .finally(() => {
+            setVoiceTranscribing(false);
+          });
+      };
+
+      voiceRecorderRef.current = recorder;
+      recorder.start(100);
+      setVoiceRecording(true);
+      if (autoSend || voiceModeRef.current) {
+        setVoicePhase('listening');
+        setVoiceHint(isEn ? '🗣️ Listening (pause to send)…' : '🗣️ 语音模式聆听中（说完停顿自动发送）…');
+      } else {
+        setVoiceHint(isEn ? '🎙️ Recording… tap mic again to transcribe' : '🎙️ 录音中…说完再次点击麦克风转写');
+      }
+    } catch {
+      cleanupQuickVoice();
+      setError(isEn ? 'Microphone permission required.' : '请先允许 JackYun Desktop 访问麦克风权限。');
+      if (voiceModeRef.current) setVoicePhase('idle');
+    }
+  }, [cleanupQuickVoice, isEn, stopQuickVoiceRecording, voiceRecording, voiceTranscribing]);
+
+  const stopQuickVoiceMode = useCallback(() => {
+    voiceModeRef.current = false;
+    setVoiceMode(false);
+    setVoicePhase('idle');
+    setVoiceHint('');
+    stopQuickVoiceRecording(true);
+    stopSpeaking();
+  }, [stopQuickVoiceRecording]);
+
+  const toggleQuickVoiceMode = useCallback(() => {
+    if (voiceModeRef.current) {
+      stopQuickVoiceMode();
+      return;
+    }
+    voiceModeRef.current = true;
+    setVoiceMode(true);
+    setError('');
+    void startQuickVoiceRecording(true);
+  }, [startQuickVoiceRecording, stopQuickVoiceMode]);
+
+  useEffect(() => {
+    return () => {
+      voiceModeRef.current = false;
+      cleanupQuickVoice();
+      stopSpeaking();
+      try {
+        if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
+          voiceRecorderRef.current.stop();
+        }
+      } catch {}
+    };
+  }, [cleanupQuickVoice]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2600);
+  }, []);
+
+  const fetchAllModels = useCallback(async (): Promise<LocalModel[]> => {
+    const signal = AbortSignal.timeout(10_000);
+    const [discRes, profRes] = await Promise.all([
+      fetch('/__desktop/v1/local-ai/discover', { cache: 'no-store', signal }).catch(() => null),
+      fetch('/__desktop/v1/local-ai/profiles', { cache: 'no-store', signal }).catch(() => null),
+    ]);
+    const discovery = discRes?.ok ? await discRes.json().catch(() => null) : null;
+    const profiles = profRes?.ok ? await profRes.json().catch(() => null) : null;
+    const discoveryAvailable = Array.isArray(discovery?.result?.servers);
+    if (!discoveryAvailable && !Array.isArray(profiles?.result?.profiles)) {
+      throw new Error('Model discovery unavailable');
+    }
+    const list: LocalModel[] = [];
+    if (discoveryAvailable) {
+      for (const model of rankLocalModelsForTask(discovery.result.servers, 'deep-chat', '').models) {
+        list.push({
+          id: model.id,
+          modelSpec: `local::${model.port}::${model.protocol}::${model.id}`,
+          providerName: `${model.serverName} :${model.port}`,
+          loaded: model.loaded,
+          visionCapability: model.visionCapability,
+        });
+      }
+    }
+    if (Array.isArray(profiles?.result?.profiles)) {
+      const profs = profiles.result.profiles;
+      for (const prof of profs) {
+        if (!prof?.baseUrl || (!prof.hasApiKey && !prof.apiKey)) continue;
+        list.push({
+          id: prof.model || prof.name,
+          modelSpec: `profile::${prof.id}`,
+          providerName: prof.name,
+          loaded: false,
+          visionCapability: prof.visionCapability === 'yes' || prof.visionCapability === 'no' ? prof.visionCapability : 'unknown',
+        });
+      }
+    }
+    if (!discoveryAvailable && !list.length) throw new Error('Local model discovery unavailable');
+    return list;
+  }, []);
+
+  const loadModels = useCallback(async () => {
+    if (modelScanPending.current) return;
+    modelScanPending.current = true;
+    setLoadingModels(true);
+    setModelScanFailed(false);
+    try {
+      const list = await fetchAllModels();
+      setModels(list);
+      if (list.length > 0) {
+        setSelectedModelKey((prev) => {
+          if (prev && list.some((m) => m.modelSpec === prev)) return prev;
+          const loaded = list.find((m) => m.loaded) || list[0];
+          return loaded.modelSpec;
+        });
+      }
+    } catch {
+      setModelScanFailed(true);
+    } finally {
+      modelScanPending.current = false;
+      setLoadingModels(false);
+    }
+  }, [fetchAllModels]);
+
+  useEffect(() => {
+    if (open) void loadModels();
+  }, [open, loadModels]);
+
+  const activeModel = useMemo(() => {
+    if (!models.length) return null;
+    const found = models.find((m) => m.modelSpec === selectedModelKey);
+    return found || models.find((m) => m.loaded) || models[0];
+  }, [models, selectedModelKey]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (el && !userScrolledUpRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages, streaming]);
+
+  messagesCountRef.current = messages.length;
+
+  const stopGeneration = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setStreaming(false);
+  }, []);
+
+  const resetThreadForScope = useCallback((
+    nextScopeKey: string,
+    nextLabel: string,
+    opts?: { silent?: boolean; notifyToast?: boolean },
+  ) => {
+    const hadMessages = messagesCountRef.current > 0;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setStreaming(false);
+    setMessages([]);
+    setAttachedImages([]);
+    setError('');
+    setExpandedThinkIds({});
+    sessionIdRef.current = `quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setCueDraft((prev) => (prev.open ? { ...prev, open: false, saving: false } : prev));
+    userScrolledUpRef.current = false;
+    setShowJumpBottom(false);
+    activeScopeKeyRef.current = nextScopeKey;
+    if (!opts?.silent && opts?.notifyToast && hadMessages && nextLabel) {
+      showToast(
+        isEn
+          ? `Switched to "${nextLabel}" · chat cleared`
+          : `已切换至「${nextLabel}」，对话已自动清空`,
+      );
+    }
+  }, [isEn, showToast]);
+
+  const handleImageFiles = useCallback(async (files: FileList | File[] | null) => {
+    if (!files) return;
+    const arr = Array.from(files).filter((f) => f.type.startsWith('image/')).slice(0, 3);
+    if (arr.length === 0) return;
+    const readOne = (file: File) => new Promise<{ name: string; dataUrl: string } | null>((resolve) => {
+      if (file.size > 4_000_000) {
+        setError(`图片「${file.name}」超过 4 MB 上限`);
+        resolve(null);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const url = typeof reader.result === 'string' ? reader.result : '';
+        resolve(url ? { name: file.name || `screenshot-${Date.now()}.png`, dataUrl: url } : null);
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+    const loaded = (await Promise.all(arr.map(readOne))).filter(Boolean) as Array<{ name: string; dataUrl: string }>;
+    if (loaded.length > 0) {
+      setAttachedImages((prev) => [...prev, ...loaded].slice(0, 3));
+      setError('');
+    userScrolledUpRef.current = false;
+    setShowJumpBottom(false);
+    }
+  }, []);
+
+  const sendMessage = useCallback(async (
+    overridePrompt?: string,
+    overrideContext?: { text: string; label: string },
+    opts?: { freshThread?: boolean },
+  ) => {
+    const freshThread = Boolean(opts?.freshThread);
+    if (freshThread && abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    const rawPrompt = (overridePrompt ?? input).trim();
+    const imgsForMsg = overridePrompt ? [] : attachedImages;
+    const effectiveCtxText = overrideContext ? overrideContext.text : (attachContext ? contextText : '');
+    const effectiveCtxLabel = overrideContext ? overrideContext.label : (attachContext ? contextLabel : '');
+    const isSelectionQuote = Boolean(effectiveCtxText && (overrideContext || contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted')));
+    if ((!rawPrompt && imgsForMsg.length === 0 && !isSelectionQuote) || (!freshThread && streaming)) return;
+    const promptText = rawPrompt || (imgsForMsg.length > 0
+      ? (isEn ? 'Please analyze and explain this image.' : '请识别并解答这张图片中的题目或内容。')
+      : (isEn ? 'Please explain this quoted text clearly.' : '请结合上下文清晰解释这段引用内容。'));
+
+    let model = activeModel;
+    if (!model) {
+      try {
+        const list = await fetchAllModels();
+        if (list.length > 0) {
+          setModels(list);
+          model = list.find((m) => m.loaded) || list[0];
+          setSelectedModelKey(model.modelSpec);
+        }
+      } catch {
+        // Handled below
+      }
+    }
+    if (!model) {
+      setError('未检测到本机模型。请先启动 LM Studio / Ollama 或在完整工作台配置 API。');
+      return;
+    }
+
+    if (imgsForMsg.length > 0 && model.visionCapability === 'no') {
+      setError(isEn ? 'This model cannot read images. Select a vision model or remove the attachment.' : '这个模型无法识图。请选择支持视觉的模型，或移除图片。');
+      return;
+    }
+
+    setError('');
+    userScrolledUpRef.current = false;
+    setShowJumpBottom(false);
+
+    const userMsg: QuickMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      content: promptText,
+      ...(isSelectionQuote ? { quotedText: effectiveCtxText.slice(0, 600) } : {}),
+      ...(imgsForMsg.length > 0 ? { images: imgsForMsg } : {}),
+      createdAt: new Date().toISOString(),
+      contextLabel: effectiveCtxLabel || undefined,
+    };
+    const asstId = `a-${Date.now() + 1}`;
+    const asstMsg: QuickMessage = {
+      id: asstId,
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      createdAt: new Date().toISOString(),
+      status: 'streaming',
+    };
+
+    const historySnapshot = freshThread ? [userMsg] : [...messages.slice(-8), userMsg];
+    setMessages((prev) => (freshThread ? [userMsg, asstMsg] : [...prev, userMsg, asstMsg]));
+    if (!overridePrompt) {
+      setInput('');
+      setAttachedImages([]);
+      if (isSelectionQuote) {
+        setContextText('');
+        setContextLabel('');
+        setAttachContext(false);
+      }
+    } else if (freshThread && isSelectionQuote) {
+      setContextText(effectiveCtxText);
+      setContextLabel(effectiveCtxLabel);
+      setAttachContext(true);
+    }
+    setStreaming(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const systemPrompt = [
+        '你是 JackYun Desktop 的随处悬浮 AI 助手。',
+        '请直接、清晰、简明地回答，避免冗长寒暄；涉及公式时使用标准 LaTeX（行内 \\(...\\) 或 $...$）。',
+        '务必严格围绕用户最新一次引用或提问的内容作答，不要沿用或重复无关的历史主题。',
+        effectiveCtxText ? `\n【当前学习/选区上下文（${effectiveCtxLabel || '页面内容'}）】\n${effectiveCtxText.slice(0, 3000)}` : '',
+      ].filter(Boolean).join('\n');
+
+      const formatUserTurn = (m: QuickMessage) =>
+        m.role === 'user' && m.quotedText
+          ? `【引用内容】\n「${m.quotedText}」\n\n${m.content}`
+          : m.content;
+
+      const historyMessages = historySnapshot.map((m) =>
+        Array.isArray(m.images) && m.images.length > 0
+          ? {
+              role: m.role,
+              content: [
+                { type: 'text', text: formatUserTurn(m) },
+                ...m.images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+              ],
+            }
+          : { role: m.role, content: formatUserTurn(m) },
+      );
+
+      if (agentMode) {
+        const hRes = await fetch('/__desktop/v1/harness', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action: 'agent-turn',
+            stream: true,
+            sessionId: sessionIdRef.current,
+            model: model.modelSpec,
+            messages: historyMessages,
+            systemPrompt,
+            temperature: 0.4,
+            enable_thinking: thinkingEffort !== 'off',
+            thinking_effort: thinkingEffort,
+            sandboxMode: 'workspace-write',
+            allowWebSearch,
+            interfaceLanguage: isEn ? 'en' : 'zh',
+          }),
+        });
+
+        if (!hRes.ok) {
+          const errData = await hRes.json().catch(() => ({}));
+          throw new Error(errData?.error || `Agent 请求失败（HTTP ${hRes.status}）`);
+        }
+        const reader = hRes.body?.getReader();
+        if (!reader) throw new Error('Agent 流式通道不可用');
+
+        const decoder = new TextDecoder();
+        let sseBuf = '';
+        let liveContent = '';
+        let liveReasoning = '';
+        let liveTrace: QuickToolTraceItem[] = [];
+        let liveAgentStatus = isEn ? 'Planning…' : 'Agent 规划中…';
+        let lastUiFlushAt = 0;
+        let pendingUiTimer: number | null = null;
+
+        const flushAgentUi = (doneFlag = false) => {
+          if (pendingUiTimer !== null) {
+            window.clearTimeout(pendingUiTimer);
+            pendingUiTimer = null;
+          }
+          lastUiFlushAt = performance.now();
+          const parsed = splitThinking(liveContent);
+          const mergedThinking = [liveReasoning.trim(), parsed.thinking].filter(Boolean).join('\n');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstId
+                ? {
+                    ...m,
+                    content: doneFlag
+                      ? (parsed.answer || (liveTrace.length > 0 ? '' : (mergedThinking ? '（思考完成，但模型未输出正文，可切换为「不思考」或重试）' : '（未收到回答内容）')))
+                      : parsed.answer,
+                    thinking: mergedThinking,
+                    toolTrace: liveTrace,
+                    agentStatus: doneFlag ? '' : liveAgentStatus,
+                    status: doneFlag ? 'done' : 'streaming',
+                  }
+                : m,
+            ),
+          );
+        };
+        const scheduleAgentFlush = () => {
+          const nowPerf = performance.now();
+          if (nowPerf - lastUiFlushAt >= 64) {
+            flushAgentUi(false);
+          } else if (pendingUiTimer === null) {
+            pendingUiTimer = window.setTimeout(() => flushAgentUi(false), 64 - (nowPerf - lastUiFlushAt));
+          }
+        };
+
+        flushAgentUi(false);
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuf += decoder.decode(value, { stream: true });
+            const lines = sseBuf.split('\n');
+            sseBuf = lines.pop() || '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const dataStr = line.slice(5).trim();
+              if (!dataStr || dataStr === '[DONE]') continue;
+              let ev: Record<string, unknown>;
+              try { ev = JSON.parse(dataStr); } catch { continue; }
+              if (ev.type === 'step_start') {
+                const stepNum = typeof ev.step === 'number' ? ev.step : 1;
+                liveAgentStatus = isEn ? `Step ${stepNum} planning…` : `第 ${stepNum} 步思考与规划…`;
+                scheduleAgentFlush();
+              } else if (ev.type === 'delta') {
+                if (typeof ev.content === 'string') liveContent = ev.content;
+                if (typeof ev.reasoning === 'string') liveReasoning = ev.reasoning;
+                if (liveContent) liveAgentStatus = '';
+                scheduleAgentFlush();
+              } else if (ev.type === 'tool_start') {
+                const toolName = typeof ev.name === 'string' ? ev.name : 'tool';
+                liveAgentStatus = isEn ? `Running ${toolName}…` : `正在调用工具：${toolName}…`;
+                flushAgentUi(false);
+              } else if (ev.type === 'tool_result' && ev.traceItem) {
+                liveTrace = [...liveTrace, ev.traceItem as QuickToolTraceItem];
+                liveAgentStatus = isEn ? 'Analyzing tool result…' : '正在整理工具结果…';
+                flushAgentUi(false);
+              } else if (ev.type === 'pending_approval' && ev.traceItem) {
+                liveTrace = [...liveTrace, ev.traceItem as QuickToolTraceItem];
+                if (typeof ev.content === 'string' && ev.content) liveContent = ev.content;
+                liveAgentStatus = '';
+                flushAgentUi(true);
+              } else if (ev.type === 'done' && ev.result && typeof ev.result === 'object') {
+                const out = ev.result as { content?: string; reasoning?: string; toolTrace?: QuickToolTraceItem[] };
+                if (typeof out.content === 'string' && out.content) liveContent = out.content;
+                if (typeof out.reasoning === 'string' && out.reasoning) liveReasoning = out.reasoning;
+                if (Array.isArray(out.toolTrace) && out.toolTrace.length > 0) liveTrace = out.toolTrace;
+              } else if (ev.type === 'error') {
+                throw new Error(typeof ev.message === 'string' ? ev.message : 'Agent 执行出错');
+              }
+            }
+          }
+        } finally {
+          if (pendingUiTimer !== null) {
+            window.clearTimeout(pendingUiTimer);
+            pendingUiTimer = null;
+          }
+        }
+        flushAgentUi(true);
+      } else {
+        const apiMessages = [
+          { role: 'system', content: systemPrompt },
+          ...historyMessages,
+        ];
+
+        const maxTokens = thinkingEffort === 'high' ? 16384 : thinkingEffort === 'medium' ? 8192 : 4096;
+        const res = await fetch('/__desktop/v1/local-ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: model.modelSpec,
+            stream: true,
+            temperature: 0.4,
+            max_tokens: maxTokens,
+            enable_thinking: thinkingEffort !== 'off',
+            thinking_effort: thinkingEffort,
+            messages: apiMessages,
+          }),
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || `请求失败（HTTP ${res.status}）`);
+        }
+
+        let rawCombined = '';
+        let reasoningBuf = '';
+        let lastUiFlushAt = 0;
+        let pendingUiTimer: number | null = null;
+        const flushQuickUi = () => {
+          if (pendingUiTimer !== null) {
+            window.clearTimeout(pendingUiTimer);
+            pendingUiTimer = null;
+          }
+          lastUiFlushAt = performance.now();
+          const parsed = splitThinking(rawCombined);
+          const mergedThinking = [reasoningBuf.trim(), parsed.thinking].filter(Boolean).join('\n');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstId
+                ? { ...m, content: parsed.answer, thinking: mergedThinking, status: 'streaming' }
+                : m,
+            ),
+          );
+        };
+        try {
+          await readAiStream(res, (snapshot) => {
+            if (typeof snapshot.reasoning === 'string') reasoningBuf = snapshot.reasoning;
+            if (typeof snapshot.content === 'string') rawCombined = snapshot.content;
+            const nowPerf = performance.now();
+            if (nowPerf - lastUiFlushAt >= 64) {
+              flushQuickUi();
+            } else if (pendingUiTimer === null) {
+              pendingUiTimer = window.setTimeout(flushQuickUi, 64 - (nowPerf - lastUiFlushAt));
+            }
+          });
+        } finally {
+          if (pendingUiTimer !== null) {
+            window.clearTimeout(pendingUiTimer);
+            pendingUiTimer = null;
+          }
+        }
+
+        const finalParsed = splitThinking(rawCombined);
+        const finalThinking = [reasoningBuf.trim(), finalParsed.thinking].filter(Boolean).join('\n');
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === asstId
+              ? {
+                  ...m,
+                  content: finalParsed.answer || (finalThinking ? '（思考完成，但模型未输出正文，可切换为「不思考」或重试）' : '（未收到回答内容）'),
+                  thinking: finalThinking,
+                  status: 'done',
+                }
+              : m,
+          ),
+        );
+      }
+    } catch (e) {
+      const aborted = controller.signal.aborted || (e instanceof Error && e.name === 'AbortError');
+      if (aborted) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === asstId ? { ...m, agentStatus: '', status: 'aborted' } : m)),
+        );
+      } else {
+        const msg = e instanceof Error ? e.message : '生成失败';
+        setError(msg);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === asstId ? { ...m, agentStatus: '', content: m.content || `出错了：${msg}`, status: 'error' } : m,
+          ),
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      setStreaming(false);
+    }
+  }, [activeModel, agentMode, allowWebSearch, attachContext, attachedImages, contextLabel, contextText, fetchAllModels, input, isEn, messages, streaming, thinkingEffort]);
+
+  const handlePendingToolDecision = useCallback(async (msgId: string, traceIdx: number, decision: 'approve-continue' | 'reject') => {
+    const targetMsg = messages.find((m) => m.id === msgId);
+    const trace = targetMsg?.toolTrace?.[traceIdx];
+    if (!targetMsg || !trace) return;
+    const key = `${msgId}:${traceIdx}`;
+    setApprovingToolKey(key);
+    try {
+      if (decision === 'approve-continue') {
+        const res = await fetch('/__desktop/v1/harness', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'approve-and-continue',
+            stream: true,
+            sessionId: sessionIdRef.current,
+            approvalId: trace.output?.approvalId || '',
+          }),
+        });
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}));
+          const updatedOutput = { tool: trace.call.name, pendingApproval: false, error: j?.error || `HTTP ${res.status}` };
+          setMessages((prev) => prev.map((m) => m.id === msgId ? { ...m, toolTrace: (m.toolTrace || []).map((item, i) => i === traceIdx ? { ...item, output: updatedOutput } : item) } : m));
+          return;
+        }
+        const reader = res.body?.getReader();
+        if (!reader) return;
+        const decoder = new TextDecoder();
+        let sseBuf = '';
+        let liveTrace: QuickToolTraceItem[] = (targetMsg.toolTrace || []).map((item, i) =>
+          i === traceIdx ? { ...item, output: { ...item.output, pendingApproval: false, message: isEn ? 'Approved, continuing…' : '已批准执行，正在生成后续总结…' } } : item,
+        );
+        let liveContent = '';
+        let liveReasoning = targetMsg.thinking || '';
+        const syncResumed = (doneFlag = false) => {
+          const parsed = splitThinking(liveContent);
+          const mergedThinking = [liveReasoning.trim(), parsed.thinking].filter(Boolean).join('\n');
+          setMessages((prev) => prev.map((m) => m.id === msgId ? {
+            ...m,
+            content: parsed.answer || m.content,
+            thinking: mergedThinking,
+            toolTrace: liveTrace,
+            agentStatus: doneFlag ? '' : (isEn ? 'Continuing after approval…' : '已批准，正在继续执行…'),
+            status: doneFlag ? 'done' : 'streaming',
+          } : m));
+        };
+        syncResumed(false);
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split('\n');
+          sseBuf = lines.pop() || '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const dataStr = line.slice(5).trim();
+            if (!dataStr || dataStr === '[DONE]') continue;
+            let ev: Record<string, unknown>;
+            try { ev = JSON.parse(dataStr); } catch { continue; }
+            if (ev.type === 'tool_approved' && ev.traceItem) {
+              const tItem = ev.traceItem as QuickToolTraceItem;
+              liveTrace = liveTrace.map((item, i) => i === traceIdx ? { ...tItem, output: { ...tItem.output, pendingApproval: false } } : item);
+              syncResumed(false);
+            } else if (ev.type === 'delta') {
+              if (typeof ev.content === 'string') liveContent = ev.content;
+              if (typeof ev.reasoning === 'string') liveReasoning = ev.reasoning;
+              syncResumed(false);
+            } else if (ev.type === 'tool_result' && ev.traceItem) {
+              liveTrace = [...liveTrace, ev.traceItem as QuickToolTraceItem];
+              syncResumed(false);
+            } else if (ev.type === 'pending_approval' && ev.traceItem) {
+              liveTrace = [...liveTrace, ev.traceItem as QuickToolTraceItem];
+              if (typeof ev.content === 'string' && ev.content) liveContent = ev.content;
+              syncResumed(true);
+            } else if (ev.type === 'done' && ev.result && typeof ev.result === 'object') {
+              const out = ev.result as { content?: string; reasoning?: string; toolTrace?: QuickToolTraceItem[] };
+              if (typeof out.content === 'string' && out.content) liveContent = out.content;
+              if (typeof out.reasoning === 'string' && out.reasoning) liveReasoning = out.reasoning;
+              if (Array.isArray(out.toolTrace) && out.toolTrace.length > 0) liveTrace = out.toolTrace;
+            }
+          }
+        }
+        syncResumed(true);
+        return;
+      }
+
+      const res = await fetch('/__desktop/v1/harness', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reject-tool',
+          sessionId: sessionIdRef.current,
+          approvalId: trace.output?.approvalId || '',
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      const updatedOutput = res.ok
+        ? { ...(j?.result || {}), tool: trace.call.name, pendingApproval: false, rejected: true }
+        : { tool: trace.call.name, pendingApproval: false, error: j?.error || `HTTP ${res.status}` };
+      setMessages((prev) => prev.map((m) => m.id === msgId ? {
+        ...m,
+        toolTrace: (m.toolTrace || []).map((item, i) => i === traceIdx ? { ...item, output: updatedOutput } : item),
+        ...(res.ok ? { content: `${m.content ? `${m.content}\n\n` : ''}${isEn ? 'Operation cancelled. No changes were made.' : '该操作已取消，未修改数据。'}` } : {}),
+      } : m));
+    } finally {
+      setApprovingToolKey(null);
+    }
+  }, [isEn, messages]);
+
+  // Sync route-level context and reset stale AI chat whenever user navigates across pages
+  useEffect(() => {
+    if (embedded) return;
+    explicitScopeRef.current = null;
+    const autoCtx = captureVisiblePageContext(pathname, isEn);
+    if (shouldResetAiThread(activeScopeKeyRef.current, autoCtx.scopeKey)) {
+      resetThreadForScope(autoCtx.scopeKey, autoCtx.label, { notifyToast: openRef.current });
+    } else {
+      activeScopeKeyRef.current = autoCtx.scopeKey;
+    }
+    setContextText(autoCtx.text);
+    setContextLabel(autoCtx.label);
+    setAttachContext(Boolean(autoCtx.text));
+    setContextMeta({});
+    setBoundScopeKind(autoCtx.kind);
+  }, [embedded, isEn, pathname, resetThreadForScope]);
+
+  // Listen for fine-grained item context switches (CUE card, Note, Task, etc.)
+  useEffect(() => {
+    if (embedded) return;
+    const onContextChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopAiContextDetail>).detail || { scopeKey: null, clear: true };
+      if (detail.clear || !detail.scopeKey) {
+        explicitScopeRef.current = null;
+        const autoCtx = captureVisiblePageContext(pathname, isEn);
+        if (shouldResetAiThread(activeScopeKeyRef.current, autoCtx.scopeKey)) {
+          resetThreadForScope(autoCtx.scopeKey, autoCtx.label, { notifyToast: openRef.current });
+        } else {
+          activeScopeKeyRef.current = autoCtx.scopeKey;
+        }
+        setContextText(autoCtx.text);
+        setContextLabel(autoCtx.label);
+        setAttachContext(Boolean(autoCtx.text));
+        setContextMeta({});
+        setBoundScopeKind(autoCtx.kind);
+        return;
+      }
+      const nextScope = normalizeScopeKey(detail.scopeKey);
+      const nextLabel = detail.contextLabel || (isEn ? 'Current Item' : '当前内容');
+      explicitScopeRef.current = detail;
+      if (shouldResetAiThread(activeScopeKeyRef.current, nextScope)) {
+        resetThreadForScope(nextScope, nextLabel, { notifyToast: openRef.current });
+      } else {
+        activeScopeKeyRef.current = nextScope;
+      }
+      setContextText(detail.context || '');
+      setContextLabel(nextLabel);
+      setAttachContext(Boolean((detail.context || '').trim()));
+      setContextMeta({ subject: detail.subject, unit: detail.unit });
+      setBoundScopeKind(detail.kind || 'page');
+    };
+    window.addEventListener(DESKTOP_AI_CONTEXT_EVENT, onContextChange);
+    return () => window.removeEventListener(DESKTOP_AI_CONTEXT_EVENT, onContextChange);
+  }, [embedded, isEn, pathname, resetThreadForScope]);
+
+  useEffect(() => {
+    sendMessageRef.current = (overridePrompt?: string) => sendMessage(overridePrompt);
+  }, [sendMessage]);
+
+  useEffect(() => {
+    const wasStreaming = prevStreamingForVoiceRef.current;
+    prevStreamingForVoiceRef.current = streaming;
+    if (wasStreaming && !streaming && voiceModeRef.current) {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg?.role === 'assistant' && lastMsg.content?.trim()) {
+        speakQuickReply(lastMsg.content, () => {
+          if (voiceModeRef.current) {
+            void startQuickVoiceRecording(true);
+          }
+        });
+      } else {
+        setVoicePhase('idle');
+      }
+    }
+  }, [messages, speakQuickReply, startQuickVoiceRecording, streaming]);
+
+  // Listen for custom global event: any component on any page can trigger the floating AI widget!
+  useEffect(() => {
+    const onAsk = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopAiAskDetail>).detail || {};
+      setSelectionBar(null);
+      setOpen(true);
+      const incomingScope = normalizeScopeKey(detail.scopeKey)
+        || normalizeScopeKey(explicitScopeRef.current?.scopeKey)
+        || normalizeScopeKey(`route:${pathname || '/'}`);
+      const scopeChanged = shouldResetAiThread(activeScopeKeyRef.current, incomingScope);
+      if (detail.kind) {
+        setBoundScopeKind(detail.kind);
+      }
+      if (detail.context !== undefined) {
+        setContextText(detail.context);
+        setContextLabel(detail.contextLabel || (isEn ? 'Selected Context' : '选中内容'));
+        setAttachContext(Boolean(detail.context.trim()));
+      } else if (!explicitScopeRef.current) {
+        const autoCtx = captureVisiblePageContext(pathname, isEn);
+        if (autoCtx.text) {
+          setContextText(autoCtx.text);
+          setContextLabel(autoCtx.label);
+          setAttachContext(true);
+          setBoundScopeKind(autoCtx.kind);
+        }
+      }
+      if (detail.subject || detail.unit) {
+        setContextMeta({ subject: detail.subject, unit: detail.unit });
+      }
+      const shouldStartFresh = scopeChanged || Boolean(detail.context && !detail.scopeKey);
+      if (detail.prompt) {
+        if (detail.autoSend) {
+          activeScopeKeyRef.current = incomingScope;
+          void sendMessage(
+            detail.prompt,
+            detail.context ? { text: detail.context, label: detail.contextLabel || (isEn ? 'Selected Context' : '选中内容') } : undefined,
+            { freshThread: shouldStartFresh },
+          );
+        } else {
+          if (shouldStartFresh) {
+            resetThreadForScope(incomingScope, detail.contextLabel || '', { silent: true });
+          } else {
+            activeScopeKeyRef.current = incomingScope;
+          }
+          setInput(detail.prompt);
+          window.setTimeout(() => inputRef.current?.focus(), 60);
+        }
+      } else {
+        if (shouldStartFresh) {
+          resetThreadForScope(incomingScope, detail.contextLabel || '', { silent: true });
+        } else {
+          activeScopeKeyRef.current = incomingScope;
+        }
+        window.setTimeout(() => inputRef.current?.focus(), 60);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && open && !embedded) {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            if (!explicitScopeRef.current) {
+              const autoCtx = captureVisiblePageContext(pathname, isEn);
+              if (autoCtx.text) {
+                setContextText(autoCtx.text);
+                setContextLabel(autoCtx.label);
+                setAttachContext(true);
+                setBoundScopeKind(autoCtx.kind);
+              }
+            }
+            window.setTimeout(() => inputRef.current?.focus(), 60);
+          }
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener(OPEN_DESKTOP_AI_WIDGET_EVENT, onAsk);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener(OPEN_DESKTOP_AI_WIDGET_EVENT, onAsk);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [embedded, isEn, open, pathname, resetThreadForScope, sendMessage]);
+
+  // Global text selection listener: highlight any text anywhere to pop up the quick AI bar!
+  useEffect(() => {
+    if (embedded || isOnAiPage) return;
+
+    const updateSelection = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setSelectionBar(null);
+        return;
+      }
+      if (isEditableElement(sel.anchorNode) || isEditableElement(sel.focusNode)) {
+        setSelectionBar(null);
+        return;
+      }
+      const text = sel.toString().replace(/\s+/g, ' ').trim();
+      if (text.length < 2 || text.length > 2000) {
+        setSelectionBar(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        setSelectionBar(null);
+        return;
+      }
+      const x = Math.min(Math.max(rect.left + rect.width / 2, 175), Math.max(175, window.innerWidth - 175));
+      const placement: 'top' | 'bottom' = rect.top > 64 ? 'top' : 'bottom';
+      const y = placement === 'top' ? rect.top - 10 : rect.bottom + 12;
+      setSelectionBar({ text, x, y, placement });
+    };
+
+    const onMouseUp = () => window.setTimeout(updateSelection, 15);
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-desktop-ai-selection-bar]')) {
+        setSelectionBar(null);
+      }
+    };
+
+    document.addEventListener('mouseup', onMouseUp);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      document.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [embedded, isOnAiPage]);
+
+  const handleSelectionAction = (mode: 'ask' | 'explain' | 'cue' | 'practice') => {
+    if (!selectionBar) return;
+    const text = selectionBar.text;
+    const quoteLabel = isEn ? `Quoted (${text.length} chars)` : `引用划词（${text.length} 字）`;
+    stopGeneration();
+    setSelectionBar(null);
+    window.getSelection()?.removeAllRanges();
+    setError('');
+    userScrolledUpRef.current = false;
+    setShowJumpBottom(false);
+    setContextText(text);
+    setContextLabel(quoteLabel);
+    setAttachContext(true);
+    setOpen(true);
+
+    if (mode === 'ask') {
+      // Clear stale previous Q&A so the new quote starts cleanly
+      setMessages([]);
+      setInput('');
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+      return;
+    }
+    const promptByMode: Record<'explain' | 'cue' | 'practice', string> = {
+      explain: isEn
+        ? 'Explain this quoted text clearly and highlight common pitfalls.'
+        : '请用清晰简明的方式解释我划选的这段内容，并指出最容易混淆的关键点。',
+      cue: isEn
+        ? 'Turn this quoted text into 1 high-quality CUE flashcard with [Prompt] and [Answer & Key Points].'
+        : '请把这段内容提炼为 1 张高质量的复习 CUE 卡片，明确给出【题干】和【参考答案与得分点】。',
+      practice: isEn
+        ? 'Create 1 short practice question based on this quoted text, with a brief explanation at the end.'
+        : '请基于我划选的这段内容出 1 道简短的检验理解小练习，并在最后附上简明解析。',
+    };
+    void sendMessage(promptByMode[mode], { text, label: quoteLabel }, { freshThread: true });
+  };
+
+  const openInlineCueSave = (answerContent: string) => {
+    const fallbackPrompt = contextText
+      ? contextText.split('\n')[0].slice(0, 140)
+      : (messages.filter((m) => m.role === 'user').slice(-1)[0]?.content || '').slice(0, 140);
+    setCueDraft({
+      open: true,
+      subjectName: contextMeta.subject || '综合',
+      unit: contextMeta.unit || 'AI 悬浮提炼',
+      prompt: fallbackPrompt || '请填写 CUE 题干',
+      answer: answerContent.slice(0, 2000),
+      saving: false,
+    });
+  };
+
+  const saveCueInline = async () => {
+    if (!cueDraft.prompt.trim() || cueDraft.saving) return;
+    setCueDraft((prev) => ({ ...prev, saving: true }));
+    try {
+      const res = await fetch('/__desktop/v1/sql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cue-create',
+          cue: {
+            subjectName: cueDraft.subjectName.trim() || '综合',
+            unit: cueDraft.unit.trim() || 'AI 悬浮提炼',
+            prompt: cueDraft.prompt.trim(),
+            answer: cueDraft.answer.trim(),
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || '保存 CUE 失败');
+      setCueDraft((prev) => ({ ...prev, open: false, saving: false }));
+      showToast('已保存到本地 CUE 库');
+    } catch (e) {
+      setCueDraft((prev) => ({ ...prev, saving: false }));
+      setError(e instanceof Error ? e.message : '保存 CUE 失败');
+    }
+  };
+
+  const loadVaultNotes = useCallback(async () => {
+    try {
+      const res = await fetch('/__desktop/v1/notes', { cache: 'no-store' });
+      if (!res.ok) return;
+      const j = await res.json();
+      const list = Array.isArray(j?.result?.notes) ? j.result.notes : [];
+      setVaultNotes(list.slice(0, 12).map((n: { filename: string; title: string }) => ({ filename: n.filename, title: n.title })));
+    } catch {
+      // Quiet
+    }
+  }, []);
+
+  const attachVaultNote = async (filename: string) => {
+    setNotePickerOpen(false);
+    try {
+      const res = await fetch('/__desktop/v1/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'read', filename }),
+      });
+      if (!res.ok) return;
+      const j = await res.json();
+      const text = String(j?.result?.note?.content || '').slice(0, 3500);
+      if (text) {
+        setContextText(text);
+        setContextLabel(`笔记：${filename}`);
+        setAttachContext(true);
+        showToast(isEn ? `Attached note ${filename}` : `已引用笔记《${filename}》`);
+      }
+    } catch {
+      setError(isEn ? 'Failed to read note' : '读取本地笔记失败');
+    }
+  };
+
+  const saveNoteInline = async (content: string) => {
+    try {
+      const title = (contextLabel || 'AI 悬浮笔记').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) + '-' + new Date().toISOString().slice(5, 16).replace(/[:T]/g, '');
+      const res = await fetch('/__desktop/v1/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'write',
+          filename: `${title}.md`,
+          content: `# ${contextLabel || 'AI 悬浮记录'}\n\n#AI快问\n\n${contextText ? `> ${contextText.slice(0, 500)}\n\n` : ''}${content}`,
+        }),
+      });
+      if (!res.ok) throw new Error('保存笔记失败');
+      showToast('已存入本地笔记库（#AI快问）');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存笔记失败');
+    }
+  };
+
+  const saveTaskInline = async (content: string) => {
+    try {
+      const title = (contextLabel ? `复习：${contextLabel}` : content.split('\n')[0]).replace(/^[#*\-\s]+/, '').slice(0, 60) || 'AI 建议复习任务';
+      const res = await fetch('/__desktop/v1/sql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'task-create',
+          tasks: [{ title, type: 'cue-review', durationMinutes: 25, note: content.slice(0, 300) }],
+        }),
+      });
+      if (!res.ok) throw new Error('写入任务失败');
+      showToast('已加入今日学习任务');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '写入任务失败');
+    }
+  };
+
+  const promoteToWorkspace = async () => {
+    if (messages.length === 0) {
+      if (embedded) {
+        void fetch('/__desktop/v1/windows', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'focus-main', path: '/ai' }),
+        });
+      } else {
+        setOpen(false);
+        router.push('/ai');
+      }
+      return;
+    }
+    try {
+      const convId = `float-${Date.now()}`;
+      const firstUser = messages.find((m) => m.role === 'user')?.content || '悬浮快问对话';
+      const title = firstUser.replace(/\s+/g, ' ').slice(0, 28) || '悬浮快问对话';
+      await fetch('/__desktop/v1/ai-chats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upsert-conversation',
+          conversation: {
+            id: convId,
+            title,
+            modelKey: activeModel?.modelSpec || '',
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+      });
+      for (const m of messages) {
+        await fetch('/__desktop/v1/ai-chats', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'upsert-message',
+            conversationId: convId,
+            message: {
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              reasoning: m.thinking || '',
+              images: m.images,
+              modelName: activeModel?.id,
+              status: 'complete',
+            },
+          }),
+        });
+      }
+      try {
+        const bc = new BroadcastChannel('jackyun-ai-sync');
+        bc.postMessage({ type: 'conv-promoted', convId });
+        bc.close();
+      } catch {
+        // BroadcastChannel optional
+      }
+      showToast('已转存到主工作台');
+      const targetPath = `/ai?conv=${encodeURIComponent(convId)}`;
+      if (embedded) {
+        void fetch('/__desktop/v1/windows', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'focus-main', path: targetPath }),
+        });
+      } else {
+        setOpen(false);
+        router.push(targetPath);
+      }
+    } catch {
+      setError('转存到工作台失败');
+    }
+  };
+
+  const openNativeFloatAi = async () => {
+    const query = new URLSearchParams();
+    if (input.trim()) query.set('prompt', input.trim().slice(0, 300));
+    if (attachContext && contextText.trim()) query.set('context', contextText.trim().slice(0, 600));
+    try {
+      await fetch('/__desktop/v1/windows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'open', preset: 'ai-quick', query: query.toString() }),
+      });
+      setOpen(false);
+    } catch {
+      setError('无法打开原生置顶小窗');
+    }
+  };
+
+  const onHeaderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (embedded) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, select, input, a')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startRight: pos.right,
+      startBottom: pos.bottom,
+    };
+  };
+
+  const onHeaderPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setPos({
+      right: Math.min(Math.max(12, dragRef.current.startRight - dx), Math.max(12, window.innerWidth - 440)),
+      bottom: Math.min(Math.max(12, dragRef.current.startBottom - dy), Math.max(12, window.innerHeight - 200)),
+    });
+  };
+
+  const onHeaderPointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const openWidgetWithCurrentPage = () => {
+    if (!explicitScopeRef.current) {
+      const autoCtx = captureVisiblePageContext(pathname, isEn);
+      if (autoCtx.text) {
+        setContextText(autoCtx.text);
+        setContextLabel(autoCtx.label);
+        setAttachContext(true);
+        setBoundScopeKind(autoCtx.kind);
+      }
+    }
+    setOpen((prev) => !prev);
+    window.setTimeout(() => inputRef.current?.focus(), 60);
+  };
+
+  const quickChips = useMemo(
+    () => resolveScopeQuickChips(boundScopeKind, pathname, isEn),
+    [boundScopeKind, isEn, pathname],
+  );
+
+  const msgActionsRef = useRef({ sendMessage, handlePendingToolDecision, openInlineCueSave, saveTaskInline, saveNoteInline });
+  msgActionsRef.current = { sendMessage, handlePendingToolDecision, openInlineCueSave, saveTaskInline, saveNoteInline };
+
+  const renderedMessages = useMemo(() => {
+    if (messages.length === 0) {
+      return (
+        <div className="rounded-xl border border-dashed border-[var(--card-border)] p-4 text-center">
+          <p className="text-xs font-medium text-[var(--foreground)]">无需离开当前页面，随时随地问 AI</p>
+          <p className="mt-1 text-[11px] leading-5 text-[var(--muted-foreground)]">
+            在任意页面划词即可弹出快捷浮条；也可以按 <kbd className="rounded border border-[var(--card-border)] px-1">⌘J</kbd> 随时唤起。
+          </p>
+          <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+            {quickChips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => void msgActionsRef.current.sendMessage(chip)}
+                className="rounded-full border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--foreground)]/30"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    return messages.map((m) => {
+      const thinkCjkLen = m.thinking ? (m.thinking.match(/[\u4e00-\u9fff]/g) || []).length : 0;
+      const thinkTokens = m.thinking ? Math.max(1, Math.round(thinkCjkLen * 1.2 + Math.max(0, m.thinking.length - thinkCjkLen) / 3.8)) : 0;
+      const isThinkOpen = Boolean(expandedThinkIds[m.id] ?? (m.status === 'streaming' && !m.content));
+      return (
+        <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+          <div
+            className={`max-w-[92%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
+              m.role === 'user'
+                ? 'bg-[var(--foreground)] text-[var(--background)]'
+                : 'border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]'
+            }`}
+          >
+            {m.role === 'assistant' && m.thinking && (
+              <div className="mb-1.5 overflow-hidden rounded-lg border border-[var(--card-border)]/70 bg-black/[0.03] dark:bg-white/[0.03]">
+                <button
+                  type="button"
+                  onClick={() => setExpandedThinkIds((p) => ({ ...p, [m.id]: !(p[m.id] ?? (m.status === 'streaming' && !m.content)) }))}
+                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <span>
+                    {m.status === 'streaming' && !m.content ? (isEn ? 'Thinking deeply…' : '正在深度思考…') : (isEn ? 'Reasoning' : '深度思考过程')}
+                    （~{thinkTokens} tokens）
+                  </span>
+                  <span>{isThinkOpen ? '▲' : '▼'}</span>
+                </button>
+                {isThinkOpen && (
+                  <pre
+                    ref={(el) => {
+                      if (el && m.status === 'streaming' && !m.content) el.scrollTop = el.scrollHeight;
+                    }}
+                    className="min-h-[44px] max-h-36 overflow-y-auto whitespace-pre-wrap border-t border-[var(--card-border)]/50 px-2.5 py-2 font-sans text-[11px] leading-5 text-[var(--muted-foreground)]"
+                  >
+                    {m.thinking}
+                  </pre>
+                )}
+              </div>
+            )}
+            {m.role === 'assistant' && m.agentStatus && m.status === 'streaming' && (
+              <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                <span>{m.agentStatus}</span>
+              </div>
+            )}
+            {m.role === 'assistant' && Array.isArray(m.toolTrace) && m.toolTrace.length > 0 && (
+              <div className="mb-2 space-y-1.5">
+                {m.toolTrace.map((tr, tIdx) => {
+                  const isPending = Boolean(tr.output?.pendingApproval);
+                  const isRejected = Boolean(tr.output?.rejected);
+                  const isError = Boolean(tr.output?.error || tr.output?.blocked);
+                  const approveKey = `${m.id}:${tIdx}`;
+                  const busy = approvingToolKey === approveKey;
+                  const argPreview = tr.call?.arguments && Object.keys(tr.call.arguments).length > 0
+                    ? JSON.stringify(tr.call.arguments).slice(0, 120)
+                    : '';
+                  return (
+                    <div
+                      key={approveKey}
+                      className={`rounded-lg border px-2 py-1.5 text-[10px] ${
+                        isPending
+                          ? 'border-amber-500/40 bg-amber-500/10'
+                          : isError || isRejected
+                            ? 'border-rose-500/30 bg-rose-500/[0.06]'
+                            : 'border-[var(--card-border)] bg-black/[0.025] dark:bg-white/[0.03]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono font-semibold text-[var(--foreground)]">
+                          {tr.call?.name || 'tool'}
+                        </span>
+                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                          isPending
+                            ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                            : isRejected
+                              ? 'bg-zinc-500/20 text-zinc-600 dark:text-zinc-300'
+                              : isError
+                                ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        }`}>
+                          {isPending
+                            ? (isEn ? 'Approval needed' : '等待确认')
+                            : isRejected
+                              ? (isEn ? 'Cancelled' : '已取消')
+                              : isError
+                                ? (isEn ? 'Failed' : '失败')
+                                : (isEn ? 'Done' : '已完成')}
+                          {typeof tr.durationMs === 'number' && !isPending ? ` · ${tr.durationMs}ms` : ''}
+                        </span>
+                      </div>
+                      {argPreview && (
+                        <div className="mt-0.5 truncate font-mono text-[9.5px] text-[var(--muted-foreground)]">
+                          {argPreview}
+                        </div>
+                      )}
+                      {tr.output?.error && (
+                        <div className="mt-0.5 text-[10px] text-rose-600 dark:text-rose-400">
+                          {String(tr.output.error)}
+                        </div>
+                      )}
+                      {tr.output?.message && !tr.output?.error && (
+                        <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                          {String(tr.output.message)}
+                        </div>
+                      )}
+                      {isPending && (
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void msgActionsRef.current.handlePendingToolDecision(m.id, tIdx, 'approve-continue')}
+                            className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {busy ? (isEn ? 'Running…' : '执行中…') : (isEn ? 'Approve & Continue' : '批准并继续')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void msgActionsRef.current.handlePendingToolDecision(m.id, tIdx, 'reject')}
+                            className="rounded-md border border-[var(--card-border)] px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-50"
+                          >
+                            {isEn ? 'Reject' : '取消'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {Array.isArray(m.images) && m.images.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap gap-1.5">
+                {m.images.map((img, idx) => (
+                  <img key={idx} src={img.dataUrl} alt={img.name} className="h-16 w-16 rounded-lg border border-white/20 object-cover" />
+                ))}
+              </div>
+            )}
+            {m.role === 'user' && m.quotedText && (
+              <div className="mb-1.5 rounded-lg border-l-2 border-current/45 bg-black/10 px-2 py-1 text-[11px] leading-4 opacity-85 dark:bg-black/20">
+                <div className="line-clamp-3 whitespace-pre-wrap break-words">“{m.quotedText}”</div>
+              </div>
+            )}
+            {m.role === 'assistant' && m.content ? (
+              <div className="prose prose-xs max-w-none break-words dark:prose-invert">
+                <MarkdownRenderer content={m.content} />
+                {m.status === 'streaming' && <span className="jy-stream-cursor" />}
+              </div>
+            ) : (
+              <div className="whitespace-pre-wrap break-words">
+                {m.content || (m.status === 'streaming' ? (m.agentStatus || (isEn ? 'Thinking / generating…' : '思考/生成中…')) : '')}
+                {m.status === 'streaming' && <span className="jy-stream-cursor" />}
+              </div>
+            )}
+          </div>
+          {m.role === 'assistant' && m.status !== 'streaming' && m.content && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-1">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(m.content);
+                  showToast(isEn ? 'Copied reply' : '已复制回答');
+                }}
+                className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-black/5 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+              >
+                {isEn ? 'Copy' : '复制'}
+              </button>
+              <button
+                type="button"
+                onClick={() => msgActionsRef.current.openInlineCueSave(m.content)}
+                className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--brand)] hover:bg-blue-500/10"
+              >
+                {isEn ? 'Save CUE' : '存为 CUE 卡'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void msgActionsRef.current.saveTaskInline(m.content)}
+                className="rounded-md px-1.5 py-0.5 text-[10px] text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+              >
+                {isEn ? 'Add Task' : '加入今日任务'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void msgActionsRef.current.saveNoteInline(m.content)}
+                className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-black/5 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+              >
+                {isEn ? 'Save Note' : '存入笔记'}
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    });
+  }, [messages, quickChips, isEn, expandedThinkIds, approvingToolKey, showToast]);
+
+  if (isOnAiPage) return null;
+
+  const widgetPanel = (
+    <div
+      data-desktop-ai-widget
+      aria-hidden={!embedded && !open}
+      inert={!embedded && !open}
+      className={
+        embedded
+          ? 'flex h-[100dvh] w-full flex-col bg-[var(--background)] text-[var(--foreground)]'
+          : `${open ? 'jy-modal-in' : 'jy-ai-exit'} fixed z-[220] flex h-[min(580px,calc(100dvh-100px))] w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] text-[var(--foreground)] shadow-[0_24px_68px_rgba(0,0,0,0.45)]`
+      }
+      style={embedded ? undefined : { right: pos.right, bottom: pos.bottom }}
+    >
+      {/* Draggable Header */}
+      <div
+        onPointerDown={onHeaderPointerDown}
+        onPointerMove={onHeaderPointerMove}
+        onPointerUp={onHeaderPointerUp}
+        className={`flex items-center justify-between gap-2 border-b border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5 ${embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[var(--foreground)] text-[var(--background)]">
+            <span className="material-icons-round text-sm">auto_awesome</span>
+          </span>
+          <div className="min-w-0">
+            <div className="truncate text-xs font-semibold">AI 悬浮快问</div>
+            <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+              {activeModel ? `${activeModel.providerName} · ${activeModel.id}` : (isEn ? 'No model selected' : '未选择模型')}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => { stopGeneration(); setMessages([]); setAttachedImages([]); setError(''); sessionIdRef.current = `quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; }}
+              title="清空当前悬浮对话"
+              className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              清空
+            </button>
+          )}
+          {!embedded && (
+            <button
+              type="button"
+              onClick={() => void openNativeFloatAi()}
+              title="弹出独立桌面置顶小窗（跨应用悬浮）"
+              className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              置顶小窗
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void promoteToWorkspace()}
+            title={messages.length > 0 ? '将当前悬浮对话转存到主工作台并打开' : '打开完整 JackYun AI 工作台'}
+            className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+          >
+            {messages.length > 0 ? '转存工作台' : '完整版'}
+          </button>
+          {!embedded && (
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="收起 AI 悬浮窗"
+              className="grid h-7 w-7 place-items-center rounded-lg text-[var(--muted-foreground)] hover:bg-black/5 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+            >
+              <span className="material-icons-round text-base">close</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Model & Thinking Control Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-[11px]">
+        <select
+          aria-label="选择本地模型"
+          value={selectedModelKey}
+          onChange={(e) => setSelectedModelKey(e.target.value)}
+          className="max-w-[175px] truncate rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--foreground)]"
+        >
+          {models.length === 0 && <option value="">无可用模型</option>}
+          {models.map((m) => (
+            <option key={m.modelSpec} value={m.modelSpec}>
+              {m.loaded ? '● ' : ''}{m.providerName} · {m.id}
+            </option>
+          ))}
+        </select>
+        <div className="relative flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setAgentMode((v) => !v)}
+            title={agentMode ? (isEn ? 'Agent Mode ON: AI can call tasks, notes, timetable, CUE & plugins' : 'Agent 模式已开启：可直接调用任务、笔记、课表、CUE 卡与插件工具') : (isEn ? 'Switch to Agent Mode' : '点击开启 Agent 工具调用模式')}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+              agentMode
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${agentMode ? 'bg-emerald-500' : 'bg-[var(--muted-foreground)]/50'}`} />
+            {agentMode ? 'Agent' : (isEn ? 'Chat' : '普通')}
+          </button>
+          {agentMode && (
+            <button
+              type="button"
+              onClick={() => setAllowWebSearch((v) => !v)}
+              title={allowWebSearch ? (isEn ? 'Web search enabled for Agent' : 'Agent 联网搜索已开启') : (isEn ? 'Allow Agent web search' : '允许 Agent 联网搜索')}
+              className={`rounded-lg border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                allowWebSearch
+                  ? 'border-blue-500/40 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                  : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              {isEn ? 'Web' : '联网'}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loadingModels}
+            onClick={() => void loadModels()}
+            className="rounded-lg border border-[var(--card-border)] px-2 py-1 disabled:opacity-50"
+          >
+            {isEn ? 'Rescan' : '重扫'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !notePickerOpen;
+              setNotePickerOpen(next);
+              if (next) void loadVaultNotes();
+            }}
+            className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[var(--foreground)] hover:border-[var(--foreground)]/30"
+            title={isEn ? 'Attach a note from local Notes Vault' : '引用本地笔记库中的笔记作为上下文'}
+          >
+            {isEn ? 'Notes' : '引用笔记'}
+          </button>
+          {notePickerOpen && (
+            <div className="absolute left-0 top-full z-40 mt-1 max-h-52 w-56 overflow-y-auto rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-1.5 shadow-xl">
+              {vaultNotes.length === 0 ? (
+                <div className="px-2 py-3 text-center text-[10px] text-[var(--muted-foreground)]">
+                  {isEn ? 'No local notes found' : '暂无本地笔记'}
+                </div>
+              ) : (
+                vaultNotes.map((n) => (
+                  <button
+                    key={n.filename}
+                    type="button"
+                    onClick={() => void attachVaultNote(n.filename)}
+                    className="block w-full truncate rounded-lg px-2 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:bg-[var(--background)]"
+                  >
+                    {n.title}
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-0.5 rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-0.5">
+          {([
+            ['off', '不思考'],
+            ['low', '轻'],
+            ['medium', '中'],
+            ['high', '深'],
+          ] as const).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setThinkingEffort(val)}
+              className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                thinkingEffort === val
+                  ? 'bg-[var(--foreground)] text-[var(--background)]'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loadingModels && (
+        <div className="space-y-1 px-3 py-1.5">
+          <progress aria-label={isEn ? 'Scanning for models' : '正在扫描模型'} className="block h-1 w-full accent-[var(--brand)]" />
+          <p role="status" className="text-[10px] text-[var(--muted-foreground)]">
+            {isEn ? 'Checking local servers and API profiles…' : '正在检查本机服务和 API 档案…'}
+          </p>
+        </div>
+      )}
+      {modelScanFailed && (
+        <p role="status" className="px-3 py-1.5 text-[11px] text-[var(--muted-foreground)]">
+          {isEn ? 'Model scan failed. Check the local server and rescan.' : '模型扫描失败。请检查本机服务，再重新扫描。'}
+        </p>
+      )}
+
+      {/* Context Pill */}
+      {contextText && (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)] bg-blue-500/[0.06] px-3 py-1.5 text-[11px]">
+          <label className="flex min-w-0 cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={attachContext}
+              onChange={(e) => setAttachContext(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--brand)]"
+            />
+            <span className="truncate font-medium text-[var(--foreground)]">
+              {isEn ? 'Bound: ' : '已绑定：'}{contextLabel || (isEn ? 'Current context' : '当前内容')}
+            </span>
+          </label>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              title={isEn ? 'Chat clears automatically when switching CUE, note, task, or page' : '切换 CUE / 笔记 / 任务或页面时自动清空对话，避免上下文冲突'}
+              className="rounded bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-medium text-[var(--brand)]"
+            >
+              {isEn ? 'Auto-reset' : '切换自动清空'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setContextText('');
+                setContextLabel('');
+                setAttachContext(false);
+              }}
+              className="shrink-0 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              {isEn ? 'Clear' : '清除'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Messages Area */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={listRef}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              userScrolledUpRef.current = true;
+              setShowJumpBottom(true);
+            }
+          }}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (dist <= 20) {
+              userScrolledUpRef.current = false;
+              setShowJumpBottom(false);
+            } else if (dist > 44) {
+              userScrolledUpRef.current = true;
+              setShowJumpBottom(true);
+            }
+          }}
+          className="h-full space-y-3 overflow-y-auto overscroll-contain p-3"
+        >
+        {renderedMessages}
+
+        {/* Inline Save-as-CUE Card Form (zero page switch!) */}
+        {cueDraft.open && (
+          <div className="space-y-2 rounded-xl border border-[var(--brand)]/40 bg-[var(--background)] p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <strong className="text-[var(--brand)]">原地保存为 CUE 卡片</strong>
+              <button
+                type="button"
+                onClick={() => setCueDraft((p) => ({ ...p, open: false }))}
+                className="text-[11px] text-[var(--muted-foreground)]"
+              >
+                取消
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                value={cueDraft.subjectName}
+                onChange={(e) => setCueDraft((p) => ({ ...p, subjectName: e.target.value }))}
+                placeholder="学科"
+                className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 py-1 text-xs"
+              />
+              <input
+                value={cueDraft.unit}
+                onChange={(e) => setCueDraft((p) => ({ ...p, unit: e.target.value }))}
+                placeholder="单元"
+                className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 py-1 text-xs"
+              />
+            </div>
+            <input
+              value={cueDraft.prompt}
+              onChange={(e) => setCueDraft((p) => ({ ...p, prompt: e.target.value }))}
+              placeholder="CUE 题干"
+              className="w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 py-1 text-xs"
+            />
+            <textarea
+              value={cueDraft.answer}
+              onChange={(e) => setCueDraft((p) => ({ ...p, answer: e.target.value }))}
+              rows={3}
+              placeholder="参考答案与得分点"
+              className="w-full resize-none rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 py-1 text-xs"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={cueDraft.saving || !cueDraft.prompt.trim()}
+                onClick={() => void saveCueInline()}
+                className="rounded-lg bg-[var(--brand)] px-3 py-1 text-xs font-semibold text-white disabled:opacity-40"
+              >
+                {cueDraft.saving ? '保存中…' : '确认写入 CUE 库'}
+              </button>
+            </div>
+          </div>
+        )}
+        </div>
+        {showJumpBottom && (
+          <button
+            type="button"
+            onClick={() => {
+              userScrolledUpRef.current = false;
+              setShowJumpBottom(false);
+              if (listRef.current) {
+                listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
+              }
+            }}
+            title={isEn ? 'Scroll to bottom' : '回到底部'}
+            className="jy-spring-btn absolute bottom-2.5 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--card-border)] bg-[var(--card)] text-[var(--foreground)] shadow-lg backdrop-blur-md"
+          >
+            <span className="material-icons-round text-base">arrow_downward</span>
+          </button>
+        )}
+      </div>
+
+      {streaming && (
+        <div className="border-t border-[var(--card-border)] px-2.5 pt-2">
+          <AiProgressBar
+            active={streaming}
+            stepIndex={quickAiStage}
+            totalSteps={3}
+            stepLabel={
+              quickAiStage === 1
+                ? (isEn ? 'Connecting to local model…' : '正在连接本机模型…')
+                : quickAiStage === 2
+                  ? (isEn ? 'Reasoning…' : '正在深度思考…')
+                  : (isEn ? 'Generating answer…' : '流式生成回答中…')
+            }
+            percent={quickAiSmooth.percent}
+            detail={`${activeModel?.id || 'Local AI'} · ${quickAiSmooth.elapsedSec.toFixed(1)}s`}
+            compact
+          />
+        </div>
+      )}
+      {error && (
+        <div className="border-t border-rose-500/20 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-500">
+          {error}
+        </div>
+      )}
+      {toast && (
+        <div className="border-t border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+          {toast}
+        </div>
+      )}
+
+      {/* Composer */}
+      <div
+        className="border-t border-[var(--card-border)] bg-[var(--background)] p-2.5"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          void handleImageFiles(e.dataTransfer.files);
+        }}
+      >
+        {/* Quoted Selection Card directly above the input so user sees what is quoted */}
+        {attachContext && contextText && (contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted')) && (
+          <div className="mb-2 flex items-start justify-between gap-2 rounded-xl border border-[#2563eb]/30 bg-[#2563eb]/[0.08] px-2.5 py-2 text-[11px]">
+            <div className="min-w-0 flex-1 border-l-2 border-[#3b82f6] pl-2">
+              <div className="text-[10px] font-semibold text-[#3b82f6]">
+                {isEn ? 'Quoted Selection' : '已自动引用划词'}
+              </div>
+              <div className="mt-0.5 line-clamp-2 break-words text-[var(--foreground)]/90">
+                “{contextText}”
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setContextText('');
+                setContextLabel('');
+                setAttachContext(false);
+              }}
+              title={isEn ? 'Remove quote' : '移除引用'}
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-full text-[var(--muted-foreground)] hover:bg-black/10 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+            >
+              ×
+            </button>
+          </div>
+        )}
+        {attachedImages.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachedImages.map((img, i) => (
+              <div key={i} className="relative">
+                <img src={img.dataUrl} alt={img.name} className="h-12 w-12 rounded-lg border border-[var(--card-border)] object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setAttachedImages((prev) => prev.filter((_, idx) => idx !== i))}
+                  className="absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full bg-zinc-900 text-[10px] text-white"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {(voiceMode || voiceRecording || voiceTranscribing || voiceHint) && (
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+            <span className="font-medium text-emerald-700 dark:text-emerald-300">
+              {voiceHint || (voiceMode ? (isEn ? 'Voice Mode active' : '语音模式运行中') : '')}
+            </span>
+            <div className="flex items-center gap-1">
+              {voiceMode && (voicePhase === 'speaking' || voicePhase === 'idle') && !streaming && (
+                <button
+                  type="button"
+                  onClick={() => void startQuickVoiceRecording(true)}
+                  className="rounded-md border border-emerald-500/40 px-2 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-200"
+                >
+                  {isEn ? 'Speak' : '说话'}
+                </button>
+              )}
+              {voiceMode && (
+                <button
+                  type="button"
+                  onClick={stopQuickVoiceMode}
+                  className="rounded-md border border-rose-500/35 px-2 py-0.5 font-semibold text-rose-600 hover:bg-rose-500/15 dark:text-rose-300"
+                >
+                  {isEn ? 'Exit' : '退出语音'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="flex items-end gap-1.5">
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              void handleImageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            title="上传或粘贴截图（支持 ⌘V 粘贴图片）"
+            onClick={() => imageInputRef.current?.click()}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+          >
+            <span className="material-icons-round text-base">image</span>
+          </button>
+          <button
+            type="button"
+            disabled={voiceTranscribing}
+            title={voiceRecording ? (isEn ? 'Stop mic & transcribe' : '停止录音并转写') : (isEn ? 'Mic dictation (Whisper)' : '麦克风模式（语音转文字）')}
+            onClick={() => (voiceRecording ? stopQuickVoiceRecording(false) : void startQuickVoiceRecording(false))}
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-all ${
+              voiceRecording
+                ? 'animate-pulse border-rose-500 bg-rose-500 text-white'
+                : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <span className="material-icons-round text-base">{voiceRecording ? 'stop' : 'mic_none'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={voiceTranscribing && !voiceMode}
+            title={voiceMode ? (isEn ? 'Exit Voice Mode' : '退出语音模式') : (isEn ? 'Voice Mode (Hands-free + TTS)' : '语音模式（免动手对话 + 朗读）')}
+            onClick={toggleQuickVoiceMode}
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-all ${
+              voiceMode
+                ? 'border-emerald-500 bg-emerald-500 text-white'
+                : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            <span className="material-icons-round text-base">graphic_eq</span>
+          </button>
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => {
+              const items = Array.from(e.clipboardData?.items || []);
+              const imgs = items.filter((it) => it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean) as File[];
+              if (imgs.length > 0) {
+                e.preventDefault();
+                void handleImageFiles(imgs);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void sendMessage();
+              }
+            }}
+            rows={2}
+            placeholder={
+              attachContext && contextText && (contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted'))
+                ? (isEn ? 'Ask about the quote above, or press Enter to explain…' : '针对上方引用提问，或直接按 Enter 解释…')
+                : (isEn ? 'Ask anything or paste screenshot (⌘V), Enter to send, Esc to close…' : '提问或 ⌘V 粘贴截图，Enter 发送，Esc 收起…')
+            }
+            className="min-h-[42px] max-h-28 flex-1 resize-none rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs leading-5 outline-none focus:border-[var(--brand)]"
+          />
+          {streaming ? (
+            <button
+              type="button"
+              onClick={stopGeneration}
+              className="h-9 shrink-0 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500"
+            >
+              {isEn ? 'Stop' : '停止'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!input.trim() && attachedImages.length === 0 && !(attachContext && contextText && (contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted')))}
+              onClick={() => void sendMessage()}
+              className="h-9 shrink-0 rounded-xl bg-[var(--foreground)] px-3.5 text-xs font-semibold text-[var(--background)] disabled:opacity-35"
+            >
+              {isEn ? 'Send' : '发送'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (embedded) return widgetPanel;
+
+  return typeof document === 'undefined' ? null : createPortal(
+    <>
+      {/* Global Selection Popover Bar */}
+      {selectionBar && (
+        <div
+          data-desktop-ai-selection-bar
+          style={{
+            left: selectionBar.x,
+            top: selectionBar.y,
+            transform: selectionBar.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+          }}
+          className="jy-modal-in fixed z-[230] flex w-max max-w-[calc(100vw-16px)] flex-nowrap items-center gap-1 whitespace-nowrap rounded-full border border-[var(--card-border)] bg-[var(--card)] px-1.5 py-1 text-xs shadow-[0_12px_36px_rgba(0,0,0,0.42)] backdrop-blur-xl"
+        >
+          <button
+            type="button"
+            onClick={() => handleSelectionAction('ask')}
+            className="jy-spring-btn inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--foreground)] px-2.5 py-1 text-[11px] font-semibold text-[var(--background)] hover:opacity-90"
+          >
+            <span className="material-icons-round text-xs">auto_awesome</span>
+            <span>{isEn ? 'Ask AI' : '问 AI'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectionAction('explain')}
+            className="jy-spring-btn shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            {isEn ? 'Explain' : '解释'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectionAction('cue')}
+            className="jy-spring-btn shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            {isEn ? 'CUE Card' : '制 CUE 卡'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectionAction('practice')}
+            className="jy-spring-btn shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            {isEn ? 'Practice' : '变式题'}
+          </button>
+        </div>
+      )}
+
+      {/* Draggable In-Page Floating AI Widget */}
+      {widgetVisible && widgetPanel}
+
+      {/* Sleek Bottom-Right Floating Launcher (replaces cloud web FAB in desktop mode) */}
+      <button
+        type="button"
+        onClick={openWidgetWithCurrentPage}
+        aria-label={isEn ? 'Open Quick AI (⌘J)' : '打开 AI 悬浮快问 (⌘J)'}
+        title={isEn ? 'Quick AI (⌘J) · Select any text to ask immediately' : 'AI 悬浮快问 (⌘J) · 划选任意文字也能直接呼出'}
+        className="fixed bottom-5 right-5 z-[210] flex h-12 items-center gap-2 rounded-full border border-[var(--card-border)] bg-[var(--foreground)] px-4 text-xs font-semibold text-[var(--background)] shadow-[0_14px_36px_rgba(0,0,0,0.35)] transition-transform hover:-translate-y-0.5 active:scale-95"
+      >
+        <span className="material-icons-round text-lg">auto_awesome</span>
+        <span>{open ? (isEn ? 'Hide AI' : '收起快问') : (isEn ? 'Quick AI' : 'AI 快问')}</span>
+      </button>
+    </>, document.body
+  );
+}
