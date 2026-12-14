@@ -1,0 +1,402 @@
+'use client';
+
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+
+export interface LocalModelDetail {
+  id: string;
+  state: 'loaded' | 'not-loaded' | 'unknown';
+  kind: 'chat' | 'vision' | 'embedding' | 'unknown';
+  supportsVision?: boolean;
+}
+
+export interface LocalServerInfo {
+  id: string;
+  name: string;
+  port: number;
+  protocol: 'openai' | 'ollama';
+  online: boolean;
+  status?: 'ready' | 'online_no_models' | 'offline' | 'error';
+  models: string[];
+  modelDetails?: LocalModelDetail[];
+  embeddingModels?: string[];
+}
+
+export type VisionCapability = 'yes' | 'no' | 'unknown';
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
+
+export interface SavedApiProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  visionCapability?: VisionCapability;
+  apiKey?: string;
+  apiKeyMasked?: string;
+  apiKeyStorage?: 'keychain' | 'local-file';
+  hasApiKey?: boolean;
+}
+
+export interface DesktopModelOption {
+  key: string;
+  kind: 'local' | 'profile' | 'companion';
+  displayName: string;
+  providerName: string;
+  modelSpec: string;
+  description: string;
+  stateTag?: string;
+  supportsVision?: boolean;
+  visionCapability: VisionCapability;
+  profile?: SavedApiProfile;
+  companionProvider?: string;
+  companionOnline?: boolean;
+  companionTabOpen?: boolean;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+  kind?: 'text' | 'image';
+  content: string;
+  dataUrl?: string;
+  truncated?: boolean;
+  originalChars?: number;
+  includedChars?: number;
+  encodedBytes?: number;
+}
+
+export interface AttachmentReportItem {
+  name: string;
+  status: 'added' | 'truncated' | 'skipped';
+  reason: string;
+}
+
+export interface DraftEntry {
+  text: string;
+  attachments: Attachment[];
+}
+
+export interface ToolTraceItem {
+  step: number;
+  call: { name: string; args: Record<string, unknown> };
+  output: {
+    tool: string;
+    approvalId?: string;
+    owner?: string;
+    durationMs?: number;
+    result?: unknown;
+    error?: string;
+    pendingApproval?: boolean;
+    summary?: string;
+    rejected?: boolean;
+  };
+}
+
+export interface MessageVersion {
+  content: string;
+  reasoning?: string;
+  modelName?: string;
+  elapsedMs?: number;
+  charsPerSec?: number;
+}
+
+export interface PromptSkillItem {
+  id: string;
+  name: string;
+  command: string;
+  description: string;
+  category: string;
+  enabled: boolean;
+  body: string;
+}
+
+export interface Message {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  failed?: boolean;
+  status?: 'complete' | 'streaming' | 'stopped' | 'interrupted' | 'error';
+  finishReason?: string;
+  errorMessage?: string;
+  modelName?: string;
+  attachments?: Array<{ name: string; size: number; content?: string }>;
+  images?: Array<{ name: string; dataUrl: string }>;
+  elapsedMs?: number;
+  charsPerSec?: number;
+  toolTrace?: ToolTraceItem[];
+  ragCitations?: Array<{ docTitle: string; filename: string; pageHint: number; chunkIndex: number; citation: string; score: number }>;
+  versions?: MessageVersion[];
+  activeVersion?: number;
+  createdAt?: string;
+}
+
+export interface ConversationSettings {
+  systemPrompt?: string;
+  temperature?: number;
+  maxTokens?: number;
+  enableThinking?: boolean;
+  thinkingEffort?: ThinkingEffort;
+  historyTurns?: number;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  pinned?: boolean;
+  archived?: boolean;
+  modelKey?: string;
+  settings?: ConversationSettings;
+  messages: Message[];
+  updatedAt: string;
+}
+
+export interface StudyContextSummary {
+  timetable: { current: string | null; next: string | null; todayCount: number } | null;
+  cues: { total: number; dueCount: number };
+  promptSnippet: string;
+}
+
+export const STORAGE_KEY = 'jackyun-ai-workspace-chats-v2';
+export const DRAFTS_STORAGE_KEY = 'jackyun-ai-workspace-drafts-v2';
+export const LEGACY_DRAFTS_STORAGE_KEY = 'jackyun-ai-workspace-drafts-v1';
+export const DEFAULT_MODEL_STORAGE_KEY = 'jackyun-ai-default-model-v1';
+export const MAX_ATTACHMENTS = 5;
+export const MAX_IMAGE_BYTES = 4_000_000;
+export const MAX_TEXT_FILE_BYTES = 300_000;
+export const MAX_RICH_DOC_BYTES = 16 * 1024 * 1024;
+export const MAX_TEXT_CHARS = 24_000;
+export const MAX_TOTAL_PAYLOAD_BYTES = 18 * 1024 * 1024;
+export const RICH_DOC_EXT_RE = /\.(pdf|docx|pptx|xlsx|rtf|doc|html|htm)$/i;
+
+export function estimateAttachmentBytes(a: Attachment): number {
+  if (typeof a.encodedBytes === 'number' && a.encodedBytes > 0) return a.encodedBytes;
+  if (a.kind === 'image' && a.dataUrl) return a.dataUrl.length;
+  return new TextEncoder().encode(a.content || '').length;
+}
+
+export function formatBytesMB(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.ceil(bytes / 1024))} KB`;
+}
+
+export const API_PRESETS = [
+  { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { name: 'DeepSeek R1', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner' },
+  { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-72B-Instruct' },
+  { name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
+  { name: '智谱 BigModel', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+];
+
+export const ROLE_PRESETS = [
+  {
+    id: 'physics9702',
+    label: 'CAIE Physics 9702',
+    prompt: '你是 CAIE AS & A-Level Physics (9702) 金牌考官。请用中文清晰讲解并保留标准英文物理术语，按 Mark Scheme 的 M1/A1/B1 得分点拆解步骤，公式使用标准 LaTeX，最后点出常见扣分点与单位陷阱。',
+  },
+  {
+    id: 'edexcelmath',
+    label: 'Edexcel Math / M1',
+    prompt: '你是 Edexcel A-Level Mathematics（含 Pure Math 与 Mechanics 1）导师。请用中文分步推导并搭配标准英文数学术语，力学题先列受力分析与正方向约定，公式使用标准 LaTeX，最后给出验算与边界条件检查。',
+  },
+  {
+    id: 'alevelcs',
+    label: 'A-Level CS',
+    prompt: '你是 A-Level Computer Science 导师与系统工程师。请用中文讲透原理并保留标准英文考纲术语（Pseudocode、Big-O、架构、网络与数据库），给出可直接背诵的得分关键词与代码实现。',
+  },
+  {
+    id: 'ielts',
+    label: 'IELTS 7.5+ 考官',
+    prompt: '你是资深雅思写作与阅读考官。请从 Task Response、Coherence、Lexical Resource、Grammar 四个维度精准批改，并给出可直接套用的地道高分替换句。',
+  },
+  {
+    id: 'epq',
+    label: 'EPQ 学术审稿',
+    prompt: '你是英国 EPQ（Extended Project Qualification）学术指导老师。请检查论证严谨性、文献批判深度（Critical Evaluation）与学术英语表达，指出论点漏洞并给出可执行修改建议。',
+  },
+  {
+    id: 'cue',
+    label: '错题深度拆解',
+    prompt: '请帮我定位这道错题的根本知识漏洞、提炼通用解题模板，并出 2 道由浅入深的同类变式题（附标准答案与得分点解析）。',
+  },
+  {
+    id: 'feynman',
+    label: '费曼学习法',
+    prompt: '请用费曼学习法讲解这个概念：先用一句大白话讲清本质，再给一个生活类比，接着补充严格英文定义与公式，最后出 1 个反问检验我是否真正懂了。',
+  },
+  {
+    id: 'concise',
+    label: '极简速查',
+    prompt: '你是高效的桌面效率助手。请用最短、最直接的要点给出准确答案（中文讲解 + 标准英文术语），省略寒暄和铺垫。',
+  },
+];
+
+export const DEFAULT_SYSTEM_PROMPT_ZH = `你是 JackYun 桌面学习助手。请严格遵循以下输出纪律：
+1. 直接高效：遇到简单寒暄、常识问答或简短指令时直接作答，不展开冗余推理。
+2. 严禁重复循环：无论思考过程还是最终回复，每一步必须推进新结论；严禁重复相同句子、反复自我确认或在原地打转；得出答案后立刻结束思考并输出最终内容。
+3. 清晰结构：优先使用简洁要点与标准 LaTeX 公式（行内 $...$、块级 $$...$$），省略空洞客套话。
+4. 诚实边界：遇到不确定信息时明确说明，不编造事实或引用。`;
+
+export const DEFAULT_SYSTEM_PROMPT_EN = `You are JackYun Desktop Study Assistant. Follow these strict rules:
+1. Be direct: answer greetings, quick lookups, and simple requests concisely without unnecessary reasoning.
+2. No repetition loops: every step in reasoning or output must add new progress; never repeat sentences, second-guess settled conclusions, or loop. Finish immediately once the answer is clear.
+3. Clean structure: use concise bullet points and standard LaTeX ($...$ / $$...$$), skipping filler.
+4. Stay honest: state uncertainty clearly rather than fabricating facts.`;
+
+export function stripLegacyAttachmentDump(content: string): string {
+  if (!content) return '';
+  return content.replace(/\n*--- 附件：[^\n]+ ---\n```[\s\S]*?(?:```|$)/g, '').trim();
+}
+
+export function buildUserPayloadText(m: Message, isEn: boolean): string {
+  const baseText = m.content || '';
+  const attachList = Array.isArray(m.attachments) ? m.attachments : [];
+  if (attachList.length === 0) {
+    return baseText || (Array.isArray(m.images) && m.images.length > 0 ? (isEn ? 'Please analyze this image.' : '请分析这张图片。') : '');
+  }
+  const hasLegacyDump = baseText.includes('--- 附件：');
+  if (hasLegacyDump) return baseText;
+  const attachText = attachList
+    .filter((a) => typeof a.content === 'string' && a.content.trim())
+    .map((a) => `\n\n--- 附件：${a.name} ---\n\`\`\`\n${a.content}\n\`\`\``)
+    .join('');
+  return `${baseText}${attachText}`.trim() || (isEn ? 'Please analyze the attached file(s).' : '请分析我挂载的附件内容。');
+}
+
+export function formatConversationPreview(messages: Message[], isEn: boolean): string {
+  if (!Array.isArray(messages) || messages.length === 0) return isEn ? 'No messages yet' : '暂无消息';
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    const clean = stripLegacyAttachmentDump(msg?.content || '').replace(/[#*`>_~]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (clean) return clean.slice(0, 44);
+    if (msg?.attachments && msg.attachments.length > 0) {
+      return `📎 ${msg.attachments[0].name}${msg.attachments.length > 1 ? ` +${msg.attachments.length - 1}` : ''}`;
+    }
+    if (msg?.images && msg.images.length > 0) {
+      return isEn ? `[Image ×${msg.images.length}]` : `[图片 ×${msg.images.length}]`;
+    }
+    if (msg?.reasoning?.trim()) {
+      return msg.reasoning.replace(/\s+/g, ' ').trim().slice(0, 44);
+    }
+  }
+  return isEn ? 'No messages yet' : '暂无消息';
+}
+
+export function makeId() {
+  return typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `id-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function createConversation(): Conversation {
+  return { id: makeId(), title: '新对话', pinned: false, archived: false, messages: [], updatedAt: new Date().toISOString() };
+}
+
+export function formatModelKeyShort(key?: string): string {
+  if (!key) return '';
+  if (key.startsWith('local::')) {
+    const parts = key.split('::');
+    return parts.slice(3).join('::') || key;
+  }
+  if (key.startsWith('profile::')) return 'Cloud API';
+  if (key.startsWith('companion::')) return `${key.slice('companion::'.length)} (Relay)`;
+  return key;
+}
+
+export function estimateTokenCount(text: string): number {
+  if (!text) return 0;
+  const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  const other = Math.max(0, text.length - cjk);
+  return Math.max(1, Math.round(cjk * 1.2 + other / 3.8));
+}
+
+export const ThinkingStreamBox = memo(function ThinkingStreamBox({
+  reasoning,
+  isActivelyThinking,
+  hasAnswerContent,
+  isEn = false,
+}: {
+  reasoning: string;
+  isActivelyThinking: boolean;
+  hasAnswerContent: boolean;
+  isEn?: boolean;
+}) {
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const userScrolledUpRef = useRef(false);
+
+  const isOpen = manualOpen !== null ? manualOpen : (isActivelyThinking && !hasAnswerContent);
+  const approxTokens = useMemo(() => estimateTokenCount(reasoning), [reasoning]);
+
+  useEffect(() => {
+    if (!isOpen || userScrolledUpRef.current) return;
+    const el = boxRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [reasoning, isOpen]);
+
+  return (
+    <div className="mb-2.5 overflow-hidden rounded-xl border border-[var(--card-border)] bg-[var(--card)] text-xs text-[var(--muted-foreground)]">
+      <button
+        type="button"
+        onClick={() => setManualOpen((prev) => !(prev !== null ? prev : (isActivelyThinking && !hasAnswerContent)))}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-medium transition-colors hover:bg-[var(--background)]"
+      >
+        <span className="flex items-center gap-2">
+          {isActivelyThinking && !hasAnswerContent ? (
+            <span className="h-2 w-2 animate-pulse rounded-full bg-[#4285F4]" />
+          ) : (
+            <span className="material-icons-round text-[14px] opacity-75">psychology</span>
+          )}
+          <span>
+            {isActivelyThinking && !hasAnswerContent
+              ? (isEn ? `Thinking… (~${approxTokens} tokens)` : `正在深度思考… (~${approxTokens} tokens)`)
+              : (isEn ? `Thought process (~${approxTokens} tokens)` : `深度思考过程 (~${approxTokens} tokens)`)}
+          </span>
+        </span>
+        <span className="material-icons-round text-sm opacity-70 transition-transform" style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}>
+          expand_more
+        </span>
+      </button>
+      {isOpen && (
+        <div
+          ref={boxRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            userScrolledUpRef.current = el.scrollHeight - el.scrollTop - el.clientHeight > 28;
+          }}
+          className={`min-h-[56px] overflow-y-auto border-t border-[var(--card-border)]/70 bg-[var(--background)] px-3 py-2.5 whitespace-pre-wrap text-[12px] leading-5 text-[var(--muted-foreground)] ${
+            isActivelyThinking && !hasAnswerContent ? 'max-h-44' : 'max-h-72'
+          }`}
+        >
+          {reasoning}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export function splitThinkTags(raw: string, existingReasoning?: string): { content: string; reasoning: string } {
+  const thinkMatches = [...raw.matchAll(/<think>([\s\S]*?)(?:<\/think>|$)/gi)];
+  if (thinkMatches.length === 0) {
+    return { content: raw, reasoning: existingReasoning || '' };
+  }
+  const extracted = thinkMatches.map((m) => m[1].trim()).filter(Boolean).join('\n\n');
+  const cleaned = raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+  const mergedReasoning = [existingReasoning, extracted].filter(Boolean).join('\n\n');
+  return { content: cleaned, reasoning: mergedReasoning };
+}
+
+export function downloadTextFile(filename: string, text: string, mime = 'text/markdown;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

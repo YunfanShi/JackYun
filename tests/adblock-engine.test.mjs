@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 import * as adblockEngine from '../overlays/companion-extension/adblock-engine.mjs';
+import * as vpnDiagnostics from '../overlays/companion-extension/vpn-diagnostics.mjs';
 
 const {
   ADBLOCK_ALL_RULESETS,
@@ -120,6 +121,7 @@ test('Companion ADBLOCK_PAUSE_SITE_ONCE pauses a site for the current session wi
 
   vm.runInNewContext(source, {
     ...adblockEngine,
+    ...vpnDiagnostics,
     chrome,
     URL,
     crypto: webcrypto,

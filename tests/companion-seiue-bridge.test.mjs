@@ -6,6 +6,7 @@ import { webcrypto } from 'node:crypto';
 
 test('Companion captures, retries and safely reports SEIUE synchronization', async () => {
   const adblockEngine = await import('../overlays/companion-extension/adblock-engine.mjs');
+  const vpnDiagnostics = await import('../overlays/companion-extension/vpn-diagnostics.mjs');
   const path = new URL('../website/jackyun-portal/companion-extension/background.js', import.meta.url);
   const source = (await readFile(path, 'utf8')).replace(/^\s*import\s[\s\S]*?;\s*/gm, '');
   const storage = {};
@@ -38,6 +39,7 @@ test('Companion captures, retries and safely reports SEIUE synchronization', asy
   };
   const context = vm.createContext({
     ...adblockEngine,
+    ...vpnDiagnostics,
     chrome, crypto: webcrypto, TextEncoder, URL, AbortSignal, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     navigator: { userAgent: 'Chrome', platform: 'Mac' },
     btoa: value => Buffer.from(value, 'binary').toString('base64'),

@@ -64,6 +64,7 @@ test('Companion persists an offline clip across worker restarts and resends its 
   const { runInNewContext } = await import('node:vm');
   const { webcrypto } = await import('node:crypto');
   const adblockEngine = await import('../overlays/companion-extension/adblock-engine.mjs');
+  const vpnDiagnostics = await import('../overlays/companion-extension/vpn-diagnostics.mjs');
   const script = (await readFile(new URL('../overlays/companion-extension/background.js', import.meta.url), 'utf8')).replace(/^\s*import\s[\s\S]*?;\s*/gm, '');
   const dir = mkdtempSync(join(tmpdir(), 'jack-inbox-worker-'));
   const storage = {};
@@ -84,7 +85,7 @@ test('Companion persists an offline clip across worker restarts and resends its 
       tabs: { onActivated: noopEvent, onUpdated: noopEvent, onRemoved: noopEvent },
       idle: { onStateChanged: noopEvent },
     };
-    runInNewContext(script, { ...adblockEngine, chrome, URL, crypto: webcrypto, AbortSignal, TextEncoder, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {}, navigator: { userAgent: 'Chrome', platform: 'Mac' },
+    runInNewContext(script, { ...adblockEngine, ...vpnDiagnostics, chrome, URL, crypto: webcrypto, AbortSignal, TextEncoder, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {}, navigator: { userAgent: 'Chrome', platform: 'Mac' },
       fetch: async (url, options = {}) => {
         if (!online) throw new TypeError('connection refused');
         const path = new URL(url).pathname.split('/').at(-1);
