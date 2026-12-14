@@ -80,6 +80,51 @@ test('checkGitHubRelease auto-binds SHA256SUMS.txt to core and portal assets and
   assert.equal(resPortal.recommendedAction, 'portal-hot-update');
 });
 
+test('checkGitHubRelease falls back cleanly to GitHub Web Releases when api.github.com returns HTTP 403', async () => {
+  const coreSha = 'a'.repeat(64);
+  const portalSha = 'b'.repeat(64);
+  const fetchImpl = async (url) => {
+    const s = String(url);
+    if (s.includes('api.github.com')) {
+      return { ok: false, status: 403 };
+    }
+    if (s === 'https://github.com/YunfanShi/JackYun/releases/latest') {
+      return { ok: true, status: 200, url: 'https://github.com/YunfanShi/JackYun/releases/tag/v0.4.2' };
+    }
+    if (s === 'https://github.com/YunfanShi/JackYun/releases/expanded_assets/v0.4.2') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => [
+          '<a href="/YunfanShi/JackYun/releases/download/v0.4.2/JackYun-Desktop-0.4.2-macos-arm64.app.tar.gz">app</a>',
+          '<a href="/YunfanShi/JackYun/releases/download/v0.4.2/jackyun-portal-3.86.2-desktop.0.4.2.tar.gz">portal</a>',
+          '<a href="/YunfanShi/JackYun/releases/download/v0.4.2/SHA256SUMS.txt">sums</a>',
+        ].join('\n'),
+      };
+    }
+    if (s.endsWith('/SHA256SUMS.txt')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `${coreSha}  JackYun-Desktop-0.4.2-macos-arm64.app.tar.gz\n${portalSha}  jackyun-portal-3.86.2-desktop.0.4.2.tar.gz\n`,
+      };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const res = await checkGitHubRelease({ desktopVersion: '0.4.0', portalVersion: '3.86.2', fetchImpl });
+  assert.equal(res.ok, true);
+  assert.equal(res.source, 'github-web-fallback');
+  assert.equal(res.tagName, 'v0.4.2');
+  assert.equal(res.hasChecksums, true);
+  assert.equal(res.coreUpdateAvailable, true);
+  assert.equal(res.portalUpdateAvailable, true);
+  assert.equal(res.recommendedAction, 'core-atomic-update');
+  assert.equal(res.atomicCoreAsset?.sha256, coreSha);
+  assert.equal(res.portalAssets[0].version, '3.86.2-desktop.0.4.2');
+  assert.equal(res.portalAssets[0].sha256, portalSha);
+});
+
 test('stageAndApplyCoreAppUpdate verifies SHA-256, stages sibling .app, and generates atomic swap + rollback script', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'jackyun-atomic-core-'));
   try {

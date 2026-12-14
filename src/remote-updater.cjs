@@ -62,6 +62,55 @@ function resolveCurrentAppBundlePath(explicitPath) {
   return null;
 }
 
+async function fetchGitHubReleaseViaWeb({ repo, desktopVersion, fetchImpl, signal }) {
+  const latestRes = await fetchImpl(`https://github.com/${repo}/releases/latest`, {
+    redirect: 'follow',
+    headers: { 'User-Agent': `JackYun-Desktop/${desktopVersion}` },
+    signal,
+  });
+  if (latestRes.status === 404) return { notFound: true };
+  if (!latestRes.ok) throw new Error(`GitHub Web Releases 返回 HTTP ${latestRes.status}`);
+  const finalUrl = String(latestRes.url || '');
+  const tagMatch = finalUrl.match(/\/releases\/tag\/([^/?#]+)/);
+  if (!tagMatch) return { notFound: true };
+  const tagName = decodeURIComponent(tagMatch[1]);
+
+  const expandedRes = await fetchImpl(`https://github.com/${repo}/releases/expanded_assets/${encodeURIComponent(tagName)}`, {
+    headers: { 'User-Agent': `JackYun-Desktop/${desktopVersion}` },
+    signal,
+  });
+  const html = expandedRes.ok ? await expandedRes.text() : '';
+  const escapedRepo = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const linkRe = new RegExp(`href="(\\/${escapedRepo}\\/releases\\/download\\/[^"]+)"`, 'g');
+  const seen = new Set();
+  const assets = [];
+  let m;
+  while ((m = linkRe.exec(html))) {
+    const relPath = m[1];
+    if (seen.has(relPath)) continue;
+    seen.add(relPath);
+    const name = decodeURIComponent(relPath.split('/').pop() || '');
+    if (!name) continue;
+    assets.push({
+      name,
+      size: 0,
+      browser_download_url: `https://github.com${relPath}`,
+    });
+  }
+
+  return {
+    notFound: false,
+    data: {
+      tag_name: tagName,
+      name: `JackYun Desktop ${tagName}`,
+      body: '',
+      published_at: null,
+      html_url: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
+      assets,
+    },
+  };
+}
+
 async function checkGitHubRelease(options = {}) {
   const repo = options.repo || process.env.JACKYUN_UPDATE_REPO || DEFAULT_REPO;
   if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repo)) {
@@ -75,13 +124,16 @@ async function checkGitHubRelease(options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
   try {
-    const res = await fetchImpl(url, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `JackYun-Desktop/${currentDesktopVersion}`,
-      },
-      signal: controller.signal,
-    });
+    let data = null;
+    let source = 'github-api';
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': `JackYun-Desktop/${currentDesktopVersion}`,
+    };
+    const token = options.token || process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetchImpl(url, { headers, signal: controller.signal });
     if (res.status === 404) {
       return {
         ok: true,
@@ -93,7 +145,30 @@ async function checkGitHubRelease(options = {}) {
         moduleAssets: [],
       };
     }
-    if (!res.ok) {
+    if (res.ok) {
+      data = await res.json();
+    } else if (res.status === 403 || res.status === 429 || res.status >= 500) {
+      // Automatic fallback to rate-limit-free GitHub Web Releases when REST API hits 403/429 quota
+      const web = await fetchGitHubReleaseViaWeb({
+        repo,
+        desktopVersion: currentDesktopVersion,
+        fetchImpl,
+        signal: controller.signal,
+      });
+      if (web.notFound) {
+        return {
+          ok: true,
+          repo,
+          hasRelease: false,
+          message: '远程仓库尚未发布正式 Release。',
+          coreUpdateAvailable: false,
+          portalAssets: [],
+          moduleAssets: [],
+        };
+      }
+      data = web.data;
+      source = 'github-web-fallback';
+    } else {
       return {
         ok: false,
         repo,
@@ -101,7 +176,6 @@ async function checkGitHubRelease(options = {}) {
         error: `GitHub Releases 返回 HTTP ${res.status}`,
       };
     }
-    const data = await res.json();
     const releaseVersion = normalizeTagVersion(data.tag_name);
     const assets = Array.isArray(data.assets) ? data.assets : [];
 
@@ -165,6 +239,7 @@ async function checkGitHubRelease(options = {}) {
     return {
       ok: true,
       repo,
+      source,
       hasRelease: true,
       hasChecksums: Object.keys(checksums).length > 0,
       tagName: data.tag_name || '',
