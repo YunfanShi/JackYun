@@ -180,6 +180,31 @@ export default function SeiueScheduleSync({
   const [companionBusy, setCompanionBusy] = useState(false);
   const [companionStatus, setCompanionStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [companionGuideOpen, setCompanionGuideOpen] = useState(false);
+  const [companionMeta, setCompanionMeta] = useState<{ version: string; zipUrl: string }>({
+    version: '2.5.1',
+    zipUrl: '/downloads/jackyun-companion-v2.5.1.zip',
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/downloads/companion-release.json', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((meta) => {
+        if (cancelled || !meta || typeof meta !== 'object') return;
+        const v = String(meta.version || meta.latestVersion || meta.previewVersion || '').trim();
+        const zip = String(meta.zip || meta.previewZip || '').trim();
+        if (v) {
+          setCompanionMeta({
+            version: v,
+            zipUrl: zip || `/downloads/jackyun-companion-v${v}.zip`,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const ownerRef = useRef('');
 
@@ -641,9 +666,10 @@ export default function SeiueScheduleSync({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || '解压插件失败');
       setCompanionGuideOpen(true);
+      const ver = data.version || companionMeta.version;
       setCompanionStatus({
         ok: true,
-        text: `已解压 v${data.version || '2.5.0'} 并在访达打开：${data.extractedDir || '~/Downloads/JackYun-Companion-v2.5.0'}`,
+        text: `已解压 v${ver} 并在访达打开：${data.extractedDir || `~/Downloads/JackYun-Companion-v${ver}`}`,
       });
     } catch (err) {
       setCompanionStatus({
@@ -687,7 +713,7 @@ export default function SeiueScheduleSync({
         ok: true,
         text: data.companionConnected
           ? '已通知浏览器中的 JackYun Companion，插件会在 1 分钟内后台静默续期并自动刷新课表。'
-          : '已发出续期信号；当前尚未检测到插件心跳，请确认浏览器已加载 v2.5.0 本地互联版 Companion。',
+          : `已发出续期信号；当前尚未检测到插件心跳，请确认浏览器已加载 v${companionMeta.version} 本地互联版 Companion。`,
       });
     } catch (err) {
       setCompanionStatus({
@@ -839,7 +865,7 @@ export default function SeiueScheduleSync({
             </button>
           </div>
           <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
-            <strong>推荐 · JackYun Companion 插件全自动续期：</strong>在浏览器加载最新版 JackYun Companion (v2.5.0) 后，只要打开 <a href="https://chalk-c3.seiue.com/" target="_blank" rel="noopener noreferrer" className="underline">chalk-c3.seiue.com</a>，插件会自动捕获并静默同步 Token 到本机桌面端，无需手动复制。
+            <strong>推荐 · JackYun Companion 插件全自动续期：</strong>在浏览器加载最新版 JackYun Companion (v{companionMeta.version}) 后，只要打开 <a href="https://chalk-c3.seiue.com/" target="_blank" rel="noopener noreferrer" className="underline">chalk-c3.seiue.com</a>，插件会自动捕获并静默同步 Token 到本机桌面端，无需手动复制。
           </div>
           <ol className="list-decimal space-y-1 pl-4 text-xs leading-5 text-[var(--muted-foreground)]">
             <li>如未使用 Companion 插件，可在浏览器安装油猴并导入右上角「油猴助手脚本」（已适配 https://chalk-c3.seiue.com/*）。</li>
@@ -967,7 +993,7 @@ export default function SeiueScheduleSync({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-[var(--foreground)]">JackYun Companion 浏览器插件 (v2.5.0 · 本地互联版)</span>
+            <span className="text-xs font-semibold text-[var(--foreground)]">JackYun Companion 浏览器插件 (v{companionMeta.version} · 本地互联版)</span>
             <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
               多源净网引擎 · 反拦截一键暂停 · VPN 诊断 · SEIUE 自动续期
             </span>
@@ -1004,12 +1030,12 @@ export default function SeiueScheduleSync({
             <span>打开 / 复制扩展页</span>
           </button>
           <a
-            href="/downloads/jackyun-companion-v2.5.0.zip"
-            download="jackyun-companion-v2.5.0.zip"
+            href={companionMeta.zipUrl}
+            download={`jackyun-companion-v${companionMeta.version}.zip`}
             className="inline-flex items-center gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
           >
             <span aria-hidden="true" className="material-icons-round text-sm">download</span>
-            <span>导出 ZIP (v2.5.0)</span>
+            <span>导出 ZIP (v{companionMeta.version})</span>
           </a>
           <button
             type="button"
@@ -1034,9 +1060,9 @@ export default function SeiueScheduleSync({
       )}
       {companionGuideOpen && (
         <ol className="mt-2 list-decimal space-y-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] py-2.5 pl-7 pr-3 text-xs leading-5 text-[var(--muted-foreground)]">
-          <li>点击上方 <strong>「一键解压并在访达打开」</strong>，软件会自动把最新版插件解压到 <code className="rounded bg-black/5 px-1 dark:bg-white/10">~/Downloads/JackYun-Companion-v2.5.0</code> 并弹出访达窗口。</li>
+          <li>点击上方 <strong>「一键解压并在访达打开」</strong>，软件会自动把最新版插件解压到 <code className="rounded bg-black/5 px-1 dark:bg-white/10">~/Downloads/JackYun-Companion-v{companionMeta.version}</code> 并弹出访达窗口。</li>
           <li>在 Chrome / Edge / Arc 地址栏输入 <code className="rounded bg-black/5 px-1 dark:bg-white/10">chrome://extensions</code>（或点上方「打开 / 复制扩展页」），开启右上角 <strong>开发者模式</strong>。</li>
-          <li>点击左上角 <strong>「加载已解压的扩展程序」</strong>，选择刚刚打开的 <code className="rounded bg-black/5 px-1 dark:bg-white/10">JackYun-Companion-v2.5.0</code> 文件夹即可完成安装或覆盖升级。</li>
+          <li>点击左上角 <strong>「加载已解压的扩展程序」</strong>，选择刚刚打开的 <code className="rounded bg-black/5 px-1 dark:bg-white/10">JackYun-Companion-v{companionMeta.version}</code> 文件夹即可完成安装或覆盖升级。</li>
         </ol>
       )}
     </div>
