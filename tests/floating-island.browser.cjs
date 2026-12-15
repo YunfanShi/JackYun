@@ -59,7 +59,7 @@ async function main() {
     const timetableBtn = island.getByRole('button', { name: '展开课表', exact: true });
     await timetableBtn.waitFor();
     await island.waitForLoadState('networkidle');
-    assert.ok(commands.some(command => command.action === 'resize' && command.width === 396 && command.height === 60));
+    assert.ok(commands.some(command => command.action === 'resize' && command.width === 396 && command.height === 48));
 
     async function publish(key, value) {
       await writer.evaluate(({ key, value }) => {
@@ -86,7 +86,7 @@ async function main() {
     const liveTask = island.getByRole('button', { name: '任务计时 · 复习物理', exact: true });
     await liveTask.waitFor();
     await timetableBtn.getByText('物理').waitFor();
-    assert.ok(commands.some(command => command.action === 'resize' && command.width === 560 && command.height === 60));
+    assert.ok(commands.some(command => command.action === 'resize' && command.width === 560 && command.height === 48));
 
     await liveTask.click();
     await island.waitForLoadState('networkidle');

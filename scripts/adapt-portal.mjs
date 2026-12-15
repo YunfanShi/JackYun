@@ -145,6 +145,7 @@ for (const [overlayFile, target] of [
   ['desktop-tasks-page.tsx', 'src/app/(portal)/study/tasks/page.tsx'],
   ['desktop-tasks-modals.tsx', 'src/app/(portal)/study/tasks/desktop-tasks-modals.tsx'],
   ['desktop-tasks-quick-add.tsx', 'src/app/(portal)/study/tasks/desktop-tasks-quick-add.tsx'],
+  ['desktop-tasks-shared.ts', 'src/app/(portal)/study/tasks/desktop-tasks-shared.ts'],
   ['desktop-live-activities.ts', 'src/lib/desktop-live-activities.ts'],
   ['float-timetable-page.tsx', 'src/app/float/timetable/page.tsx'],
   ['float-focus-guard-page.tsx', 'src/app/float/focus-guard/page.tsx'],

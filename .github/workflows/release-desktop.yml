@@ -1,0 +1,87 @@
+name: Release JackYun Desktop (macOS arm64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.4.3)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable (arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Install desktop & portal dependencies
+        run: |
+          npm ci
+          npm --prefix website/jackyun-portal ci
+
+      - name: Verify version metadata & i18n
+        run: |
+          npm run version:check
+          node --test tests/desktop-i18n.test.mjs tests/atomic-self-update.test.mjs
+
+      - name: Build Portal & Companion extension
+        run: |
+          npm run adapt:portal
+          npm run build:portal
+
+      - name: Download portable macOS arm64 Node runtime
+        run: |
+          NODE_VER="v22.22.1"
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-arm64.tar.gz" -o /tmp/node-arm64.tar.gz
+          tar -xzf /tmp/node-arm64.tar.gz -C /tmp
+          cp "/tmp/node-${NODE_VER}-darwin-arm64/bin/node" /tmp/jackyun-portable-node
+          chmod +x /tmp/jackyun-portable-node
+
+      - name: Prepare standalone portal & build Tauri .app
+        env:
+          JACKYUN_NODE_BINARY: /tmp/jackyun-portable-node
+        run: |
+          npm run prepare:portal
+          npx tauri build --bundles app
+
+      - name: Package .dmg, .app.tar.gz, Portal hot-update & SHA256SUMS
+        run: |
+          VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
+          mkdir -p release-assets
+          npm run pack:portal
+          cp dist-packages/jackyun-portal-*.tar.gz release-assets/
+          cp website/jackyun-portal/public/downloads/jackyun-companion-v*.zip release-assets/
+          cp website/jackyun-portal/public/downloads/companion-release.json release-assets/
+          codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/JackYun Desktop.app"
+          tar -czf "release-assets/JackYun-Desktop-${VERSION}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "JackYun Desktop.app"
+          npm run pack:dmg
+          cp "src-tauri/target/release/bundle/dmg/JackYun-Desktop-${VERSION}-macos-arm64.dmg" release-assets/
+          (cd release-assets && shasum -a 256 * > SHA256SUMS.txt)
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          gh release view "$TAG" >/dev/null 2>&1 \
+            && gh release upload "$TAG" release-assets/* --clobber \
+            || gh release create "$TAG" release-assets/* --title "JackYun Desktop ${TAG}" --notes-file RELEASE_NOTES.md
