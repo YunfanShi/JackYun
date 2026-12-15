@@ -47,6 +47,9 @@ interface PlannerTask {
   pomodoroCount?: number;
   start?: string;
   endTime?: string;
+  location?: string;
+  reminderMinutesBefore?: number | null;
+  reminderAt?: string;
   deadline?: string;
   courseId?: string;
   courseName?: string;
@@ -1838,6 +1841,20 @@ export default function DesktopTasksPage() {
                     {task.start}{task.endTime ? `–${task.endTime}` : ''}
                   </span>
                 )}
+                {task.location && (
+                  <span className="inline-flex items-center gap-0.5 rounded bg-sky-500/10 px-1.5 py-0.5 font-medium text-sky-600 dark:text-sky-300">
+                    📍 {task.location}
+                  </span>
+                )}
+                {(task.reminderAt || (task.reminderMinutesBefore !== undefined && task.reminderMinutesBefore !== null)) && (
+                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-600 dark:text-amber-300">
+                    🔔 {task.reminderAt
+                      ? `${task.reminderAt}提醒`
+                      : task.reminderMinutesBefore === 0
+                        ? '准时提醒'
+                        : `提前${task.reminderMinutesBefore}m`}
+                  </span>
+                )}
                 <span className="rounded bg-[var(--card)] px-1.5 py-0.5 font-semibold text-[var(--muted-foreground)]">
                   {(task.actualMinutes || 0) > 0 ? `🍅 ${task.actualMinutes}/${task.durationMinutes}m` : `${task.durationMinutes}m`}
                 </span>
@@ -3500,12 +3517,95 @@ export default function DesktopTasksPage() {
                   onChange={(e) =>
                     void updateTask(selectedTask.id, {
                       start: e.target.value,
-                      endTime: e.target.value ? hhmmAddMinutes(e.target.value, selectedTask.durationMinutes) : '',
+                      endTime: e.target.value ? (selectedTask.endTime || hhmmAddMinutes(e.target.value, selectedTask.durationMinutes)) : '',
                     })
                   }
                   className="w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs"
                 />
               </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--muted-foreground)]">结束时刻</span>
+                <input
+                  type="time"
+                  value={selectedTask.endTime || ''}
+                  onChange={(e) => void updateTask(selectedTask.id, { endTime: e.target.value })}
+                  className="w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--muted-foreground)]">位置 / 地点</span>
+                <input
+                  key={`loc-${selectedTask.id}`}
+                  type="text"
+                  maxLength={120}
+                  defaultValue={selectedTask.location || ''}
+                  placeholder="如：办公室 302 / 图书馆 4F"
+                  onBlur={(e) => {
+                    const nextLoc = e.target.value.trim();
+                    if (nextLoc !== (selectedTask.location || '')) {
+                      void updateTask(selectedTask.id, { location: nextLoc });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
+                  }}
+                  className="w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs outline-none focus:border-[var(--brand)]"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <span className="block text-[11px] text-[var(--muted-foreground)]">时间提醒（弹窗 + 浮窗）</span>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={
+                      selectedTask.reminderAt
+                        ? 'custom'
+                        : selectedTask.reminderMinutesBefore !== undefined && selectedTask.reminderMinutesBefore !== null
+                          ? String(selectedTask.reminderMinutesBefore)
+                          : 'none'
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'none') {
+                        void updateTask(selectedTask.id, { reminderMinutesBefore: null, reminderAt: null });
+                      } else if (v === 'custom') {
+                        void updateTask(selectedTask.id, {
+                          reminderMinutesBefore: null,
+                          reminderAt: selectedTask.reminderAt || selectedTask.start || '09:00',
+                        });
+                      } else {
+                        void updateTask(selectedTask.id, {
+                          reminderMinutesBefore: Number(v),
+                          reminderAt: null,
+                        });
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs"
+                  >
+                    <option value="none">不提醒</option>
+                    <option value="0">准时提醒（0m）</option>
+                    <option value="5">提前 5 分钟</option>
+                    <option value="10">提前 10 分钟</option>
+                    <option value="15">提前 15 分钟</option>
+                    <option value="30">提前 30 分钟</option>
+                    <option value="60">提前 1 小时</option>
+                    <option value="custom">自定义提醒时刻</option>
+                  </select>
+                  {selectedTask.reminderAt && (
+                    <input
+                      type="time"
+                      value={selectedTask.reminderAt}
+                      onChange={(e) => void updateTask(selectedTask.id, { reminderAt: e.target.value || null })}
+                      className="w-24 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-xs"
+                    />
+                  )}
+                </div>
+              </div>
 
               <label className="space-y-1">
                 <span className="text-[11px] text-[var(--muted-foreground)]">预计分钟数（5–360）</span>

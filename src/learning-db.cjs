@@ -1569,6 +1569,15 @@ function openLearningDb(dataDir) {
       const endTime = typeof raw.endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw.endTime.trim())
         ? raw.endTime.trim()
         : undefined;
+      const location = typeof raw.location === 'string' && raw.location.trim()
+        ? raw.location.trim().slice(0, 120)
+        : undefined;
+      const reminderMinutesBefore = raw.reminderMinutesBefore !== undefined && raw.reminderMinutesBefore !== null && raw.reminderMinutesBefore !== '' && Number.isFinite(Number(raw.reminderMinutesBefore))
+        ? Math.min(1440, Math.max(0, Math.round(Number(raw.reminderMinutesBefore))))
+        : undefined;
+      const reminderAt = typeof raw.reminderAt === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw.reminderAt.trim())
+        ? raw.reminderAt.trim()
+        : undefined;
       const note = typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim().slice(0, 2000) : undefined;
       const tags = Array.isArray(raw.tags)
         ? raw.tags.map((x) => String(x || '').trim().slice(0, 24)).filter(Boolean).slice(0, 12)
@@ -1607,6 +1616,9 @@ function openLearningDb(dataDir) {
         ...(deadline ? { deadline } : {}),
         ...(start ? { start } : {}),
         ...(endTime ? { endTime } : {}),
+        ...(location ? { location } : {}),
+        ...(reminderMinutesBefore !== undefined ? { reminderMinutesBefore } : {}),
+        ...(reminderAt ? { reminderAt } : {}),
         durationMinutes,
         actualMinutes: Math.max(0, Math.round(Number(raw.actualMinutes) || 0)),
         pomodoroCount: Math.max(0, Math.round(Number(raw.pomodoroCount) || 0)),
@@ -1723,6 +1735,20 @@ function openLearningDb(dataDir) {
       else if (typeof patch.start === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(patch.start.trim())) next.start = patch.start.trim();
       if (patch.endTime === '' || patch.endTime === null) delete next.endTime;
       else if (typeof patch.endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(patch.endTime.trim())) next.endTime = patch.endTime.trim();
+      if (patch.location === '' || patch.location === null) delete next.location;
+      else if (typeof patch.location === 'string') {
+        const loc = patch.location.trim().slice(0, 120);
+        if (loc) next.location = loc;
+        else delete next.location;
+      }
+      if (patch.reminderMinutesBefore === '' || patch.reminderMinutesBefore === null) delete next.reminderMinutesBefore;
+      else if (patch.reminderMinutesBefore !== undefined && Number.isFinite(Number(patch.reminderMinutesBefore))) {
+        next.reminderMinutesBefore = Math.min(1440, Math.max(0, Math.round(Number(patch.reminderMinutesBefore))));
+      }
+      if (patch.reminderAt === '' || patch.reminderAt === null) delete next.reminderAt;
+      else if (typeof patch.reminderAt === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(patch.reminderAt.trim())) {
+        next.reminderAt = patch.reminderAt.trim();
+      }
 
       if (patch.recurrenceRule !== undefined || patch.recurrencePreset !== undefined) {
         const rawRec = patch.recurrencePreset !== undefined ? patch.recurrencePreset : patch.recurrenceRule;

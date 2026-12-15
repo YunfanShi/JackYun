@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { getSeiueSummary } = require('./seiue-api.cjs');
@@ -11,6 +12,22 @@ const MAX_CUSTOM_ALERTS = 30;
 const DEFAULT_SNOOZE_MINUTES = 360;
 const VALID_LEVELS = new Set(['info', 'warn', 'urgent']);
 const LEVEL_WEIGHT = { urgent: 3, warn: 2, info: 1 };
+const firedTaskReminderKeys = new Set();
+
+function escapeAppleScriptString(str) {
+  return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ').slice(0, 180);
+}
+
+function fireNativeTaskReminder(title, detail) {
+  if (process.platform !== 'darwin') return;
+  try {
+    const safeTitle = escapeAppleScriptString(`JackYun 任务提醒 · ${title}`);
+    const safeBody = escapeAppleScriptString(detail || '任务时间已到');
+    execFile('osascript', ['-e', `display notification "${safeBody}" with title "${safeTitle}" sound name "Glass"`], { timeout: 3000 }, () => {});
+  } catch {
+    // Best-effort macOS notification
+  }
+}
 
 function sendJson(response, status, data) {
   const body = JSON.stringify(data);
@@ -248,7 +265,7 @@ function buildAutoAlerts(dataDir, nowMs = Date.now()) {
     // Keep alerts resilient even if SEIUE store is unavailable
   }
 
-  // 2. Local SQLite CUE due review reminder (low-noise info)
+  // 2. Local SQLite CUE due review reminder (low-noise info) & scheduled task time reminders
   try {
     const db = openLearningDb(dataDir);
     if (typeof db.getInsights === 'function') {
@@ -270,6 +287,65 @@ function buildAutoAlerts(dataDir, nowMs = Date.now()) {
           isCustom: false,
           createdAt: nowIso,
         });
+      }
+    }
+
+    // 2b. Task Workbench scheduled time & location reminders (TickTick-style)
+    if (typeof db.listManualTasks === 'function') {
+      const nowDate = new Date();
+      const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+      const toMin = (hhmm) => {
+        const m = String(hhmm || '').match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+        return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+      };
+      const taskRes = db.listManualTasks({ date: todayStr, limit: 120 });
+      const todayTasks = Array.isArray(taskRes?.tasks) ? taskRes.tasks : [];
+      for (const task of todayTasks) {
+        if (!task || task.status === 'done' || task.status === 'cancelled') continue;
+        if (task.date !== todayStr) continue;
+        const startMin = toMin(task.start);
+        const endMin = toMin(task.endTime);
+        const customRemMin = toMin(task.reminderAt);
+        const hasBefore = task.reminderMinutesBefore !== undefined && task.reminderMinutesBefore !== null && Number.isFinite(Number(task.reminderMinutesBefore));
+        const remMin = customRemMin !== null
+          ? customRemMin
+          : (startMin !== null && hasBefore ? Math.max(0, startMin - Number(task.reminderMinutesBefore)) : null);
+        if (remMin === null) continue;
+        const expireMin = endMin !== null ? endMin + 15 : (startMin !== null ? startMin + Math.max(30, Number(task.durationMinutes || 30)) : remMin + 60);
+        if (nowMin < remMin || nowMin > expireMin) continue;
+
+        const minsToStart = startMin !== null ? startMin - nowMin : 0;
+        const timeRange = task.start ? `${task.start}${task.endTime ? `–${task.endTime}` : ''}` : (task.reminderAt || '');
+        const detailParts = [
+          timeRange,
+          task.location ? `📍 ${task.location}` : '',
+          task.courseName || task.subject || '',
+        ].filter(Boolean);
+        const badge = startMin !== null
+          ? (minsToStart > 0 ? `${minsToStart}m 后` : '正在进行')
+          : '到点提醒';
+
+        auto.push({
+          id: `auto:task-rem:${task.id}:${todayStr}:${remMin}`,
+          title: task.title,
+          detail: detailParts.join(' · ') || '任务提醒时间已到',
+          source: '任务提醒',
+          level: minsToStart <= 5 ? 'urgent' : 'warn',
+          badge,
+          icon: 'alarm',
+          path: '/study/tasks',
+          pinned: false,
+          isCustom: false,
+          createdAt: nowIso,
+        });
+
+        // Fire one-shot native macOS notification within the first 5 minutes of the reminder trigger
+        const fireKey = `${task.id}:${todayStr}:${remMin}`;
+        if (nowMin - remMin <= 5 && !firedTaskReminderKeys.has(fireKey)) {
+          firedTaskReminderKeys.add(fireKey);
+          if (firedTaskReminderKeys.size > 200) firedTaskReminderKeys.clear();
+          fireNativeTaskReminder(task.title, detailParts.join(' · ') || '任务提醒时间已到');
+        }
       }
     }
   } catch {

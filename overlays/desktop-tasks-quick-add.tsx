@@ -20,6 +20,9 @@ interface SmartParsedPreview {
   deadline: string | null;
   startTime: string | null;
   endTime: string | null;
+  location?: string | null;
+  reminderMinutesBefore?: number | null;
+  reminderAt?: string | null;
   durationMinutes: number | null;
   priorityTier: PriorityTier | null;
   isUrgent: boolean | null;
@@ -57,11 +60,11 @@ async function sqlCall<T>(payload: Record<string, unknown>): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok || !data?.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.ok === false) {
+    throw new Error(json?.error || `请求失败（HTTP ${res.status}）`);
   }
-  return data as T;
+  return (json?.result !== undefined ? json.result : json) as T;
 }
 
 export interface DesktopTasksQuickAddProps {
@@ -92,6 +95,11 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
   const [quickCourseId, setQuickCourseId] = useState<string>('');
   const [quickMinutes, setQuickMinutes] = useState<string>('30');
   const [quickCount, setQuickCount] = useState<number>(1);
+  const [quickMetaOpen, setQuickMetaOpen] = useState(false);
+  const [quickStart, setQuickStart] = useState('');
+  const [quickEnd, setQuickEnd] = useState('');
+  const [quickLocation, setQuickLocation] = useState('');
+  const [quickReminder, setQuickReminder] = useState<string>('none');
   const [quickBatchOpen, setQuickBatchOpen] = useState(false);
   const [quickBatchText, setQuickBatchText] = useState('');
   const [creating, setCreating] = useState(false);
@@ -143,12 +151,18 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
       const finalCategory: TaskCategory = parsed.category || 'homework';
       const finalCount = quickCount > 1 ? quickCount : Math.min(10, Math.max(1, Number(parsed.repeatCount) || 1));
       const baseTitle = parsed.cleanTitle || raw;
+      const effectiveStart = quickStart || parsed.startTime || '';
+      const effectiveEnd = quickEnd || parsed.endTime || (effectiveStart ? hhmmAddMinutes(effectiveStart, finalMinutes) : '');
+      const effectiveLocation = quickLocation.trim() || parsed.location || '';
+      const explicitRemMin = quickReminder !== 'none' && Number.isFinite(Number(quickReminder)) ? Number(quickReminder) : null;
+      const effectiveRemMin = explicitRemMin !== null ? explicitRemMin : (parsed.reminderMinutesBefore ?? null);
+      const effectiveRemAt = parsed.reminderAt || '';
 
       const tasksToCreate = Array.from({ length: finalCount }, (_v, idx) => {
-        let start = parsed.startTime || undefined;
-        let endTime = parsed.endTime || undefined;
-        if (parsed.startTime && finalCount > 1) {
-          start = hhmmAddMinutes(parsed.startTime, idx * finalMinutes) || parsed.startTime;
+        let start = effectiveStart || undefined;
+        let endTime = effectiveEnd || undefined;
+        if (effectiveStart && finalCount > 1) {
+          start = hhmmAddMinutes(effectiveStart, idx * finalMinutes) || effectiveStart;
           endTime = hhmmAddMinutes(start, finalMinutes) || undefined;
         }
         return {
@@ -162,6 +176,9 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
           ...(parsed.deadline ? { deadline: parsed.deadline } : {}),
           ...(start ? { start } : {}),
           ...(endTime ? { endTime } : {}),
+          ...(effectiveLocation ? { location: effectiveLocation } : {}),
+          ...(effectiveRemMin !== null ? { reminderMinutesBefore: effectiveRemMin } : {}),
+          ...(effectiveRemAt ? { reminderAt: effectiveRemAt } : {}),
           ...(parsed.tags.length > 0 ? { tags: parsed.tags } : {}),
           ...(parsed.recurrenceRule ? { recurrenceRule: parsed.recurrenceRule, recurrenceLabel: parsed.recurrenceLabel } : {}),
           ...(chosenCourse || {}),
@@ -176,6 +193,10 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
       setQuickText('');
       setQuickPreview(null);
       setQuickCount(1);
+      setQuickStart('');
+      setQuickEnd('');
+      setQuickLocation('');
+      setQuickReminder('none');
       const first = created.created?.[0];
       const countText = created.created.length > 1 ? ` ${created.created.length} 项任务` : '';
       onToast(
@@ -238,6 +259,9 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
             ...(parsed.deadline ? { deadline: parsed.deadline } : {}),
             ...(parsed.startTime ? { start: parsed.startTime } : {}),
             ...(parsed.endTime ? { endTime: parsed.endTime } : {}),
+            ...(parsed.location ? { location: parsed.location } : {}),
+            ...(parsed.reminderMinutesBefore !== undefined && parsed.reminderMinutesBefore !== null ? { reminderMinutesBefore: parsed.reminderMinutesBefore } : {}),
+            ...(parsed.reminderAt ? { reminderAt: parsed.reminderAt } : {}),
             ...(parsed.tags.length > 0 ? { tags: parsed.tags } : {}),
             ...(chosenCourse || {}),
           });
@@ -266,7 +290,7 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
             ref={inputRef}
             value={quickText}
             onChange={(e) => setQuickText(e.target.value)}
-            placeholder={isEn ? 'Quick add task (e.g. "Math P1 2023 Paper 75m !1 #mock") or press N…' : '快速添加任务，支持智能识别：如「纯数 刷2套 P1 卷子 75m !1 #模考」或按 N 聚焦…'}
+            placeholder={isEn ? 'Quick add (e.g. "15:30 Meet Physics teacher @Room302 remind 15m !1")…' : '快速添加，支持时间/地点/提醒：如「15:30 见物理老师 位置 办公室302 提前15分钟提醒 !1」…'}
             maxLength={160}
             className="h-10 w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] pl-10 pr-3 text-xs outline-none focus:border-[var(--brand)]"
           />
@@ -344,6 +368,20 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
 
         <button
           type="button"
+          onClick={() => setQuickMetaOpen((v) => !v)}
+          title={isEn ? 'Set time, location & reminder' : '设置开始/结束时间、位置与提醒（类似滴答清单）'}
+          className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+            quickMetaOpen || quickStart || quickLocation || quickReminder !== 'none'
+              ? 'border-[var(--brand)] bg-[var(--brand)]/12 text-[var(--brand)]'
+              : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+          }`}
+        >
+          <span className="material-icons-round text-sm">alarm</span>
+          <span>{isEn ? 'Time/Loc' : '时间·地点·提醒'}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setQuickBatchOpen((v) => !v)}
           title="一次粘贴或输入多行任务批量添加"
           className={`h-9 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
@@ -386,6 +424,61 @@ export const DesktopTasksQuickAdd = memo(function DesktopTasksQuickAdd({
         ))}
         <span className="ml-auto hidden text-[10px] sm:inline">快捷键：N 聚焦添加 · C 课表勾选 · Esc 关闭抽屉</span>
       </div>
+
+      {quickMetaOpen && (
+        <div className="mt-2.5 grid grid-cols-1 gap-2 rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-2.5 text-xs sm:grid-cols-4">
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-[var(--muted-foreground)]">{isEn ? 'Start Time' : '开始时刻'}</span>
+            <input
+              type="time"
+              value={quickStart}
+              onChange={(e) => {
+                setQuickStart(e.target.value);
+                if (e.target.value && !quickEnd) {
+                  setQuickEnd(hhmmAddMinutes(e.target.value, Math.max(5, Number(quickMinutes) || 30)));
+                }
+              }}
+              className="h-8 w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 text-xs"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-[var(--muted-foreground)]">{isEn ? 'End Time' : '结束时刻'}</span>
+            <input
+              type="time"
+              value={quickEnd}
+              onChange={(e) => setQuickEnd(e.target.value)}
+              className="h-8 w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 text-xs"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-[var(--muted-foreground)]">{isEn ? 'Location' : '位置 / 地点'}</span>
+            <input
+              type="text"
+              maxLength={120}
+              value={quickLocation}
+              onChange={(e) => setQuickLocation(e.target.value)}
+              placeholder={isEn ? 'e.g. Room 302 / Office' : '如：办公室 302 / 图书馆 4F'}
+              className="h-8 w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 text-xs outline-none focus:border-[var(--brand)]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-[var(--muted-foreground)]">{isEn ? 'Reminder' : '时间提醒（弹窗 + 浮窗）'}</span>
+            <select
+              value={quickReminder}
+              onChange={(e) => setQuickReminder(e.target.value)}
+              className="h-8 w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 text-xs"
+            >
+              <option value="none">{isEn ? 'No reminder' : '不提醒'}</option>
+              <option value="0">{isEn ? 'At start time' : '准时提醒（0m）'}</option>
+              <option value="5">{isEn ? '5 min before' : '提前 5 分钟'}</option>
+              <option value="10">{isEn ? '10 min before' : '提前 10 分钟'}</option>
+              <option value="15">{isEn ? '15 min before' : '提前 15 分钟'}</option>
+              <option value="30">{isEn ? '30 min before' : '提前 30 分钟'}</option>
+              <option value="60">{isEn ? '1 hour before' : '提前 1 小时'}</option>
+            </select>
+          </label>
+        </div>
+      )}
 
       {quickBatchOpen && (
         <div className="mt-2.5 space-y-2 rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3">

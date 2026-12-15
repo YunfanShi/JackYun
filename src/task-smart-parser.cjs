@@ -559,6 +559,9 @@ function parseSmartTaskInput(rawText, { baseDate, courses = [] } = {}) {
   let deadline = null;
   let startTime = null;
   let endTime = null;
+  let location = '';
+  let reminderMinutesBefore = null;
+  let reminderAt = null;
   let recurrencePreset = null;
   let matchedCourse = null;
   let repeatCount = 1;
@@ -612,7 +615,64 @@ function parseSmartTaskInput(rawText, { baseDate, courses = [] } = {}) {
     return lead;
   });
 
-  // 4. Extract time range HH:MM-HH:MM
+  // 3b. Extract location (e.g. 位置：办公室302 / 位置 办公室302 / 地点:图书馆4F / @办公室302 / location: Room 204)
+  working = working.replace(/(^|\s)(?:位置|地点|location)\s*[:：]?\s*([^\s,，。;；!！#]+(?:\s+[A-Za-z0-9#楼层室房间厅号-]{1,12})?)/i, (_m, lead, locRaw) => {
+    const cleanLoc = String(locRaw || '').trim().slice(0, 80);
+    if (cleanLoc) {
+      location = cleanLoc;
+      tokens.push({ kind: 'location', label: `📍 ${cleanLoc}` });
+      return lead;
+    }
+    return _m;
+  });
+  if (!location) {
+    working = working.replace(/(^|\s)@([\u4e00-\u9fa5A-Za-z0-9_.\-/]{1,40})(?=\s|$)/g, (_m, lead, locRaw) => {
+      const cleanLoc = String(locRaw || '').trim();
+      if (cleanLoc) {
+        location = cleanLoc;
+        tokens.push({ kind: 'location', label: `📍 ${cleanLoc}` });
+        return lead;
+      }
+      return _m;
+    });
+  }
+
+  // 3c. Extract reminder (e.g. 提前15分钟提醒 / 提前半小时提醒 / 提前1小时提醒 / 准时提醒 / 14:00提醒 / remind 15m)
+  working = working.replace(/(^|\s)提前\s*(\d+(?:\.\d+)?|半)\s*(分钟|分|小时|h|m)\s*(?:提醒|通知)?(?=\s|$)/i, (_m, lead, numStr, unitStr) => {
+    const isHalf = numStr === '半';
+    const isHour = /^(小时|h)$/i.test(unitStr);
+    const mins = isHalf ? 30 : Math.min(1440, Math.max(0, Math.round(Number(numStr) * (isHour ? 60 : 1))));
+    if (Number.isFinite(mins)) {
+      reminderMinutesBefore = mins;
+      tokens.push({ kind: 'reminder', label: `🔔 提前 ${mins >= 60 && mins % 60 === 0 ? `${mins / 60}小时` : `${mins}分钟`}提醒` });
+      return lead;
+    }
+    return _m;
+  });
+  if (reminderMinutesBefore === null) {
+    working = working.replace(/(^|\s)(?:准时提醒|到点提醒|开始时提醒|remind\s+on\s+time)(?=\s|$)/i, (_m, lead) => {
+      reminderMinutesBefore = 0;
+      tokens.push({ kind: 'reminder', label: '🔔 准时提醒' });
+      return lead;
+    });
+  }
+  if (reminderMinutesBefore === null) {
+    working = working.replace(/(^|\s)([01]?\d|2[0-3]):([0-5]\d)\s*(?:提醒|通知)(?=\s|$)/g, (_m, lead, h, m) => {
+      reminderAt = `${String(h).padStart(2, '0')}:${m}`;
+      tokens.push({ kind: 'reminder', label: `🔔 ${reminderAt} 提醒` });
+      return lead;
+    });
+  }
+  if (reminderMinutesBefore === null && !reminderAt) {
+    working = working.replace(/(^|\s)remind\s+(\d+)\s*(m|min|h)(?=\s|$)/i, (_m, lead, numStr, unitStr) => {
+      const mins = Math.min(1440, Math.max(0, Math.round(Number(numStr) * (unitStr.toLowerCase() === 'h' ? 60 : 1))));
+      reminderMinutesBefore = mins;
+      tokens.push({ kind: 'reminder', label: `🔔 提前 ${mins}m 提醒` });
+      return lead;
+    });
+  }
+
+  // 4. Extract time range HH:MM-HH:MM (supports 1-digit hour like 9:30-10:30)
   working = working.replace(/(^|\s)([01]?\d|2[0-3]):([0-5]\d)\s*[-–~至到]\s*([01]?\d|2[0-3]):([0-5]\d)(?=\s|$)/g, (_m, lead, h1, m1, h2, m2) => {
     const st = `${String(h1).padStart(2, '0')}:${m1}`;
     const et = `${String(h2).padStart(2, '0')}:${m2}`;
@@ -629,10 +689,24 @@ function parseSmartTaskInput(rawText, { baseDate, courses = [] } = {}) {
     return _m;
   });
 
-  // 5. Extract standalone start time HH:MM
+  // 5. Extract standalone start time HH:MM or Chinese time like 下午3点半 / 15点20 / 上午9点
   if (!startTime) {
-    working = working.replace(/(^|\s)([01]\d|2[0-3]):([0-5]\d)(?=\s|$)/g, (_m, lead, h, m) => {
-      startTime = `${h}:${m}`;
+    working = working.replace(/(^|\s)([01]?\d|2[0-3]):([0-5]\d)(?=\s|$|[\u4e00-\u9fa5])/g, (_m, lead, h, m) => {
+      startTime = `${String(h).padStart(2, '0')}:${m}`;
+      scopeBucket = scopeBucket || 'today';
+      tokens.push({ kind: 'time', label: `${startTime} 开始` });
+      return lead;
+    });
+  }
+  if (!startTime) {
+    working = working.replace(/(^|\s)(上午|早上|中午|下午|晚上|今晚)?(\d{1,2})点(?:(\d{1,2})分?|半)?(?=\s|$|[\u4e00-\u9fa5])/g, (_m, lead, period, hStr, mStr) => {
+      let h = Number(hStr);
+      if (!Number.isInteger(h) || h < 0 || h > 23) return _m;
+      if ((period === '下午' || period === '晚上' || period === '今晚') && h >= 1 && h <= 11) h += 12;
+      if (period === '中午' && h >= 1 && h <= 3) h += 12;
+      const m = _m.includes('半') ? 30 : (mStr ? Number(mStr) : 0);
+      if (!Number.isInteger(m) || m < 0 || m > 59) return _m;
+      startTime = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
       scopeBucket = scopeBucket || 'today';
       tokens.push({ kind: 'time', label: `${startTime} 开始` });
       return lead;
@@ -838,6 +912,9 @@ function parseSmartTaskInput(rawText, { baseDate, courses = [] } = {}) {
     deadline,
     startTime,
     endTime,
+    location: location || null,
+    reminderMinutesBefore,
+    reminderAt,
     tags,
     recurrenceRule: rec.rule,
     recurrenceLabel: rec.label,
