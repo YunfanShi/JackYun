@@ -32,6 +32,7 @@ import {
   type ActiveFocusTaskSession,
   type CheckedCourseConfig,
   type CourseActionKey,
+  type DurationEstimateEntry,
   type PlannerState,
   type PlannerTask,
   type PriorityTier,
@@ -39,9 +40,11 @@ import {
   type SmartListKey,
   type SmartParsedPreview,
   type SortByKey,
+  type StudySlot,
   type TaskCategory,
   type TaskStatus,
   type TimetableCourseInfo,
+  type TimetableDaySession,
   type ViewMode,
 } from './desktop-tasks-shared';
 

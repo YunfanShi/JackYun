@@ -2,9 +2,28 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.2`
+- **Current Desktop Version**: `v0.4.3`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-14
+- **Last Updated**: 2026-12-15
+
+## [v0.4.3] - 2026-12-15
+
+### CUE 答题卡组件隔离、结构化 JSON 零惩罚约束解码、原生 macOS TCC FFI 与端口三层兜底
+
+重构 CUE 答题卡输入状态与学习页计时器隔离渲染，修复本地小模型 repeat_penalty 破坏 JSON 语法的根因，新增 Rust 原生 TCC 权限调用、三层端口冗余和 prepare-portal.mjs 产物瘦身。
+
+#### Added
+- src/task-smart-parser.cjs、src/learning-db.cjs、src/alerts-api.cjs & overlays/desktop-tasks-*.tsx：补齐 location、reminderMinutesBefore、reminderAt 全链路持久化、自然语言解析与浮窗 + macOS 原生通知。
+- src-tauri/src/main.rs & Info.plist：新增 UNUserNotificationCenter / AVCaptureDevice / AXIsProcessTrustedWithOptions / System Events 原生权限 FFI，新增 45817 自动回收 + 45818–45835 + 127.0.0.1:0 三层端口冗余与 CoreGraphics Ghost Mode。
+- .github/workflows/release-desktop.yml：新增 macOS arm64 自动化发布工作流。
+
+#### Changed
+- overlays/desktop-cue-answer-card.tsx & schedule-control.tsx：拆出 React.memo 隔离输入组件 AnswerDraftComposer 与独立计时徽章 CueFocusTimerBadge，消除按键与 1s 计时触发的 KaTeX 整页重渲染。
+- overlays/desktop-tasks-shared.ts & scripts/prepare-portal.mjs：抽离任务工作台公共类型与工具函数，并过滤内置 node_modules 开发文件瘦身 53 MB。
+
+#### Fixed
+- src/desktop-ai-local.cjs & ai-json.ts：结构化 JSON 请求自动置零重复惩罚并透传 json_schema（400 自动降级重试），增强 <think> 剥离与多候选 JSON 修复。
+- src/lyrics-api.cjs & overlays/desktop-tasks-quick-add.tsx：升级网易云三级搜索 + LRCLIB 模糊时长匹配，并修复任务快捷添加 sqlCall HTTP 200 误判报错。
 
 ## [v0.4.2] - 2026-12-14
 

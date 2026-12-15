@@ -1,10 +1,74 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.4.2",
+  "currentVersion": "0.4.3",
   "portalBaseVersion": "3.86.2",
-  "updatedAt": "2026-12-14",
+  "updatedAt": "2026-12-15",
   "releases": [
+    {
+      "version": "0.4.3",
+      "date": "2026-12-15",
+      "channel": "stable",
+      "user": {
+        "title": "滴答清单级任务提醒、CUE 极速答题与纯黑夜间模式、本地小模型 JSON 稳定化、macOS 原生权限与端口冗余",
+        "summary": "为任务工作台加入开始/结束时间、位置与 macOS 原生到点提醒，彻底根治 CUE 答题卡输入卡顿与单轮防误判逻辑，解决本地 4B/8B 小模型 JSON 报错与网易云歌词未命中问题，新增 macOS 原生系统权限授权、三层端口冗余自动切换、灵动岛幽灵穿透模式，并将安装包体积再减重 53 MB。",
+        "categories": [
+          "任务与提醒",
+          "CUE 与学习体验",
+          "本地 AI 与插件",
+          "macOS 原生体验"
+        ],
+        "highlights": [
+          {
+            "label": "任务工作台：滴答清单级时间段、位置与到点提醒",
+            "detail": "支持一句话自然语言录入（如「15:30 见物理老师 位置 办公室302 提前15分钟提醒 !1」）或面板点选开始/结束时刻、地点与提前提醒，到点同时触发顶部悬浮窗提醒与 macOS 系统通知。"
+          },
+          {
+            "label": "CUE 答题卡零卡顿输入、OLED 纯黑夜间模式与单轮可重选",
+            "detail": "彻底隔离答题卡输入框与 1 秒专注计时器，消除打字卡顿；新增纯黑夜间模式（20:00–06:30 自动开启）、高频按钮外置顶栏、本轮判定误点可「重新选择」，并修复按 1–4 判定时卡片偶发消失与 FSRS 状态保护。"
+          },
+          {
+            "label": "本地小模型 JSON 稳定化与 Companion v2.5.6",
+            "detail": "结构化 JSON 请求自动关闭重复惩罚并启用 LM Studio / Ollama 原生 json_schema 约束解码，大幅提升 4B/8B 小模型批改成功率；ChatGPT 伴侣升级至 v2.5.6，改用右上角轻量悬浮胶囊与二次确认发送。"
+          },
+          {
+            "label": "macOS 原生系统权限授权、三层端口冗余与灵动岛幽灵模式",
+            "detail": "支持通过 macOS 原生 TCC 弹窗主动请求通知、麦克风、辅助功能与自动化权限（设置 → 高级一键触发）；端口 45817 被占时自动回收残留进程并支持 45818–45835 / 系统随机端口三层冗余启动；灵动岛新增 ⌘⇧G 幽灵穿透模式与网易云/LRCLIB 双源歌词修复。"
+          },
+          {
+            "label": "安装包减重 53 MB 与 GitHub Actions 自动发版",
+            "detail": "打包自动剔除内置 node_modules 中的类型声明、SourceMap 与测试文档，进一步压缩 .dmg 安装包体积，并补齐 macOS arm64 自动发版工作流。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "CUE 答题卡组件隔离、结构化 JSON 零惩罚约束解码、原生 macOS TCC FFI 与端口三层兜底",
+        "summary": "重构 CUE 答题卡输入状态与学习页计时器隔离渲染，修复本地小模型 repeat_penalty 破坏 JSON 语法的根因，新增 Rust 原生 TCC 权限调用、三层端口冗余和 prepare-portal.mjs 产物瘦身。",
+        "categories": [
+          "CUE与答题卡",
+          "任务工作台",
+          "本地AI",
+          "macOS原生",
+          "工程构建"
+        ],
+        "changes": {
+          "added": [
+            "src/task-smart-parser.cjs、src/learning-db.cjs、src/alerts-api.cjs & overlays/desktop-tasks-*.tsx：补齐 location、reminderMinutesBefore、reminderAt 全链路持久化、自然语言解析与浮窗 + macOS 原生通知。",
+            "src-tauri/src/main.rs & Info.plist：新增 UNUserNotificationCenter / AVCaptureDevice / AXIsProcessTrustedWithOptions / System Events 原生权限 FFI，新增 45817 自动回收 + 45818–45835 + 127.0.0.1:0 三层端口冗余与 CoreGraphics Ghost Mode。",
+            ".github/workflows/release-desktop.yml：新增 macOS arm64 自动化发布工作流。"
+          ],
+          "changed": [
+            "overlays/desktop-cue-answer-card.tsx & schedule-control.tsx：拆出 React.memo 隔离输入组件 AnswerDraftComposer 与独立计时徽章 CueFocusTimerBadge，消除按键与 1s 计时触发的 KaTeX 整页重渲染。",
+            "overlays/desktop-tasks-shared.ts & scripts/prepare-portal.mjs：抽离任务工作台公共类型与工具函数，并过滤内置 node_modules 开发文件瘦身 53 MB。"
+          ],
+          "fixed": [
+            "src/desktop-ai-local.cjs & ai-json.ts：结构化 JSON 请求自动置零重复惩罚并透传 json_schema（400 自动降级重试），增强 <think> 剥离与多候选 JSON 修复。",
+            "src/lyrics-api.cjs & overlays/desktop-tasks-quick-add.tsx：升级网易云三级搜索 + LRCLIB 模糊时长匹配，并修复任务快捷添加 sqlCall HTTP 200 误判报错。"
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.4.2",
       "date": "2026-12-14",
