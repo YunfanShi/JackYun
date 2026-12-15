@@ -196,7 +196,7 @@ function handleCompanionCueQuiz(request, response, url) {
     companionHeartbeatAt = now;
     readJsonBody(request, (err, body) => {
       if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
-      const allowedTypes = new Set(['next', 'prev', 'skip', 'rate', 'close']);
+      const allowedTypes = new Set(['next', 'prev', 'skip', 'rate', 'send-current', 'close']);
       const type = typeof body.type === 'string' && allowedTypes.has(body.type) ? body.type : '';
       if (!type) return sendJson(request, response, 400, { ok: false, error: '无效的控制指令' });
       if (type === 'close') {
@@ -211,7 +211,8 @@ function handleCompanionCueQuiz(request, response, url) {
         cueId: typeof body.cueId === 'string' ? body.cueId.slice(0, 200) : '',
         ...(status ? { status } : {}),
         ...(grade ? { grade } : {}),
-        autoSendNext: body.autoSendNext !== false,
+        autoSendNext: body.autoSendNext === true,
+        advanceAfter: body.advanceAfter !== false,
         createdAt: Date.now(),
       };
       return sendJson(request, response, 200, { ok: true, seq: cmdSeq });

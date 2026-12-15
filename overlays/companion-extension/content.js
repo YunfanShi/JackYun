@@ -975,6 +975,34 @@
     wrap.classList.toggle('dark', isChatGptDarkTheme());
   }
 
+  let cueHudPendingRate = null;
+
+  function renderCueHudPendingRate() {
+    if (!cueHudShadow) return;
+    cueHudShadow.querySelectorAll('[data-rate]').forEach((btn) => {
+      const isSelected = Boolean(
+        cueHudPendingRate
+        && btn.getAttribute('data-rate') === cueHudPendingRate.status
+        && Number(btn.getAttribute('data-grade')) === cueHudPendingRate.grade
+      );
+      btn.classList.toggle('selected', isSelected);
+    });
+    const confirmRow = cueHudShadow.querySelector('.confirm-row');
+    const confirmSendBtn = cueHudShadow.querySelector('.confirm-send-btn');
+    const confirmOnlyBtn = cueHudShadow.querySelector('.confirm-only-btn');
+    if (!confirmRow || !confirmSendBtn || !confirmOnlyBtn) return;
+    if (!cueHudPendingRate) {
+      confirmRow.classList.remove('show');
+      return;
+    }
+    const isLast = cueHudState && Number(cueHudState.index) + 1 >= Number(cueHudState.total || 1);
+    confirmSendBtn.textContent = isLast
+      ? `确认「${cueHudPendingRate.label}」完成`
+      : `确认「${cueHudPendingRate.label}」并发下一题 →`;
+    confirmOnlyBtn.textContent = '仅记录';
+    confirmRow.classList.add('show');
+  }
+
   function ensureChatGptCueHud() {
     if (cueHudHost && cueHudShadow) {
       syncCueHudTheme();
@@ -986,100 +1014,102 @@
     cueHudShadow.innerHTML = `
       <style>
         :host { all: initial; }
-        /* Light theme (explicit base, crisp high contrast) */
+        /* Sleek top-right floating capsule/card — never blocks composer or center chat */
         .wrap {
-          position: fixed; right: 18px; bottom: 86px; z-index: 2147483640;
-          width: 324px; max-width: calc(100vw - 28px);
-          border-radius: 18px; border: 1px solid #cbd5e1;
-          background: rgba(255, 255, 255, 0.97); color: #0f172a;
-          box-shadow: 0 14px 38px rgba(15, 23, 42, 0.16);
-          backdrop-filter: blur(16px);
+          position: fixed; top: 14px; right: 18px; z-index: 2147483640;
+          width: 276px; max-width: calc(100vw - 28px);
+          border-radius: 16px; border: 1px solid rgba(15, 23, 42, 0.1);
+          background: rgba(255, 255, 255, 0.88); color: #0f172a;
+          box-shadow: 0 10px 32px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.06);
+          backdrop-filter: blur(20px) saturate(160%);
           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
-          font-size: 12px; line-height: 1.45; overflow: hidden;
-          transition: transform .18s ease, opacity .18s ease;
+          font-size: 12px; line-height: 1.4; overflow: hidden;
+          transition: width .18s ease, box-shadow .18s ease;
         }
-        .wrap.min { width: auto; }
+        .wrap.min { width: auto; border-radius: 999px; }
         .wrap.min .body { display: none; }
-        .hdr { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; }
-        .wrap.min .hdr { border-bottom: none; }
-        .dot { width: 8px; height: 8px; border-radius: 999px; background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2); flex-shrink: 0; }
-        .title { font-weight: 700; font-size: 12px; color: #0f172a; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-variant-numeric: tabular-nums; }
-        .icon-btn { border: none; background: transparent; color: #475569; width: 24px; height: 24px; border-radius: 7px; cursor: pointer; font-size: 14px; display: grid; place-items: center; }
-        .icon-btn:hover { background: #e2e8f0; color: #0f172a; }
-        .body { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 9px; }
-        .sub { font-size: 11px; font-weight: 500; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .prompt-box { padding: 9px 11px; border-radius: 11px; background: #f8fafc; border: 1px solid #e2e8f0; color: #0f172a; font-size: 12px; font-weight: 600; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
-        .sec-lbl { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #64748b; }
-        .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-        .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-        .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-        .btn { border: 1px solid #cbd5e1; background: #f1f5f9; color: #1e293b; border-radius: 10px; padding: 6px 6px; font-size: 11px; font-weight: 600; cursor: pointer; text-align: center; transition: background .12s, transform .08s, opacity .12s; }
-        .btn:hover:not(:disabled) { background: #e2e8f0; }
+        .hdr { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-bottom: 1px solid rgba(15, 23, 42, 0.07); cursor: pointer; user-select: none; }
+        .wrap.min .hdr { border-bottom: none; padding: 6px 11px; }
+        .dot { width: 7px; height: 7px; border-radius: 999px; background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); flex-shrink: 0; }
+        .title { font-weight: 650; font-size: 11.5px; color: #0f172a; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .badge { font-size: 10.5px; font-weight: 700; padding: 1.5px 7px; border-radius: 999px; background: rgba(37, 99, 235, 0.1); color: #1d4ed8; font-variant-numeric: tabular-nums; }
+        .icon-btn { border: none; background: transparent; color: #64748b; width: 22px; height: 22px; border-radius: 999px; cursor: pointer; font-size: 13px; display: grid; place-items: center; flex-shrink: 0; }
+        .icon-btn:hover { background: rgba(15, 23, 42, 0.08); color: #0f172a; }
+        .body { padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 7px; }
+        .sub { font-size: 10.5px; font-weight: 500; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .prompt-box { padding: 7px 9px; border-radius: 10px; background: rgba(15, 23, 42, 0.04); border: 1px solid rgba(15, 23, 42, 0.06); color: #0f172a; font-size: 11.5px; font-weight: 550; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+        .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+        .nav-row { display: grid; grid-template-columns: auto auto auto 1fr; gap: 5px; }
+        .confirm-row { display: none; grid-template-columns: 1fr auto; gap: 5px; }
+        .confirm-row.show { display: grid; }
+        .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+        .btn { border: 1px solid rgba(15, 23, 42, 0.1); background: rgba(15, 23, 42, 0.04); color: #1e293b; border-radius: 9px; padding: 5px 7px; font-size: 11px; font-weight: 600; cursor: pointer; text-align: center; transition: background .12s, border-color .12s, transform .08s, box-shadow .12s; white-space: nowrap; }
+        .btn:hover:not(:disabled) { background: rgba(15, 23, 42, 0.09); }
         .btn:active:not(:disabled) { transform: scale(0.97); }
         .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-        .btn.r1 { border-color: #fda4af; background: #ffe4e6; color: #be123c; }
-        .btn.r1:hover:not(:disabled) { background: #fecdd3; }
-        .btn.r2 { border-color: #fcd34d; background: #fef3c7; color: #b45309; }
-        .btn.r2:hover:not(:disabled) { background: #fde68a; }
-        .btn.r3 { border-color: #6ee7b7; background: #d1fae5; color: #047857; }
-        .btn.r3:hover:not(:disabled) { background: #a7f3d0; }
-        .btn.r4 { border-color: #7dd3fc; background: #e0f2fe; color: #0369a1; }
-        .btn.r4:hover:not(:disabled) { background: #bae6fd; }
-        .btn.primary { border-color: #93c5fd; background: #dbeafe; color: #1d4ed8; }
-        .btn.primary:hover:not(:disabled) { background: #bfdbfe; }
-        .btn.chip { padding: 5px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #f8fafc; color: #1e293b; border-color: #cbd5e1; }
-        .btn.chip:hover:not(:disabled) { background: #e2e8f0; }
-        .toast { display: none; padding: 7px 10px; border-radius: 10px; background: #dcfce7; color: #166534; border: 1px solid #86efac; font-size: 11px; font-weight: 600; }
+        .btn.r1 { border-color: rgba(225, 29, 72, 0.25); background: rgba(244, 63, 94, 0.08); color: #be123c; }
+        .btn.r2 { border-color: rgba(217, 119, 6, 0.25); background: rgba(245, 158, 11, 0.09); color: #b45309; }
+        .btn.r3 { border-color: rgba(5, 150, 105, 0.25); background: rgba(16, 185, 129, 0.09); color: #047857; }
+        .btn.r4 { border-color: rgba(2, 132, 199, 0.25); background: rgba(14, 165, 233, 0.09); color: #0369a1; }
+        .btn.selected { box-shadow: 0 0 0 2px currentColor; transform: translateY(-0.5px); }
+        .btn.confirm-send-btn { background: #10b981; border-color: #059669; color: #ffffff; font-weight: 700; }
+        .btn.confirm-send-btn:hover:not(:disabled) { background: #059669; }
+        .btn.send-cur { background: rgba(37, 99, 235, 0.1); border-color: rgba(37, 99, 235, 0.28); color: #1d4ed8; }
+        .btn.send-cur:hover:not(:disabled) { background: rgba(37, 99, 235, 0.18); }
+        .btn.chip { padding: 3.5px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 550; }
+        .toast { display: none; padding: 5px 8px; border-radius: 8px; background: rgba(16, 185, 129, 0.12); color: #065f46; border: 1px solid rgba(16, 185, 129, 0.28); font-size: 10.5px; font-weight: 600; }
         .toast.show { display: block; }
 
-        /* Dark theme overrides (declared AFTER light base so cascade is always clean) */
-        .wrap.dark { background: rgba(18, 22, 30, 0.95); color: #f1f5f9; border-color: rgba(148, 163, 184, 0.28); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45); }
-        .wrap.dark .hdr { border-bottom-color: rgba(148, 163, 184, 0.18); }
+        /* Dark theme */
+        .wrap.dark { background: rgba(20, 24, 33, 0.86); color: #f1f5f9; border-color: rgba(255, 255, 255, 0.12); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45); }
+        .wrap.dark .hdr { border-bottom-color: rgba(255, 255, 255, 0.08); }
         .wrap.dark .title { color: #f8fafc; }
         .wrap.dark .badge { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
         .wrap.dark .icon-btn { color: #94a3b8; }
         .wrap.dark .icon-btn:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
-        .wrap.dark .sub, .wrap.dark .sec-lbl { color: #94a3b8; }
-        .wrap.dark .prompt-box { background: rgba(255, 255, 255, 0.06); border-color: rgba(148, 163, 184, 0.18); color: #f1f5f9; }
-        .wrap.dark .btn { border-color: rgba(148, 163, 184, 0.28); background: rgba(255, 255, 255, 0.08); color: #f8fafc; }
-        .wrap.dark .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
-        .wrap.dark .btn.r1 { border-color: rgba(244, 63, 94, 0.5); background: rgba(244, 63, 94, 0.18); color: #fda4af; }
-        .wrap.dark .btn.r2 { border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-        .wrap.dark .btn.r3 { border-color: rgba(16, 185, 129, 0.5); background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
-        .wrap.dark .btn.r4 { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
-        .wrap.dark .btn.primary { border-color: rgba(59, 130, 246, 0.55); background: rgba(59, 130, 246, 0.24); color: #93c5fd; }
-        .wrap.dark .btn.chip { background: rgba(255, 255, 255, 0.08); color: #e2e8f0; border-color: rgba(148, 163, 184, 0.28); }
-        .wrap.dark .toast { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+        .wrap.dark .sub { color: #94a3b8; }
+        .wrap.dark .prompt-box { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); color: #f1f5f9; }
+        .wrap.dark .btn { border-color: rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06); color: #e2e8f0; }
+        .wrap.dark .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.13); }
+        .wrap.dark .btn.r1 { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.15); color: #fda4af; }
+        .wrap.dark .btn.r2 { border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.15); color: #fcd34d; }
+        .wrap.dark .btn.r3 { border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.15); color: #6ee7b7; }
+        .wrap.dark .btn.r4 { border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
+        .wrap.dark .btn.confirm-send-btn { background: #10b981; border-color: #34d399; color: #052e16; }
+        .wrap.dark .btn.send-cur { background: rgba(59, 130, 246, 0.2); border-color: rgba(59, 130, 246, 0.4); color: #93c5fd; }
+        .wrap.dark .toast { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.32); }
       </style>
-      <section class="wrap" role="region" aria-label="JackYun CUE 考评联动">
-        <header class="hdr">
+      <section class="wrap" role="region" aria-label="JackYun CUE 联动">
+        <header class="hdr" title="点击折叠或展开">
           <span class="dot"></span>
-          <span class="title">JackYun CUE 考评</span>
+          <span class="title">JackYun CUE</span>
           <span class="badge">1/1</span>
-          <button class="icon-btn min-btn" type="button" title="折叠/展开">—</button>
-          <button class="icon-btn close-btn" type="button" title="关闭悬浮条">×</button>
+          <button class="icon-btn min-btn" type="button" title="折叠为胶囊">—</button>
+          <button class="icon-btn close-btn" type="button" title="关闭">×</button>
         </header>
         <div class="body">
           <div class="sub"></div>
           <div class="prompt-box"></div>
-          <div class="sec-lbl">跟 ChatGPT 聊完后一键打分并推下一题</div>
           <div class="grid4">
             <button type="button" class="btn r1" data-rate="unclear" data-grade="1">忘了</button>
             <button type="button" class="btn r2" data-rate="partial" data-grade="2">模糊</button>
             <button type="button" class="btn r3" data-rate="stable" data-grade="3">想起</button>
             <button type="button" class="btn r4" data-rate="stable" data-grade="4">秒过</button>
           </div>
-          <div class="grid3">
-            <button type="button" class="btn" data-nav="prev">上一题</button>
-            <button type="button" class="btn" data-nav="skip">稍后跳过</button>
-            <button type="button" class="btn primary" data-nav="next">下一题</button>
+          <div class="confirm-row">
+            <button type="button" class="btn confirm-send-btn"></button>
+            <button type="button" class="btn confirm-only-btn">仅记录</button>
           </div>
-          <div class="sec-lbl">快捷追问 ChatGPT</div>
+          <div class="nav-row">
+            <button type="button" class="btn" data-nav="prev" title="切换到上一题（不自动发题）">←</button>
+            <button type="button" class="btn" data-nav="skip" title="本轮稍后跳过（不自动发题）">跳过</button>
+            <button type="button" class="btn" data-nav="next" title="切换到下一题（不自动发题）">→</button>
+            <button type="button" class="btn send-cur" data-send-current="1">发本题给 AI</button>
+          </div>
           <div class="chips">
-            <button type="button" class="btn chip" data-followup="grade">对照得分点批改</button>
-            <button type="button" class="btn chip" data-followup="example">举个通俗例子</button>
-            <button type="button" class="btn chip" data-followup="pitfall">易错点拆解</button>
+            <button type="button" class="btn chip" data-followup="grade">对照批改</button>
+            <button type="button" class="btn chip" data-followup="example">通俗例子</button>
+            <button type="button" class="btn chip" data-followup="pitfall">易错点</button>
           </div>
           <div class="toast" role="status"></div>
         </div>
@@ -1088,38 +1118,82 @@
 
     syncCueHudTheme();
 
-    cueHudShadow.querySelector('.min-btn')?.addEventListener('click', () => {
+    const toggleMin = () => {
       cueHudMinimized = !cueHudMinimized;
       cueHudShadow.querySelector('.wrap')?.classList.toggle('min', cueHudMinimized);
+    };
+    cueHudShadow.querySelector('.min-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMin();
     });
-    cueHudShadow.querySelector('.close-btn')?.addEventListener('click', () => {
+    cueHudShadow.querySelector('.hdr')?.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('button')) return;
+      toggleMin();
+    });
+    cueHudShadow.querySelector('.close-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
       cueHudDismissed = true;
+      cueHudPendingRate = null;
       cueHudHost?.remove();
       cueHudHost = null;
       cueHudShadow = null;
     });
+
+    const commitPendingRate = (autoSendNext) => {
+      if (!cueHudPendingRate) return;
+      const { status, grade, label } = cueHudPendingRate;
+      const isLast = cueHudState && Number(cueHudState.index) + 1 >= Number(cueHudState.total || 1);
+      cueHudPendingRate = null;
+      renderCueHudPendingRate();
+      sendCueHudCommand(
+        { type: 'rate', cueId: cueHudState?.cueId || '', status, grade, autoSendNext: autoSendNext && !isLast, advanceAfter: true },
+        isLast ? `已记录「${label}」（本组最后一题）` : autoSendNext ? `已记录「${label}」，正在发下一题…` : `已记录「${label}」，已切到下一题`,
+        autoSendNext && !isLast,
+      );
+    };
+
+    // 2-step rating: 1st click selects status, 2nd click on same button (or confirm button) sends!
     cueHudShadow.querySelectorAll('[data-rate]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const status = btn.getAttribute('data-rate');
         const grade = Number(btn.getAttribute('data-grade'));
-        const isLast = cueHudState && Number(cueHudState.index) + 1 >= Number(cueHudState.total || 1);
+        const label = String(btn.textContent || '').trim();
+        if (cueHudPendingRate && cueHudPendingRate.status === status && cueHudPendingRate.grade === grade) {
+          commitPendingRate(true);
+          return;
+        }
+        cueHudPendingRate = { status, grade, label };
+        renderCueHudPendingRate();
+        setCueHudToast(`已选「${label}」，再点一次或点下方绿色按钮确认发送`);
+      });
+    });
+    cueHudShadow.querySelector('.confirm-send-btn')?.addEventListener('click', () => commitPendingRate(true));
+    cueHudShadow.querySelector('.confirm-only-btn')?.addEventListener('click', () => commitPendingRate(false));
+
+    // Navigation only switches Desktop card & HUD preview — never auto-sends to ChatGPT
+    cueHudShadow.querySelectorAll('[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cueHudPendingRate = null;
+        renderCueHudPendingRate();
+        const nav = btn.getAttribute('data-nav');
+        const label = nav === 'prev' ? '上一题' : nav === 'skip' ? '稍后跳过' : '下一题';
         sendCueHudCommand(
-          { type: 'rate', cueId: cueHudState?.cueId || '', status, grade, autoSendNext: !isLast },
-          isLast ? `已回传「${btn.textContent}」（本组最后一题）` : `已回传「${btn.textContent}」，正在推送下一题…`,
-          !isLast,
+          { type: nav, cueId: cueHudState?.cueId || '', autoSendNext: false },
+          `已切换到${label}（未自动发题）`,
+          false,
         );
       });
     });
-    cueHudShadow.querySelectorAll('[data-nav]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nav = btn.getAttribute('data-nav');
-        const label = nav === 'prev' ? '上一题' : nav === 'skip' ? '跳过并切换下一题' : '下一题';
-        sendCueHudCommand(
-          { type: nav, cueId: cueHudState?.cueId || '', autoSendNext: true },
-          `正在推送${label}…`,
-          true,
-        );
-      });
+
+    // Explicit button to send current card to ChatGPT when user wants it
+    cueHudShadow.querySelector('[data-send-current]')?.addEventListener('click', () => {
+      cueHudPendingRate = null;
+      renderCueHudPendingRate();
+      sendCueHudCommand(
+        { type: 'send-current', cueId: cueHudState?.cueId || '' },
+        '正在将本题发送给 ChatGPT 拆解…',
+        true,
+      );
     });
     const followups = {
       grade: '请严格对照这道 CUE 的参考答案和 Marking Points，逐条指出我刚才说对了哪些、漏了哪些得分点，并用最简洁的话帮我补齐。',
@@ -1140,10 +1214,15 @@
 
   function showChatGptCueHud(meta, toast) {
     if (host !== 'chatgpt.com' || !meta?.active) return;
+    const changedCard = Boolean(cueHudState && cueHudState.cueId !== meta.cueId);
     cueHudDismissed = false;
     cueHudState = meta;
     ensureChatGptCueHud();
     if (!cueHudShadow) return;
+    if (changedCard) {
+      cueHudPendingRate = null;
+      renderCueHudPendingRate();
+    }
     const badge = cueHudShadow.querySelector('.badge');
     if (badge) badge.textContent = `${(Number(meta.index) || 0) + 1}/${Math.max(1, Number(meta.total) || 1)}`;
     const sub = cueHudShadow.querySelector('.sub');

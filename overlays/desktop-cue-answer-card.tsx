@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import type { LearningStatus, StudyCue } from '@/lib/learning/schedule-control';
 import type { FsrsGrade } from '@/lib/learning/cue-fsrs';
 import { cueAnswerInput, isCueAnswerShortcut, type CueAnswerCard } from '@/lib/learning/cue-answer-card';
@@ -41,7 +41,7 @@ function readAutoAiPref(): boolean {
 }
 
 /** Highlight matched (green) and wrong (red) semantic spans inside user's answer, or missing (amber) inside reference answer. */
-function SemanticHighlightedText({
+const SemanticHighlightedText = memo(function SemanticHighlightedText({
   text,
   greenPhrases = [],
   redPhrases = [],
@@ -52,53 +52,59 @@ function SemanticHighlightedText({
   redPhrases?: Array<{ quote: string; fix?: string }>;
   amberPhrases?: string[];
 }) {
-  if (!text) return null;
+  const nodes = useMemo(() => {
+    if (!text) return null;
 
-  type Span = { start: number; end: number; kind: 'green' | 'red' | 'amber'; tip?: string };
-  const spans: Span[] = [];
-  const lowerText = text.toLowerCase();
+    type Span = { start: number; end: number; kind: 'green' | 'red' | 'amber'; tip?: string };
+    const spans: Span[] = [];
+    const lowerText = text.toLowerCase();
 
-  const addMatches = (phrase: string, kind: Span['kind'], tip?: string) => {
-    const clean = phrase.trim();
-    if (clean.length < 2) return;
-    const lower = clean.toLowerCase();
-    let from = 0;
-    while (from < lowerText.length) {
-      const idx = lowerText.indexOf(lower, from);
-      if (idx === -1) break;
-      spans.push({ start: idx, end: idx + clean.length, kind, tip });
-      from = idx + clean.length;
+    const addMatches = (phrase: string, kind: Span['kind'], tip?: string) => {
+      const clean = phrase.trim();
+      if (clean.length < 2) return;
+      const lower = clean.toLowerCase();
+      let from = 0;
+      while (from < lowerText.length) {
+        const idx = lowerText.indexOf(lower, from);
+        if (idx === -1) break;
+        spans.push({ start: idx, end: idx + clean.length, kind, tip });
+        from = idx + clean.length;
+      }
+    };
+
+    for (const item of redPhrases) addMatches(item.quote, 'red', item.fix);
+    for (const phrase of greenPhrases) addMatches(phrase, 'green');
+    for (const phrase of amberPhrases) addMatches(phrase, 'amber');
+
+    if (!spans.length) return [] as Array<{ text: string; kind?: Span['kind']; tip?: string }>;
+
+    // Sort by start, preferring red > green > amber on overlaps
+    const priority = { red: 0, green: 1, amber: 2 };
+    spans.sort((a, b) => a.start - b.start || priority[a.kind] - priority[b.kind] || (b.end - b.start) - (a.end - a.start));
+
+    const merged: Span[] = [];
+    let cursor = 0;
+    for (const sp of spans) {
+      if (sp.start < cursor) continue;
+      merged.push(sp);
+      cursor = sp.end;
     }
-  };
 
-  for (const item of redPhrases) addMatches(item.quote, 'red', item.fix);
-  for (const phrase of greenPhrases) addMatches(phrase, 'green');
-  for (const phrase of amberPhrases) addMatches(phrase, 'amber');
+    const built: Array<{ text: string; kind?: Span['kind']; tip?: string }> = [];
+    let pos = 0;
+    for (const sp of merged) {
+      if (sp.start > pos) built.push({ text: text.slice(pos, sp.start) });
+      built.push({ text: text.slice(sp.start, sp.end), kind: sp.kind, tip: sp.tip });
+      pos = sp.end;
+    }
+    if (pos < text.length) built.push({ text: text.slice(pos) });
+    return built;
+  }, [text, greenPhrases, redPhrases, amberPhrases]);
 
-  if (!spans.length) {
+  if (!text) return null;
+  if (!nodes || !nodes.length) {
     return <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{text}</p>;
   }
-
-  // Sort by start, preferring red > green > amber on overlaps
-  const priority = { red: 0, green: 1, amber: 2 };
-  spans.sort((a, b) => a.start - b.start || priority[a.kind] - priority[b.kind] || (b.end - b.start) - (a.end - a.start));
-
-  const merged: Span[] = [];
-  let cursor = 0;
-  for (const sp of spans) {
-    if (sp.start < cursor) continue;
-    merged.push(sp);
-    cursor = sp.end;
-  }
-
-  const nodes: Array<{ text: string; kind?: Span['kind']; tip?: string }> = [];
-  let pos = 0;
-  for (const sp of merged) {
-    if (sp.start > pos) nodes.push({ text: text.slice(pos, sp.start) });
-    nodes.push({ text: text.slice(sp.start, sp.end), kind: sp.kind, tip: sp.tip });
-    pos = sp.end;
-  }
-  if (pos < text.length) nodes.push({ text: text.slice(pos) });
 
   return (
     <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
@@ -132,11 +138,12 @@ function SemanticHighlightedText({
       })}
     </p>
   );
-}
+});
 
-function SharedText({ text, other }: { text: string; other: string }) {
-  return <p className="whitespace-pre-wrap break-words text-sm">{sharedCueSpans(text, other).map((span, index) => span.matched ? <mark key={index} className="rounded bg-amber-200 text-black dark:bg-amber-300">{span.text}</mark> : <span key={index}>{span.text}</span>)}</p>;
-}
+const SharedText = memo(function SharedText({ text, other }: { text: string; other: string }) {
+  const spans = useMemo(() => sharedCueSpans(text, other), [text, other]);
+  return <p className="whitespace-pre-wrap break-words text-sm">{spans.map((span, index) => span.matched ? <mark key={index} className="rounded bg-amber-200 text-black dark:bg-amber-300">{span.text}</mark> : <span key={index}>{span.text}</span>)}</p>;
+});
 
 function buildFastSemanticCompareMessages(
   userAnswer: string,
@@ -232,19 +239,47 @@ function parseSemanticDiff(
   return { score, summary, matchedQuotes, wrongQuotes, missingQuotes, points, modelUsed, elapsedMs };
 }
 
-export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards, legacyMemo, inputRef, onCompare, onCheck, onClose, initialTab = 'answer', onQuickRate }: {
-  sessionId: string; cue: StudyCue; card?: CueAnswerCard; previousCards: CueAnswerCard[]; legacyMemo?: string; inputRef: RefObject<HTMLTextAreaElement | null>;
-  onCompare: (text: string) => void; onCheck: (index: number, checked: boolean) => void; onClose: () => void;
-  initialTab?: 'answer' | 'coach';
-  onQuickRate?: (status: LearningStatus, grade: FsrsGrade) => void;
+/**
+ * Isolated typing composer so keystrokes & IME composition NEVER re-render
+ * KaTeX prompt/comparison/marking-points/previousCards in CueAnswerCardPanel.
+ */
+const AnswerDraftComposer = memo(function AnswerDraftComposer({
+  sessionId,
+  cueId,
+  cardText,
+  hasComparison,
+  autoAiCompare,
+  onToggleAutoAi,
+  inputRef,
+  flushRef,
+  onDraftSync,
+  onCompareSubmit,
+  onClose,
+}: {
+  sessionId: string;
+  cueId: string;
+  cardText: string;
+  hasComparison: boolean;
+  autoAiCompare: boolean;
+  onToggleAutoAi: (checked: boolean) => void;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  flushRef: MutableRefObject<(() => void) | null>;
+  onDraftSync: (text: string) => void;
+  onCompareSubmit: (text: string) => void;
+  onClose: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'answer' | 'coach'>(initialTab);
-  const [text, setText] = useState(card?.text ?? '');
-  const [history, setHistory] = useState<CueAnswerDraftHistory>(() => ({ text: card?.text ?? '', versions: [{ text: card?.text ?? '', savedAt: '' }], activeIndex: 0 }));
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const historyRef = useRef(history);
-  const checkpointTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [text, setText] = useState(cardText);
+  const [compositionText, setCompositionText] = useState<string | null>(null);
+  const [historyMeta, setHistoryMeta] = useState<{ activeIndex: number; count: number }>({ activeIndex: 0, count: 1 });
+  const historyRef = useRef<CueAnswerDraftHistory>({ text: cardText, versions: [{ text: cardText, savedAt: '' }], activeIndex: 0 });
+  const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hydrated = useRef(false);
+  const textLatestRef = useRef(text);
+  textLatestRef.current = text;
+  const hasComparisonRef = useRef(hasComparison);
+  hasComparisonRef.current = hasComparison;
+  const cardTextRef = useRef(cardText);
+  cardTextRef.current = cardText;
 
   // Built-in offline Whisper dictation directly inside CUE Answer Card
   const [voiceRecording, setVoiceRecording] = useState(false);
@@ -253,85 +288,91 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceStreamRef = useRef<MediaStream | null>(null);
-  const textLatestRef = useRef(text);
-  useEffect(() => { textLatestRef.current = text; }, [text]);
 
-  // Local fast LLM discovery via task-aware router (prefers qwen3.5-4b-mlx)
-  const [localModels, setLocalModels] = useState<DiscoveredLocalModel[]>([]);
-  const [selectedModelKey, setSelectedModelKey] = useState('');
-  const [autoAiCompare, setAutoAiCompare] = useState<boolean>(() => readAutoAiPref());
-  const initialScan = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    initialScan.current = controller;
-    const timeout = setTimeout(() => controller.abort(), 8_000);
-    void discoverLocalModelForTask('fast-compare', controller.signal).then(({ models, picked }) => {
-      if (controller.signal.aborted) return;
-      setLocalModels(models);
-      if (picked) setSelectedModelKey(key => key || `${picked.port}::${picked.id}`);
-    }).catch(() => {
-      // The compare button retries discovery and shows any error beside the comparison.
-    }).finally(() => {
-      clearTimeout(timeout);
-      if (initialScan.current === controller) initialScan.current = null;
-    });
-    return () => { clearTimeout(timeout); controller.abort(); };
+  const syncHistoryMeta = useCallback((next: CueAnswerDraftHistory) => {
+    setHistoryMeta((prev) =>
+      prev.activeIndex === next.activeIndex && prev.count === next.versions.length
+        ? prev
+        : { activeIndex: next.activeIndex, count: next.versions.length },
+    );
   }, []);
-
-  const activeModel = useMemo(
-    () => localModels.find((m) => `${m.port}::${m.id}` === selectedModelKey) ?? localModels[0] ?? null,
-    [localModels, selectedModelKey],
-  );
 
   const updateHistory = useCallback((next: CueAnswerDraftHistory, persist = true) => {
     historyRef.current = next;
-    setHistory(next);
-    if (persist) writeCueAnswerDraftHistory(sessionId, cue.id, next);
-  }, [sessionId, cue.id]);
+    syncHistoryMeta(next);
+    if (persist) writeCueAnswerDraftHistory(sessionId, cueId, next);
+  }, [sessionId, cueId, syncHistoryMeta]);
+
   const checkpoint = useCallback(() => {
-    if (checkpointTimer.current) clearTimeout(checkpointTimer.current);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = null;
-    checkpointTimer.current = null;
-    updateHistory(checkpointCueAnswerDraft(historyRef.current, new Date().toISOString()));
-  }, [updateHistory]);
+    if (persistTimer.current) {
+      clearTimeout(persistTimer.current);
+      persistTimer.current = null;
+    }
+    const next = checkpointCueAnswerDraft(historyRef.current, new Date().toISOString());
+    updateHistory(next, true);
+    onDraftSync(next.text);
+  }, [updateHistory, onDraftSync]);
+
+  flushRef.current = checkpoint;
+
   const saveDraft = useCallback((value: string) => {
-    const branch = historyRef.current.versions.slice(0, historyRef.current.activeIndex + 1);
-    const next = { ...historyRef.current, text: value.slice(0, 10_000), versions: branch, activeIndex: branch.length - 1 };
+    const sliced = value.slice(0, 10_000);
+    const prevHistory = historyRef.current;
+    const truncated = prevHistory.activeIndex < prevHistory.versions.length - 1;
+    const branch = truncated ? prevHistory.versions.slice(0, prevHistory.activeIndex + 1) : prevHistory.versions;
+    const next: CueAnswerDraftHistory = {
+      ...prevHistory,
+      text: sliced,
+      versions: branch,
+      activeIndex: branch.length - 1,
+    };
     historyRef.current = next;
-    setHistory(next);
-    setText(next.text);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      saveTimer.current = null;
-      writeCueAnswerDraftHistory(sessionId, cue.id, historyRef.current);
-    }, 800);
-    if (checkpointTimer.current) clearTimeout(checkpointTimer.current);
-    checkpointTimer.current = setTimeout(() => {
-      checkpointTimer.current = null;
-      updateHistory(checkpointCueAnswerDraft(historyRef.current, new Date().toISOString()));
-    }, CUE_ANSWER_DRAFT_HISTORY_DELAY);
-  }, [updateHistory, sessionId, cue.id]);
+    if (truncated) syncHistoryMeta(next);
+    setText(sliced);
+
+    // Only notify parent once if user starts editing away from an active comparison
+    if (hasComparisonRef.current && sliced !== cardTextRef.current) {
+      onDraftSync(sliced);
+    }
+
+    if (persistTimer.current) clearTimeout(persistTimer.current);
+    persistTimer.current = setTimeout(() => {
+      persistTimer.current = null;
+      const committed = checkpointCueAnswerDraft(historyRef.current, new Date().toISOString());
+      updateHistory(committed, true);
+    }, Math.max(1200, CUE_ANSWER_DRAFT_HISTORY_DELAY));
+  }, [updateHistory, syncHistoryMeta, onDraftSync]);
+
   useEffect(() => {
     if (hydrated.current) return;
     hydrated.current = true;
-    const restored = readCueAnswerDraftHistory(sessionId, cue.id, card?.text ?? '');
+    const restored = readCueAnswerDraftHistory(sessionId, cueId, cardText);
     updateHistory(restored, false);
     setText(restored.text);
-  }, [sessionId, cue.id, card?.text, updateHistory]);
-  const prompt = useMemo(() => <LatexRenderer content={cue.prompt} />, [cue.prompt]);
-  const close = () => { checkpoint(); onClose(); };
+    if (restored.text !== cardText) onDraftSync(restored.text);
+  }, [sessionId, cueId, cardText, updateHistory, onDraftSync]);
+
   useEffect(() => {
     const flush = () => checkpoint();
     window.addEventListener('pagehide', flush);
-    return () => { window.removeEventListener('pagehide', flush); if (checkpointTimer.current) clearTimeout(checkpointTimer.current); if (saveTimer.current) { clearTimeout(saveTimer.current); writeCueAnswerDraftHistory(sessionId, cue.id, checkpointCueAnswerDraft(historyRef.current, new Date().toISOString())); } };
-  }, [checkpoint, sessionId, cue.id]);
-  const [compositionText, setCompositionText] = useState<string | null>(null);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      if (persistTimer.current) {
+        clearTimeout(persistTimer.current);
+        persistTimer.current = null;
+        writeCueAnswerDraftHistory(sessionId, cueId, checkpointCueAnswerDraft(historyRef.current, new Date().toISOString()));
+      }
+    };
+  }, [checkpoint, sessionId, cueId]);
+
   const acceptInput = (value: string, inserted?: string | null) => {
     const result = cueAnswerInput(compositionText ?? text, value, inserted);
-    if (result.close) close();
-    else saveDraft(result.text);
+    if (result.close) {
+      checkpoint();
+      onClose();
+    } else {
+      saveDraft(result.text);
+    }
   };
 
   const stopAnswerVoice = useCallback(() => {
@@ -387,6 +428,7 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
             const prev = textLatestRef.current.trim();
             const merged = prev ? `${prev}\n${cleaned}` : cleaned;
             saveDraft(merged);
+            onDraftSync(merged);
             setVoiceHint('✓ 语音已转写到作答区（可继续编辑或直接 AI 语义对照）');
             inputRef.current?.focus();
           })
@@ -404,7 +446,7 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
     } catch {
       setVoiceHint('无法访问麦克风，请在系统设置中允许 JackYun Desktop 使用麦克风。');
     }
-  }, [inputRef, saveDraft, voiceRecording, voiceTranscribing]);
+  }, [inputRef, saveDraft, onDraftSync, voiceRecording, voiceTranscribing]);
 
   useEffect(() => {
     return () => {
@@ -419,15 +461,181 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
       }
     };
   }, []);
-  const comparison = text.trim() && text === card?.text ? card.comparison : undefined;
-  const local = useMemo(() => comparison ? localCueSelfCheck(text, comparison.answer, comparison.markingPoints) : null, [text, comparison]);
+
+  const displayText = compositionText ?? text;
+
+  return (
+    <>
+      <label className="block text-sm">
+        <span className="flex items-center justify-between gap-2">
+          <span>我的作答（支持打字或语音口述）</span>
+          <button
+            type="button"
+            disabled={voiceTranscribing}
+            onClick={() => (voiceRecording ? stopAnswerVoice() : void startAnswerVoice())}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all ${
+              voiceRecording
+                ? 'animate-pulse border-rose-500 bg-rose-500 text-white'
+                : 'border-[var(--brand)]/45 bg-[var(--brand)]/10 text-[var(--brand)] hover:bg-[var(--brand)]/20'
+            }`}
+          >
+            <span className="material-icons-round text-sm">{voiceRecording ? 'stop' : 'mic'}</span>
+            <span>{voiceRecording ? '停止并转写' : voiceTranscribing ? '转写中…' : '语音输入'}</span>
+          </button>
+        </span>
+        <textarea
+          ref={inputRef}
+          aria-label="CUE 我的作答"
+          rows={4}
+          maxLength={10_000}
+          className={styles.answerInput}
+          value={displayText}
+          onCompositionStart={() => setCompositionText(text)}
+          onCompositionEnd={(event) => {
+            setCompositionText(null);
+            acceptInput(event.currentTarget.value, event.data);
+          }}
+          onBlur={checkpoint}
+          onChange={(event) => {
+            if (compositionText !== null || (event.nativeEvent as InputEvent).isComposing) {
+              setCompositionText(event.target.value);
+            } else {
+              acceptInput(event.target.value, (event.nativeEvent as InputEvent).data);
+            }
+          }}
+          placeholder="先独立回忆，再写下或点击右上角「语音输入」口述答案（支持中英混写与 LaTeX，本机 AI 按语义对比而非死板字面匹配）。"
+        />
+      </label>
+      {voiceHint && <p className="text-xs font-medium text-[var(--brand)]">{voiceHint}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-label="恢复较旧版本"
+          title="恢复较旧版本"
+          disabled={historyMeta.activeIndex <= 0}
+          onClick={() => {
+            if (persistTimer.current) { clearTimeout(persistTimer.current); persistTimer.current = null; }
+            const next = moveCueAnswerDraftHistory(historyRef.current, -1);
+            updateHistory(next);
+            setText(next.text);
+            onDraftSync(next.text);
+          }}
+          className="min-h-10 rounded-xl border border-[var(--card-border)] px-3 text-xs font-semibold disabled:opacity-40"
+        >
+          较旧版本
+        </button>
+        <button
+          type="button"
+          aria-label="恢复较新版本"
+          title="恢复较新版本"
+          disabled={historyMeta.activeIndex >= historyMeta.count - 1}
+          onClick={() => {
+            if (persistTimer.current) { clearTimeout(persistTimer.current); persistTimer.current = null; }
+            const next = moveCueAnswerDraftHistory(historyRef.current, 1);
+            updateHistory(next);
+            setText(next.text);
+            onDraftSync(next.text);
+          }}
+          className="min-h-10 rounded-xl border border-[var(--card-border)] px-3 text-xs font-semibold disabled:opacity-40"
+        >
+          较新版本
+        </button>
+        <span className="text-xs text-[var(--muted-foreground)]">版本 {historyMeta.activeIndex + 1}/{historyMeta.count}</span>
+        <button
+          type="button"
+          disabled={!displayText.trim()}
+          onClick={() => {
+            const finalValue = displayText;
+            if (compositionText !== null) {
+              setCompositionText(null);
+              saveDraft(finalValue);
+            }
+            checkpoint();
+            onCompareSubmit(finalValue);
+          }}
+          className="min-h-10 rounded-xl bg-[var(--brand)] px-4 text-sm font-semibold text-white disabled:opacity-40 dark:text-[#202124]"
+        >
+          {hasComparison ? '重新对照答案' : '写完了，AI 语义对照'}
+        </button>
+        <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+          <input
+            type="checkbox"
+            checked={autoAiCompare}
+            onChange={(e) => onToggleAutoAi(e.target.checked)}
+          />
+          自动本机 AI 语义对比
+        </label>
+      </div>
+    </>
+  );
+});
+
+const CueAnswerCardPanel = memo(function CueAnswerCardPanel({ sessionId, cue, card, previousCards, legacyMemo, inputRef, onCompare, onCheck, onClose, initialTab = 'answer', onQuickRate }: {
+  sessionId: string; cue: StudyCue; card?: CueAnswerCard; previousCards: CueAnswerCard[]; legacyMemo?: string; inputRef: RefObject<HTMLTextAreaElement | null>;
+  onCompare: (text: string) => void; onCheck: (index: number, checked: boolean) => void; onClose: () => void;
+  initialTab?: 'answer' | 'coach';
+  onQuickRate?: (status: LearningStatus, grade: FsrsGrade) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<'answer' | 'coach'>(initialTab);
+  // Synced draft text — only updated on blur/version-switch/compare/first-divergence, NOT on every keystroke!
+  const [syncedText, setSyncedText] = useState(card?.text ?? '');
+  const flushDraftRef = useRef<(() => void) | null>(null);
+
+  // Local fast LLM discovery via task-aware router (prefers qwen3.5-4b-mlx)
+  const [localModels, setLocalModels] = useState<DiscoveredLocalModel[]>([]);
+  const [selectedModelKey, setSelectedModelKey] = useState('');
+  const [autoAiCompare, setAutoAiCompare] = useState<boolean>(() => readAutoAiPref());
+  const initialScan = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    initialScan.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    void discoverLocalModelForTask('fast-compare', controller.signal).then(({ models, picked }) => {
+      if (controller.signal.aborted) return;
+      setLocalModels(models);
+      if (picked) setSelectedModelKey(key => key || `${picked.port}::${picked.id}`);
+    }).catch(() => {
+      // The compare button retries discovery and shows any error beside the comparison.
+    }).finally(() => {
+      clearTimeout(timeout);
+      if (initialScan.current === controller) initialScan.current = null;
+    });
+    return () => { clearTimeout(timeout); controller.abort(); };
+  }, []);
+
+  const activeModel = useMemo(
+    () => localModels.find((m) => `${m.port}::${m.id}` === selectedModelKey) ?? localModels[0] ?? null,
+    [localModels, selectedModelKey],
+  );
+
+  const prompt = useMemo(() => <LatexRenderer content={cue.prompt} />, [cue.prompt]);
+  const close = useCallback(() => {
+    flushDraftRef.current?.();
+    onClose();
+  }, [onClose]);
+
+  const handleToggleAutoAi = useCallback((checked: boolean) => {
+    setAutoAiCompare(checked);
+    try { window.localStorage.setItem(AUTO_AI_COMPARE_KEY, checked ? '1' : '0'); } catch {}
+  }, []);
+
+  const handleDraftSync = useCallback((nextText: string) => {
+    setSyncedText(nextText);
+  }, []);
+
+  const comparison = syncedText.trim() && syncedText === card?.text ? card.comparison : undefined;
+  const local = useMemo(() => comparison ? localCueSelfCheck(syncedText, comparison.answer, comparison.markingPoints) : null, [syncedText, comparison]);
   const [semanticAi, setSemanticAi] = useState<{ key: string; result: SemanticDiffResult } | null>(null);
   const [busy, setBusy] = useState(false);
   const [compareStage, setCompareStage] = useState('');
   const [error, setError] = useState('');
   const request = useRef<AbortController | null>(null);
   const autoTriggeredKeyRef = useRef<string>('');
-  const contextKey = JSON.stringify([card?.id, text, comparison?.at, cue.version, cue.answer, cue.markingPoints]);
+  const contextKey = useMemo(
+    () => (comparison ? JSON.stringify([card?.id, syncedText, comparison.at, cue.version, cue.answer, cue.markingPoints]) : ''),
+    [card?.id, syncedText, comparison, cue.version, cue.answer, cue.markingPoints],
+  );
   const latest = useRef(contextKey);
   useEffect(() => {
     latest.current = contextKey;
@@ -439,6 +647,12 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
     setError((prev) => (prev ? '' : prev));
   }, [contextKey]);
   useEffect(() => () => { latest.current = ''; request.current?.abort(); }, []);
+
+  const handleCompareSubmit = useCallback((submittedText: string) => {
+    setSyncedText(submittedText);
+    autoTriggeredKeyRef.current = '';
+    onCompare(submittedText);
+  }, [onCompare]);
 
   const applyPoints = useCallback((points: Array<{ index: number; covered: boolean }>) => {
     points.filter(point => point.covered && !comparison?.checkedPoints.includes(point.index)).forEach(point => onCheck(point.index, true));
@@ -466,7 +680,7 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
       }
       if (!model) throw new Error('未发现可用于批改的本地模型。启动 LM Studio Model Server 或 Ollama 后，点击重试。');
       const messages = buildFastSemanticCompareMessages(
-        text,
+        syncedText,
         comparison.prompt,
         comparison.answer,
         comparison.markingPoints,
@@ -483,8 +697,53 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
           messages,
           stream: false,
           temperature: 0.1,
-          maxTokens: 1024,
+          maxTokens: 1536,
           enableThinking: false,
+          responseFormat: {
+            type: 'json_schema',
+            json_schema: {
+              name: 'cue_semantic_compare',
+              strict: true,
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['score', 'summary', 'matchedQuotes', 'wrongQuotes', 'missingQuotes', 'points'],
+                properties: {
+                  score: { type: 'integer' },
+                  summary: { type: 'string' },
+                  matchedQuotes: { type: 'array', items: { type: 'string' } },
+                  wrongQuotes: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['quote', 'fix'],
+                      properties: {
+                        quote: { type: 'string' },
+                        fix: { type: 'string' },
+                      },
+                    },
+                  },
+                  missingQuotes: { type: 'array', items: { type: 'string' } },
+                  points: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['index', 'covered', 'similarity', 'reason', 'evidence'],
+                      properties: {
+                        index: { type: 'integer' },
+                        covered: { type: 'boolean' },
+                        similarity: { type: 'integer' },
+                        reason: { type: 'string' },
+                        evidence: { type: 'string' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
         }),
       });
       const payload = await res.json().catch(() => null);
@@ -515,7 +774,7 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
         setBusy(false);
       }
     }
-  }, [comparison, local, activeModel, selectedModelKey, contextKey, text, applyPoints]);
+  }, [comparison, local, activeModel, selectedModelKey, contextKey, syncedText, applyPoints]);
 
   // Auto-trigger fast local AI semantic comparison as soon as user clicks "写完了，对照答案"
   useEffect(() => {
@@ -528,7 +787,20 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
   const aiResult = semanticAi?.key === contextKey ? semanticAi.result : null;
   const fallbackReport: CueSelfCheck | null = local;
 
-  const refCombined = [comparison?.answer, ...(comparison?.markingPoints ?? [])].filter(Boolean).join('\n');
+  const refCombined = useMemo(
+    () => [comparison?.answer, ...(comparison?.markingPoints ?? [])].filter(Boolean).join('\n'),
+    [comparison?.answer, comparison?.markingPoints],
+  );
+
+  const comparisonAnswerNode = useMemo(
+    () => (comparison ? <LatexRenderer content={comparison.answer || '未提供参考答案，请对照评分点。'} /> : null),
+    [comparison?.answer, Boolean(comparison)],
+  );
+
+  const markingPointLatexNodes = useMemo(
+    () => (comparison ? comparison.markingPoints.map((point) => <LatexRenderer key={point} content={point} />) : []),
+    [comparison?.markingPoints],
+  );
 
   const previousCardsNode = useMemo(() => {
     if (previousCards.length === 0) return null;
@@ -608,46 +880,19 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
     ) : (
     <div className="space-y-4 overflow-y-auto p-4">
       <p className="text-sm font-semibold">{prompt}</p>
-      <label className="block text-sm">
-        <span className="flex items-center justify-between gap-2">
-          <span>我的作答（支持打字或语音口述）</span>
-          <button
-            type="button"
-            disabled={voiceTranscribing}
-            onClick={() => (voiceRecording ? stopAnswerVoice() : void startAnswerVoice())}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all ${
-              voiceRecording
-                ? 'animate-pulse border-rose-500 bg-rose-500 text-white'
-                : 'border-[var(--brand)]/45 bg-[var(--brand)]/10 text-[var(--brand)] hover:bg-[var(--brand)]/20'
-            }`}
-          >
-            <span className="material-icons-round text-sm">{voiceRecording ? 'stop' : 'mic'}</span>
-            <span>{voiceRecording ? '停止并转写' : voiceTranscribing ? '转写中…' : '语音输入'}</span>
-          </button>
-        </span>
-        <textarea ref={inputRef} aria-label="CUE 我的作答" rows={4} maxLength={10_000} className={styles.answerInput} value={compositionText ?? text} onCompositionStart={() => setCompositionText(text)} onCompositionEnd={(event) => { setCompositionText(null); acceptInput(event.currentTarget.value, event.data); }} onBlur={checkpoint} onChange={(event) => {
-          if (compositionText !== null || (event.nativeEvent as InputEvent).isComposing) { setCompositionText(event.target.value); }
-          else acceptInput(event.target.value, (event.nativeEvent as InputEvent).data);
-        }} placeholder="先独立回忆，再写下或点击右上角「语音输入」口述答案（支持中英混写与 LaTeX，本机 AI 按语义对比而非死板字面匹配）。" />
-      </label>
-      {voiceHint && <p className="text-xs font-medium text-[var(--brand)]">{voiceHint}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" aria-label="恢复较旧版本" title="恢复较旧版本" disabled={history.activeIndex <= 0} onClick={() => { if (checkpointTimer.current) clearTimeout(checkpointTimer.current); checkpointTimer.current = null; const next = moveCueAnswerDraftHistory(historyRef.current, -1); updateHistory(next); setText(next.text); }} className="min-h-10 rounded-xl border border-[var(--card-border)] px-3 text-xs font-semibold disabled:opacity-40">较旧版本</button>
-        <button type="button" aria-label="恢复较新版本" title="恢复较新版本" disabled={history.activeIndex >= history.versions.length - 1} onClick={() => { if (checkpointTimer.current) clearTimeout(checkpointTimer.current); checkpointTimer.current = null; const next = moveCueAnswerDraftHistory(historyRef.current, 1); updateHistory(next); setText(next.text); }} className="min-h-10 rounded-xl border border-[var(--card-border)] px-3 text-xs font-semibold disabled:opacity-40">较新版本</button>
-        <span className="text-xs text-[var(--muted-foreground)]">版本 {history.activeIndex + 1}/{history.versions.length}</span>
-        <button disabled={!text.trim()} onClick={() => { checkpoint(); autoTriggeredKeyRef.current = ''; onCompare(text); }} className="min-h-10 rounded-xl bg-[var(--brand)] px-4 text-sm font-semibold text-white disabled:opacity-40 dark:text-[#202124]">{comparison ? '重新对照答案' : '写完了，AI 语义对照'}</button>
-        <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
-          <input
-            type="checkbox"
-            checked={autoAiCompare}
-            onChange={(e) => {
-              setAutoAiCompare(e.target.checked);
-              try { window.localStorage.setItem(AUTO_AI_COMPARE_KEY, e.target.checked ? '1' : '0'); } catch {}
-            }}
-          />
-          自动本机 AI 语义对比
-        </label>
-      </div>
+      <AnswerDraftComposer
+        sessionId={sessionId}
+        cueId={cue.id}
+        cardText={card?.text ?? ''}
+        hasComparison={Boolean(comparison)}
+        autoAiCompare={autoAiCompare}
+        onToggleAutoAi={handleToggleAutoAi}
+        inputRef={inputRef}
+        flushRef={flushDraftRef}
+        onDraftSync={handleDraftSync}
+        onCompareSubmit={handleCompareSubmit}
+        onClose={onClose}
+      />
 
       {comparison && <section className={styles.answerComparison} aria-label="作答对照">
         {busy && <div role="status" className="mb-2 space-y-1.5 text-xs">
@@ -679,12 +924,12 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
         </div>
 
         <div className="mt-2.5 flex flex-wrap gap-2">
-          <button className="min-h-10 rounded-xl bg-[var(--brand)] px-3.5 text-xs font-semibold text-white disabled:opacity-40 dark:text-[#202124]" disabled={!local || busy || compositionText !== null} onClick={() => void runLocalAiCompare()}>
+          <button className="min-h-10 rounded-xl bg-[var(--brand)] px-3.5 text-xs font-semibold text-white disabled:opacity-40 dark:text-[#202124]" disabled={!local || busy} onClick={() => void runLocalAiCompare()}>
             {busy ? 'AI 语义批改中…' : error ? '重试本机 AI 批改' : aiResult ? '⚡ 重新 AI 语义对比' : '⚡ 本机 AI 语义对比并高亮'}
           </button>
           <button type="button" className="min-h-10 rounded-xl border border-[var(--card-border)] px-3.5 text-xs font-semibold" onClick={() => {
             const msBlock = comparison.markingPoints.length > 0 ? comparison.markingPoints.map((p, i) => `M${i + 1}: ${p}`).join('\n') : '（未单独提供 MS）';
-            const detailCtx = `【题干】\n${comparison.prompt}\n\n【我的作答】\n${text}\n\n【参考答案】\n${comparison.answer || '（无）'}\n\n【评分点 MS】\n${msBlock}`;
+            const detailCtx = `【题干】\n${comparison.prompt}\n\n【我的作答】\n${syncedText}\n\n【参考答案】\n${comparison.answer || '（无）'}\n\n【评分点 MS】\n${msBlock}`;
             window.dispatchEvent(new CustomEvent('jackyun-desktop-ai-ask', {
               detail: {
                 prompt: '请逐条对照 Mark Scheme 批改我的作答：明确指出拿分点、扣分/漏写点，并给出一段可直接背诵的高分订正示范。',
@@ -744,12 +989,12 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
             </h3>
             {aiResult ? (
               <SemanticHighlightedText
-                text={text}
+                text={syncedText}
                 greenPhrases={aiResult.matchedQuotes}
                 redPhrases={aiResult.wrongQuotes}
               />
             ) : (
-              <SharedText text={text} other={refCombined} />
+              <SharedText text={syncedText} other={refCombined} />
             )}
           </div>
           <div className="min-w-0 rounded-2xl border border-[var(--card-border)] bg-[var(--background)] p-3.5">
@@ -762,7 +1007,7 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
                 amberPhrases={aiResult.missingQuotes}
               />
             ) : (
-              <LatexRenderer content={comparison.answer || '未提供参考答案，请对照评分点。'} />
+              comparisonAnswerNode
             )}
           </div>
         </div>
@@ -780,7 +1025,7 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
                 <label key={index} className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${checked ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-[var(--card-border)]'}`}>
                   <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-emerald-600" disabled={busy} checked={checked} onChange={(event) => onCheck(index, event.target.checked)} />
                   <span className="min-w-0 text-sm">
-                    <LatexRenderer content={point} />
+                    {markingPointLatexNodes[index]}
                     {pt && (
                       <span className={`mt-1.5 block text-xs ${pt.covered ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
                         {pt.covered ? '✅ 语义命中' : '⚠️ 待补全'}（{pt.similarity}%）· {pt.reason}
@@ -800,4 +1045,6 @@ export default function CueAnswerCardPanel({ sessionId, cue, card, previousCards
     </div>
     )}
   </aside>;
-}
+});
+
+export default CueAnswerCardPanel;
