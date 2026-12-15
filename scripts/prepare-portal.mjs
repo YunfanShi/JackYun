@@ -21,7 +21,20 @@ await rm(join(resources, 'portal'), { recursive: true, force: true });
 await rm(join(resources, 'runtime'), { recursive: true, force: true });
 await mkdir(join(resources, 'portal', '.next'), { recursive: true });
 await mkdir(join(resources, 'runtime'), { recursive: true });
-await cp(standalone, join(resources, 'portal'), { recursive: true, filter: (path) => !/^\.env(?:\.|$)/.test(basename(path)) });
+const SKIP_NM_DIRS = new Set(['__tests__', 'test', 'tests', 'docs', 'doc', 'example', 'examples', '.github', 'benchmark', 'benchmarks']);
+const SKIP_NM_FILE_RE = /\.(?:d\.ts|d\.mts|d\.cts|map|tsbuildinfo|md|markdown)$/i;
+
+function shouldCopyPortalEntry(src) {
+  const name = basename(src);
+  if (/^\.env(?:\.|$)/.test(name)) return false;
+  if (src.includes('/node_modules/')) {
+    if (SKIP_NM_DIRS.has(name)) return false;
+    if (SKIP_NM_FILE_RE.test(name)) return false;
+  }
+  return true;
+}
+
+await cp(standalone, join(resources, 'portal'), { recursive: true, filter: shouldCopyPortalEntry });
 await cp(join(portal, '.next', 'static'), join(resources, 'portal', '.next', 'static'), { recursive: true });
 const downloadsDir = join(portal, 'public', 'downloads');
 const keptDownloads = new Set(['companion-release.json', 'companion-install.md']);
@@ -69,13 +82,13 @@ for (const entry of nmEntries) {
       if (!sub.isDirectory()) continue;
       const dest = join(targetScope, sub.name);
       const exists = await stat(dest).then(() => true).catch(() => false);
-      if (!exists) await cp(join(scopeDir, sub.name), dest, { recursive: true });
+      if (!exists) await cp(join(scopeDir, sub.name), dest, { recursive: true, filter: shouldCopyPortalEntry });
     }
     continue;
   }
   const dest = join(portalNm, entry.name);
   const exists = await stat(dest).then(() => true).catch(() => false);
-  if (!exists) await cp(join(desktopNm, entry.name), dest, { recursive: true });
+  if (!exists) await cp(join(desktopNm, entry.name), dest, { recursive: true, filter: shouldCopyPortalEntry });
 }
 await rm(join(resources, 'plugins'), { recursive: true, force: true });
 await mkdir(join(resources, 'plugins'), { recursive: true });

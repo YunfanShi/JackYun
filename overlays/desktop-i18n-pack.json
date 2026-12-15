@@ -16640,7 +16640,17 @@
     "附带 AI 增量回传提示词": "Include AI incremental return prompt",
     "2. 完整备份（卡片 + 复习历史 + 排程 + 草稿）": "2. Full Backup (Cards + Review History + Schedule + Drafts)",
     "下载完整备份 JSON": "Download Full Backup JSON",
-    "支持多选 .md、.markdown、.txt 文件自动合并（单个最大 10MB）": "Supports multi-selecting .md, .markdown, .txt files for automatic merge (max 10MB each)"
+    "支持多选 .md、.markdown、.txt 文件自动合并（单个最大 10MB）": "Supports multi-selecting .md, .markdown, .txt files for automatic merge (max 10MB each)",
+    "乱序出题": "Shuffle Questions",
+    "学习动效": "Study Motion",
+    "CUE 宇宙特效与装配": "CUE Universe Effects & Loadout",
+    "重新选择": "Reselect",
+    "结束时刻": "End Time",
+    "位置 / 地点": "Location",
+    "时间提醒（弹窗 + 浮窗）": "Reminder (Banner + Island)",
+    "不提醒": "No reminder",
+    "准时提醒（0m）": "At start time (0m)",
+    "自定义提醒时刻": "Custom reminder time"
   },
   "en2zh": {
     "Home": "首页",
@@ -32215,6 +32225,16 @@
     "Include AI incremental return prompt": "附带 AI 增量回传提示词",
     "2. Full Backup (Cards + Review History + Schedule + Drafts)": "2. 完整备份（卡片 + 复习历史 + 排程 + 草稿）",
     "Download Full Backup JSON": "下载完整备份 JSON",
-    "Supports multi-selecting .md, .markdown, .txt files for automatic merge (max 10MB each)": "支持多选 .md、.markdown、.txt 文件自动合并（单个最大 10MB）"
+    "Supports multi-selecting .md, .markdown, .txt files for automatic merge (max 10MB each)": "支持多选 .md、.markdown、.txt 文件自动合并（单个最大 10MB）",
+    "Shuffle Questions": "乱序出题",
+    "Study Motion": "学习动效",
+    "CUE Universe Effects & Loadout": "CUE 宇宙特效与装配",
+    "Reselect": "重新选择",
+    "End Time": "结束时刻",
+    "Location": "位置 / 地点",
+    "Reminder (Banner + Island)": "时间提醒（弹窗 + 浮窗）",
+    "No reminder": "不提醒",
+    "At start time (0m)": "准时提醒（0m）",
+    "Custom reminder time": "自定义提醒时刻"
   }
 }
