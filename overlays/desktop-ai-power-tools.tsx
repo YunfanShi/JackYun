@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readAiStream } from '@/lib/ai-stream';
+import { parseAiJson } from '@/lib/ai-json';
 import { useLanguage } from '@/components/language-provider';
 import DesktopMarkdownRenderer from './desktop-markdown-renderer';
 
@@ -123,9 +124,20 @@ export function AiMemoryModal({
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j?.error || '模型提炼失败');
-      const raw = String(j?.result?.content || j?.content || '').trim();
-      const match = raw.match(/\[[\s\S]*\]/);
-      const parsed = match ? JSON.parse(match[0]) : [];
+      const raw = String(j?.result?.content || j?.content || j?.choices?.[0]?.message?.content || '').trim();
+      let parsed: unknown = [];
+      if (raw) {
+        try {
+          const decoded = parseAiJson(raw);
+          parsed = Array.isArray(decoded)
+            ? decoded
+            : (decoded && typeof decoded === 'object' && Array.isArray((decoded as { items?: unknown }).items)
+              ? (decoded as { items: unknown[] }).items
+              : []);
+        } catch {
+          parsed = [];
+        }
+      }
       if (!Array.isArray(parsed) || parsed.length === 0) {
         setNotice(isEn ? 'No new enduring facts detected in this chat.' : '未在当前对话中发现需要长期记忆的新事实。');
       } else {

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useLanguage } from '@/components/language-provider';
 import { workspaceStorage } from '@/lib/sync/repository';
 import { SCHEDULE_STORAGE_KEY } from '@/lib/learning/workspace-reader';
+import { parseAiJson } from '@/lib/ai-json';
 
 export interface SelectedStudyItem {
   id: string;
@@ -841,12 +842,14 @@ function parseAiReviewPlan(
   availableMinutes: number,
   targetDate: string,
 ): EditablePlanTask[] {
-  const cleaned = String(rawText || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
-  const jsonMatch = cleaned.match(/\[[\s\S]*\]/);
-  if (jsonMatch) {
-    try {
-      const arr = JSON.parse(jsonMatch[0]);
-      if (Array.isArray(arr) && arr.length > 0) {
+  try {
+    const decoded = parseAiJson(String(rawText || ''));
+    const arr = Array.isArray(decoded)
+      ? decoded
+      : (decoded && typeof decoded === 'object' && Array.isArray((decoded as { tasks?: unknown; plan?: unknown; items?: unknown }).tasks ?? (decoded as { plan?: unknown }).plan ?? (decoded as { items?: unknown }).items)
+        ? ((decoded as { tasks?: unknown[]; plan?: unknown[]; items?: unknown[] }).tasks ?? (decoded as { plan?: unknown[] }).plan ?? (decoded as { items?: unknown[] }).items)
+        : null);
+    if (Array.isArray(arr) && arr.length > 0) {
         const validIds = new Set(selectedCues.map((c) => c.id));
         const parsed: EditablePlanTask[] = [];
         arr.slice(0, 12).forEach((item, idx) => {
@@ -878,10 +881,9 @@ function parseAiReviewPlan(
           });
         });
         if (parsed.length > 0) return parsed;
-      }
-    } catch {
-      // Fallback below
     }
+  } catch {
+    // Fallback below
   }
   return buildFallbackReviewPlan(selectedCues, availableMinutes, targetDate);
 }

@@ -394,12 +394,23 @@ function applyThinkingControl(messages, modelId, enableThinking = false, thinkin
   return next;
 }
 
-function streamLoopbackOpenAi({ host = '127.0.0.1', port, modelId, messages, temperature, maxTokens, enableThinking = false, thinkingEffort, isStream, displayName, request, response }) {
+function isStructuredJsonRequest(messages, isStream, responseFormat) {
+  if (responseFormat) return true;
+  if (isStream) return false;
+  if (!Array.isArray(messages)) return false;
+  return messages.some((m) => {
+    const content = typeof m?.content === 'string' ? m.content : '';
+    return /\bJSON\b|json_schema|json_object|严格合法的\s*JSON|只输出\s*JSON|返回\s*JSON/i.test(content);
+  });
+}
+
+function streamLoopbackOpenAi({ host = '127.0.0.1', port, modelId, messages, temperature, maxTokens, enableThinking = false, thinkingEffort, isStream, responseFormat = null, displayName, request, response }) {
   return new Promise((resolve) => {
     let effort = normalizeThinkingEffort(thinkingEffort, enableThinking);
     if (effort !== 'off' && isTrivialGreetingPrompt(messages)) {
       effort = effort === 'high' ? 'low' : 'off';
     }
+    const jsonMode = isStructuredJsonRequest(messages, isStream, responseFormat);
     const allowThink = effort !== 'off';
     const defaultMax = allowThink ? 8192 : 2048;
     const safeMax = Number.isFinite(maxTokens) && maxTokens > 0 ? Math.min(32768, Math.round(maxTokens)) : defaultMax;
@@ -410,15 +421,19 @@ function streamLoopbackOpenAi({ host = '127.0.0.1', port, modelId, messages, tem
     const reasoningCharCaps = { off: 0, low: 420, medium: 1500, high: 5500 };
     const thinkingBudget = reasoningTokenBudgets[effort] ?? 0;
     const reasoningCharCap = reasoningCharCaps[effort] ?? 0;
-    const buildPayload = (msgs, useThink, eff) => ({
+    // CRITICAL: Never apply frequency/presence/repeat penalties when requesting structured JSON!
+    // JSON requires repeating `"`, `:`, `,`, `{`, `}`, `[`, `]` and repeated keys; penalties > 0
+    // cause 4B/8B local models to substitute broken punctuation or corrupt JSON syntax.
+    const buildPayload = (msgs, useThink, eff, includeResponseFormat = true) => ({
       model: modelId,
       messages: msgs,
-      temperature,
+      temperature: jsonMode ? Math.min(temperature, 0.2) : temperature,
       max_tokens: safeMax,
       stream: Boolean(isStream),
-      frequency_penalty: 0.45,
-      presence_penalty: 0.45,
-      repeat_penalty: 1.18,
+      ...(jsonMode
+        ? { frequency_penalty: 0, presence_penalty: 0, repeat_penalty: 1.0 }
+        : { frequency_penalty: 0.45, presence_penalty: 0.45, repeat_penalty: 1.18 }),
+      ...(includeResponseFormat && responseFormat ? { response_format: responseFormat } : {}),
       enable_thinking: useThink,
       chat_template_kwargs: { enable_thinking: useThink, reasoning_effort: useThink ? eff : 'none' },
       ...(useThink
@@ -523,6 +538,26 @@ function streamLoopbackOpenAi({ host = '127.0.0.1', port, modelId, messages, tem
           });
           upstreamRes.on('end', () => {
             const text = Buffer.concat(chunks).toString('utf8');
+            // If an older local server rejects response_format with 400/422, transparently retry once without it.
+            if (responseFormat && (status === 400 || status === 422) && !settled && !response.headersSent) {
+              settled = true;
+              streamLoopbackOpenAi({
+                host,
+                port,
+                modelId,
+                messages,
+                temperature,
+                maxTokens,
+                enableThinking,
+                thinkingEffort,
+                isStream,
+                responseFormat: null,
+                displayName,
+                request,
+                response,
+              }).then(resolve);
+              return;
+            }
             let msg = `本地模型返回 HTTP ${status}`;
             try {
               const j = JSON.parse(text);
@@ -623,7 +658,23 @@ function streamLoopbackOpenAi({ host = '127.0.0.1', port, modelId, messages, tem
         upstreamRes.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           try {
-            sendJson(response, 200, JSON.parse(text), headers);
+            const parsed = JSON.parse(text);
+            // Local small thinking models (e.g. Qwen3.5 / DeepSeek-R1) sometimes leave message.content empty
+            // and place their JSON/answer inside reasoning_content when max_tokens is tight or template ignores enable_thinking:false.
+            const firstMsg = parsed?.choices?.[0]?.message;
+            if (firstMsg && typeof firstMsg === 'object') {
+              const rawContent = typeof firstMsg.content === 'string' ? firstMsg.content : '';
+              const rawReasoning = typeof firstMsg.reasoning_content === 'string'
+                ? firstMsg.reasoning_content
+                : (typeof firstMsg.reasoning === 'string' ? firstMsg.reasoning : '');
+              if (!rawContent.trim() && rawReasoning.trim()) {
+                firstMsg.content = rawReasoning;
+              } else if (!allowThink && rawContent.includes('<think>')) {
+                const stripped = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+                if (stripped) firstMsg.content = stripped;
+              }
+            }
+            sendJson(response, 200, parsed, headers);
           } catch {
             sendJson(response, 502, { error: { message: '本地模型返回了非 JSON 内容' } });
           }
@@ -655,22 +706,32 @@ function streamLoopbackOpenAi({ host = '127.0.0.1', port, modelId, messages, tem
   });
 }
 
-function streamLoopbackOllama({ host = '127.0.0.1', port, modelId, messages, temperature, maxTokens, enableThinking = false, thinkingEffort, isStream, displayName, request, response }) {
+function streamLoopbackOllama({ host = '127.0.0.1', port, modelId, messages, temperature, maxTokens, enableThinking = false, thinkingEffort, isStream, responseFormat = null, displayName, request, response }) {
   return new Promise((resolve) => {
     let effort = normalizeThinkingEffort(thinkingEffort, enableThinking);
     if (effort !== 'off' && isTrivialGreetingPrompt(messages)) {
       effort = effort === 'high' ? 'low' : 'off';
     }
+    const jsonMode = isStructuredJsonRequest(messages, isStream, responseFormat);
     const allowThink = effort !== 'off';
     const safeMax = Number.isFinite(maxTokens) && maxTokens > 0 ? Math.min(32768, Math.round(maxTokens)) : (allowThink ? 8192 : 2048);
     const wireMessages = applyThinkingControl(messages, modelId, allowThink, effort);
+    const ollamaFormat = responseFormat?.type === 'json_schema' && responseFormat?.json_schema?.schema
+      ? responseFormat.json_schema.schema
+      : (jsonMode ? 'json' : undefined);
     const payload = {
       model: modelId,
       messages: normalizeOllamaMessages(wireMessages),
       stream: Boolean(isStream),
       think: allowThink,
       keep_alive: '15m',
-      options: { temperature, num_predict: safeMax, repeat_penalty: 1.18, repeat_last_n: 128 },
+      ...(ollamaFormat ? { format: ollamaFormat } : {}),
+      options: {
+        temperature: jsonMode ? Math.min(temperature, 0.2) : temperature,
+        num_predict: safeMax,
+        repeat_penalty: jsonMode ? 1.0 : 1.18,
+        repeat_last_n: 128,
+      },
     };
     const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
     const headers = { 'X-JackYun-Model': encodeURIComponent(displayName || `Ollama · ${modelId}`) };
@@ -1101,7 +1162,12 @@ function handleLocalAiChatRoute(request, response) {
           : thinkingEffort === 'high'
             ? `[上下文：界面语言=简体中文 | 本地时间=${nowStr}] 请使用简体中文深入分步推理、检查边界条件与验算步骤，最后给出严谨完整的最终答案。`
             : `[上下文：界面语言=简体中文 | 本地时间=${nowStr}] 请使用简体中文进行适度分步思考后给出清晰答案。`);
-    const messages = [{ role: 'system', content: langInst }, ...rawMessages];
+    // Merge language/thinking directive into an existing leading system message instead of prepending
+    // a second system message — many local Jinja templates (Qwen/Gemma/Llama) drop or deprioritize a
+    // second system prompt, which breaks caller JSON schema instructions.
+    const messages = rawMessages.length > 0 && rawMessages[0]?.role === 'system' && typeof rawMessages[0].content === 'string'
+      ? [{ ...rawMessages[0], content: `${rawMessages[0].content}\n\n${langInst}` }, ...rawMessages.slice(1)]
+      : [{ role: 'system', content: langInst }, ...rawMessages];
 
     if (typeof body.model === 'string' && body.model.startsWith('profile::')) {
       const profileId = body.model.slice('profile::'.length).trim();
@@ -1157,6 +1223,9 @@ function handleLocalAiChatRoute(request, response) {
       });
     }
 
+    const responseFormat = (body.response_format && typeof body.response_format === 'object')
+      ? body.response_format
+      : ((body.responseFormat && typeof body.responseFormat === 'object') ? body.responseFormat : null);
     if (target.protocol === 'ollama') {
       return streamLoopbackOllama({
         port: target.port,
@@ -1167,6 +1236,7 @@ function handleLocalAiChatRoute(request, response) {
         enableThinking,
         thinkingEffort,
         isStream,
+        responseFormat,
         displayName,
         request,
         response,
@@ -1181,6 +1251,7 @@ function handleLocalAiChatRoute(request, response) {
       enableThinking,
       thinkingEffort,
       isStream,
+      responseFormat,
       displayName,
       request,
       response,

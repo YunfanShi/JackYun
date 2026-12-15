@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StudyCue } from '@/lib/learning/schedule-control';
 import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
+import { parseAiJson } from '@/lib/ai-json';
 
 interface ModelOption {
   key: string;
@@ -177,19 +178,18 @@ function makeAiThumbnailDataUrl(file: File, maxDim = 512): Promise<string> {
 }
 
 function parseJsonArrayFromLlm(raw: string): Array<Record<string, unknown>> {
-  const cleaned = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/```(?:json)?/gi, '')
-    .replace(/```/g, '')
-    .trim();
-  const start = cleaned.indexOf('[');
-  const end = cleaned.lastIndexOf(']');
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error('模型未返回有效 JSON 数组');
+  const parsed = parseAiJson(raw);
+  if (Array.isArray(parsed)) {
+    return parsed.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
   }
-  const parsed = JSON.parse(cleaned.slice(start, end + 1));
-  if (!Array.isArray(parsed)) throw new Error('JSON 根节点不是数组');
-  return parsed.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
+  if (parsed && typeof parsed === 'object') {
+    const rec = parsed as Record<string, unknown>;
+    const nested = rec.items ?? rec.results ?? rec.matches ?? rec.data;
+    if (Array.isArray(nested)) {
+      return nested.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
+    }
+  }
+  throw new Error('模型未返回有效 JSON 数组');
 }
 
 function formatFileSize(bytes: number): string {
