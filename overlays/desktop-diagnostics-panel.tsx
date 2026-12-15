@@ -362,21 +362,56 @@ export default function DesktopDiagnosticsPanel() {
                   </span>
                 )}
               </div>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void runSystemAction('open-settings', { pane: 'accessibility' })}
-                  className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  {isEn ? 'Accessibility' : '辅助功能权限'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void runSystemAction('open-settings', { pane: 'automation' })}
-                  className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  {isEn ? 'Automation' : '自动化权限'}
-                </button>
+              <div className="mt-3 space-y-2 border-t border-[var(--card-border)] pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--foreground)]">
+                    {isEn ? 'macOS System Permissions' : 'macOS 系统权限授权'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void runSystemAction('request-permission', { permission: 'all' })}
+                    className="rounded-lg bg-[var(--brand)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                  >
+                    {isEn ? 'Request All via macOS' : '一键向系统请求全部权限'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void runSystemAction('request-permission', { permission: 'notifications' })}
+                    className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--brand)]/50"
+                  >
+                    🔔 {isEn ? 'Request Notifications' : '请求通知权限'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runSystemAction('request-permission', { permission: 'microphone' })}
+                    className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--brand)]/50"
+                  >
+                    🎙️ {isEn ? 'Request Microphone' : '请求麦克风权限'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runSystemAction('request-permission', { permission: 'accessibility' })}
+                    className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--brand)]/50"
+                  >
+                    🛡️ {isEn ? 'Request Accessibility' : '请求辅助功能权限'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runSystemAction('request-permission', { permission: 'automation' })}
+                    className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--brand)]/50"
+                  >
+                    🤖 {isEn ? 'Request Automation' : '请求自动化权限'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5 text-[10px]">
+                  <span className="text-[var(--muted-foreground)]">{isEn ? 'System Settings:' : '打开系统设置：'}</span>
+                  <button type="button" onClick={() => void runSystemAction('open-settings', { pane: 'notifications' })} className="underline text-[var(--muted-foreground)] hover:text-[var(--foreground)]">{isEn ? 'Notifications' : '通知'}</button>
+                  <button type="button" onClick={() => void runSystemAction('open-settings', { pane: 'microphone' })} className="underline text-[var(--muted-foreground)] hover:text-[var(--foreground)]">{isEn ? 'Microphone' : '麦克风'}</button>
+                  <button type="button" onClick={() => void runSystemAction('open-settings', { pane: 'accessibility' })} className="underline text-[var(--muted-foreground)] hover:text-[var(--foreground)]">{isEn ? 'Accessibility' : '辅助功能'}</button>
+                  <button type="button" onClick={() => void runSystemAction('open-settings', { pane: 'automation' })} className="underline text-[var(--muted-foreground)] hover:text-[var(--foreground)]">{isEn ? 'Automation' : '自动化'}</button>
+                </div>
               </div>
             </div>
           </div>

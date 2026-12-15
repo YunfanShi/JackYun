@@ -211,6 +211,7 @@ const WINDOW_ID = 'float-timetable';
 const STOPWATCH_KEY = 'jackyun-tasks-active-focus-v1';
 const LYRICS_ENABLED_KEY = 'jackyun_island_lyrics_enabled_v1';
 const LYRICS_PREFS_KEY = 'jackyun_island_lyrics_prefs_v1';
+const GHOST_MODE_KEY = 'jackyun_island_ghost_mode_v1';
 
 // Dimensions include transparent outer padding (8px each side) so Apple-style soft shadows never clip.
 const IDLE_WIDTH = 396;
@@ -218,7 +219,7 @@ const SPLIT_WIDTH = 560;
 const SPLIT_LYRICS_WIDTH = 720;
 const EXPANDED_WIDTH = 440;
 const EXPANDED_LYRICS_WIDTH = 496;
-const COLLAPSED_HEIGHT = 60;
+const COLLAPSED_HEIGHT = 48;
 const EXPANDED_TIMETABLE_HEIGHT = 400;
 const EXPANDED_ACTIVITY_HEIGHT = 348;
 const EXPANDED_ALERTS_HEIGHT = 440;
@@ -475,6 +476,45 @@ export default function FloatTimetablePage() {
   const en = lang === 'en';
   const [timetable, setTimetable] = useState<Timetable | null>(null);
   const [timetableFetchedAt, setTimetableFetchedAt] = useState(() => Date.now());
+  const [ghostMode, setGhostMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(GHOST_MODE_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [ghostFaded, setGhostFaded] = useState(false);
+  const [ghostOptionHeld, setGhostOptionHeld] = useState(false);
+
+  const toggleGhostMode = useCallback((next?: boolean) => {
+    setGhostMode((prev) => {
+      const val = typeof next === 'boolean' ? next : !prev;
+      try { localStorage.setItem(GHOST_MODE_KEY, val ? '1' : '0'); } catch { /* ignore */ }
+      void windowAction({ action: 'ghost', enabled: val }).catch(() => {});
+      if (!val) {
+        setGhostFaded(false);
+        setGhostOptionHeld(false);
+      }
+      return val;
+    });
+  }, []);
+
+  useEffect(() => {
+    const win = window as unknown as { __jackyunGhostState?: (s: { ghost?: boolean; faded?: boolean; optionHeld?: boolean }) => void };
+    win.__jackyunGhostState = (s) => {
+      if (typeof s?.ghost === 'boolean') {
+        setGhostMode(s.ghost);
+        try { localStorage.setItem(GHOST_MODE_KEY, s.ghost ? '1' : '0'); } catch { /* ignore */ }
+      }
+      setGhostFaded(Boolean(s?.faded));
+      setGhostOptionHeld(Boolean(s?.optionHeld));
+    };
+    void windowAction({ action: 'ghost', enabled: ghostMode }).catch(() => {});
+    return () => {
+      delete win.__jackyunGhostState;
+    };
+  }, []);
   const [focus, setFocus] = useState<Focus | null>(null);
   const [focusFetchedAt, setFocusFetchedAt] = useState(() => Date.now());
   const [lan, setLan] = useState<LanStatus | null>(null);
@@ -639,7 +679,7 @@ export default function FloatTimetablePage() {
     window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const ticker = window.setInterval(() => {
-      if (!document.hidden) setNow(Date.now());
+      setNow(Date.now());
     }, 1000);
     const expiryCheck = window.setInterval(() => {
       if (!document.hidden) refreshActivities();
@@ -676,9 +716,9 @@ export default function FloatTimetablePage() {
         if (controller.signal.aborted) return;
         const live: Timetable | null = data.result?.live ?? null;
         const serialized = JSON.stringify(live);
-        setTimetableFetchedAt(Date.now());
         if (serialized !== lastTimetableJsonRef.current) {
           lastTimetableJsonRef.current = serialized;
+          setTimetableFetchedAt(Date.now());
           setTimetable(live);
         }
       } catch {
@@ -958,12 +998,24 @@ export default function FloatTimetablePage() {
 
   const liveCurrentRemainingSec = useMemo(() => {
     if (!current) return 0;
+    const endMatch = String(current.endTime || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (endMatch) {
+      const target = new Date(now);
+      target.setHours(Number(endMatch[1]), Number(endMatch[2]), Number(endMatch[3] || 0), 0);
+      return Math.max(0, Math.ceil((target.getTime() - now) / 1000));
+    }
     const elapsedSinceFetch = Math.floor(Math.max(0, now - timetableFetchedAt) / 1000);
     return Math.max(0, current.remainingSec - elapsedSinceFetch);
   }, [current, now, timetableFetchedAt]);
 
   const liveNextUntilSec = useMemo(() => {
     if (!next) return 0;
+    const startMatch = String(next.startTime || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (startMatch) {
+      const target = new Date(now);
+      target.setHours(Number(startMatch[1]), Number(startMatch[2]), Number(startMatch[3] || 0), 0);
+      return Math.max(0, Math.ceil((target.getTime() - now) / 1000));
+    }
     const elapsedSinceFetch = Math.floor(Math.max(0, now - timetableFetchedAt) / 1000);
     return Math.max(0, next.untilSec - elapsedSinceFetch);
   }, [next, now, timetableFetchedAt]);
@@ -2049,8 +2101,13 @@ export default function FloatTimetablePage() {
         <div
           onMouseEnter={() => setIslandHovered(true)}
           onMouseLeave={() => setIslandHovered(false)}
-          className="flex w-full items-center justify-center gap-[7px]"
-          style={{ height: `${pillInnerHeight}px`, transition: 'all 340ms cubic-bezier(0.32, 0.72, 0, 1)' }}
+          className="relative flex w-full items-center justify-center gap-[7px]"
+          style={{
+            height: `${pillInnerHeight}px`,
+            opacity: ghostMode && ghostFaded ? 0.16 : 1,
+            transform: ghostMode && ghostFaded ? 'scale(0.985)' : 'scale(1)',
+            transition: 'opacity 180ms ease, transform 180ms ease, height 340ms cubic-bezier(0.32, 0.72, 0, 1)',
+          }}
         >
           {active ? (
             <>
@@ -2531,6 +2588,23 @@ export default function FloatTimetablePage() {
             {expandedView === 'tasks' && <button type="button" onClick={() => setMutedKinds(current => current.includes('tasks') ? current.filter(kind => kind !== 'tasks') : [...current, 'tasks'])} className="rounded-full px-2 text-xs text-white/70">{mutedKinds.includes('tasks') ? (en ? 'Unmute tasks' : '恢复任务提醒') : (en ? 'Mute tasks' : '静音任务')}</button>}
             {mutedKinds.length > 0 && <button type="button" onClick={() => setMutedKinds([])} className="rounded-full px-2 text-xs text-white/70" title={en ? 'Restore muted categories' : '恢复已静音类别'}>{en ? 'Unmute' : '恢复提醒'}</button>}
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => toggleGhostMode()}
+                title={
+                  ghostMode
+                    ? (en ? 'Ghost Passthrough ON (hover fades & clicks through; hold ⌥ to interact · ⌘⇧G)' : '幽灵穿透已开启（悬停半透明穿透，按住 ⌥ 可点击 · ⌘⇧G）')
+                    : (en ? 'Enable Ghost Passthrough Mode (⌘⇧G)' : '开启幽灵穿透模式（悬停半透明不挡操作 · ⌘⇧G）')
+                }
+                className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors ${
+                  ghostMode
+                    ? 'border-sky-400/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                    : 'border-white/10 bg-white/[0.06] text-white/55 hover:bg-white/14 hover:text-white'
+                }`}
+              >
+                <span aria-hidden="true" className="material-icons-round text-[13px]">{ghostMode ? 'visibility_off' : 'touch_app'}</span>
+                <span>{ghostMode ? (en ? 'Ghost ⌥' : '穿透 ⌥') : (en ? 'Solid' : '实体')}</span>
+              </button>
               <button
                 type="button"
                 aria-label={en ? 'Floating tools' : '悬浮工具箱'}
@@ -3242,6 +3316,23 @@ export default function FloatTimetablePage() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-white/65">{en ? 'Timing Offset' : '时间轴微调'}</span>
                         <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => toggleGhostMode()}
+                title={
+                  ghostMode
+                    ? (en ? 'Ghost Passthrough ON (hover fades & clicks through; hold ⌥ to interact · ⌘⇧G)' : '幽灵穿透已开启（悬停半透明穿透，按住 ⌥ 可点击 · ⌘⇧G）')
+                    : (en ? 'Enable Ghost Passthrough Mode (⌘⇧G)' : '开启幽灵穿透模式（悬停半透明不挡操作 · ⌘⇧G）')
+                }
+                className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors ${
+                  ghostMode
+                    ? 'border-sky-400/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                    : 'border-white/10 bg-white/[0.06] text-white/55 hover:bg-white/14 hover:text-white'
+                }`}
+              >
+                <span aria-hidden="true" className="material-icons-round text-[13px]">{ghostMode ? 'visibility_off' : 'touch_app'}</span>
+                <span>{ghostMode ? (en ? 'Ghost ⌥' : '穿透 ⌥') : (en ? 'Solid' : '实体')}</span>
+              </button>
                           <button
                             type="button"
                             onClick={() => updateLyricsPrefs({ offsetMs: lyricsPrefs.offsetMs - 200 })}

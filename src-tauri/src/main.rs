@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         mpsc, Arc, Mutex,
     },
     thread,
@@ -17,9 +17,210 @@ use tauri::{
 };
 
 const PORT: u16 = 45817;
+const FALLBACK_PORT_END: u16 = 45835;
 const DESKTOP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CRASH_RESTARTS: usize = 3;
+
+static ACTIVE_PORT: AtomicU16 = AtomicU16::new(PORT);
+static ISLAND_GHOST_MODE: AtomicBool = AtomicBool::new(false);
+static ISLAND_EXPANDED: AtomicBool = AtomicBool::new(false);
+
+fn active_port() -> u16 {
+    ACTIVE_PORT.load(Ordering::SeqCst)
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreate(source: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
+    fn CGEventSourceFlagsState(state_id: i32) -> u64;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
+    fn CFDictionaryCreate(
+        allocator: *const std::ffi::c_void,
+        keys: *const *const std::ffi::c_void,
+        values: *const *const std::ffi::c_void,
+        num_values: isize,
+        key_callbacks: *const std::ffi::c_void,
+        value_callbacks: *const std::ffi::c_void,
+    ) -> *const std::ffi::c_void;
+    static kCFBooleanTrue: *const std::ffi::c_void;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    static kAXTrustedCheckOptionPrompt: *const std::ffi::c_void;
+    fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "objc")]
+extern "C" {
+    fn objc_getClass(name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn sel_registerName(name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn objc_msgSend();
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "UserNotifications", kind = "framework")]
+extern "C" {}
+
+#[cfg(target_os = "macos")]
+#[link(name = "AVFoundation", kind = "framework")]
+extern "C" {
+    static AVMediaTypeAudio: *mut std::ffi::c_void;
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    static _NSConcreteGlobalBlock: *const std::ffi::c_void;
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ObjcBlockDescriptor {
+    reserved: usize,
+    size: usize,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ObjcGlobalBlock {
+    isa: *const std::ffi::c_void,
+    flags: i32,
+    reserved: i32,
+    invoke: *const std::ffi::c_void,
+    descriptor: *const ObjcBlockDescriptor,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn noop_objc_block_invoke(_block: *mut std::ffi::c_void, _granted: bool, _err: *mut std::ffi::c_void) {}
+
+#[cfg(target_os = "macos")]
+static NOOP_BLOCK_DESCRIPTOR: ObjcBlockDescriptor = ObjcBlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<ObjcGlobalBlock>(),
+};
+
+#[cfg(target_os = "macos")]
+fn macos_request_accessibility_prompt() {
+    unsafe {
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [kCFBooleanTrue];
+        let dict = CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const std::ffi::c_void,
+            &kCFTypeDictionaryValueCallBacks as *const u8 as *const std::ffi::c_void,
+        );
+        if !dict.is_null() {
+            let _ = AXIsProcessTrustedWithOptions(dict);
+            CFRelease(dict);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_request_notifications_prompt() {
+    unsafe {
+        let cls = objc_getClass(b"UNUserNotificationCenter\0".as_ptr() as *const std::ffi::c_char);
+        if cls.is_null() {
+            return;
+        }
+        let sel_current = sel_registerName(b"currentNotificationCenter\0".as_ptr() as *const std::ffi::c_char);
+        let msg_no_arg: extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> *mut std::ffi::c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let center = msg_no_arg(cls, sel_current);
+        if center.is_null() {
+            return;
+        }
+        let sel_req = sel_registerName(
+            b"requestAuthorizationWithOptions:completionHandler:\0".as_ptr() as *const std::ffi::c_char,
+        );
+        let block = ObjcGlobalBlock {
+            isa: &_NSConcreteGlobalBlock as *const *const std::ffi::c_void as *const std::ffi::c_void,
+            flags: 1 << 28, // BLOCK_IS_GLOBAL
+            reserved: 0,
+            invoke: noop_objc_block_invoke as *const std::ffi::c_void,
+            descriptor: &NOOP_BLOCK_DESCRIPTOR,
+        };
+        let msg_req: extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, usize, *const ObjcGlobalBlock) =
+            std::mem::transmute(objc_msgSend as *const ());
+        // UNAuthorizationOptionBadge (1) | UNAuthorizationOptionSound (2) | UNAuthorizationOptionAlert (4) = 7
+        msg_req(center, sel_req, 7, &block);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_request_microphone_prompt() {
+    unsafe {
+        let cls = objc_getClass(b"AVCaptureDevice\0".as_ptr() as *const std::ffi::c_char);
+        if cls.is_null() || AVMediaTypeAudio.is_null() {
+            return;
+        }
+        let sel_req = sel_registerName(
+            b"requestAccessForMediaType:completionHandler:\0".as_ptr() as *const std::ffi::c_char,
+        );
+        let block = ObjcGlobalBlock {
+            isa: &_NSConcreteGlobalBlock as *const *const std::ffi::c_void as *const std::ffi::c_void,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: noop_objc_block_invoke as *const std::ffi::c_void,
+            descriptor: &NOOP_BLOCK_DESCRIPTOR,
+        };
+        let msg_req: extern "C" fn(
+            *mut std::ffi::c_void,
+            *mut std::ffi::c_void,
+            *mut std::ffi::c_void,
+            *const ObjcGlobalBlock,
+        ) = std::mem::transmute(objc_msgSend as *const ());
+        msg_req(cls, sel_req, AVMediaTypeAudio, &block);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_request_automation_prompt() {
+    thread::spawn(|| {
+        let _ = Command::new("/usr/bin/osascript")
+            .args(["-e", "tell application \"System Events\" to get name of first process whose frontmost is true"])
+            .output();
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn macos_cursor_and_option() -> Option<(f64, f64, bool)> {
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let loc = CGEventGetLocation(ev);
+        CFRelease(ev);
+        // kCGEventSourceStateCombinedSessionState = 1, kCGEventFlagMaskAlternate (Option) = 0x00080000
+        let flags = CGEventSourceFlagsState(1);
+        let option_held = (flags & 0x0008_0000) != 0;
+        Some((loc.x, loc.y, option_held))
+    }
+}
 
 struct Portal(Mutex<Option<Child>>);
 impl Drop for Portal {
@@ -201,10 +402,42 @@ fn handle_window_command(
         let url = match pane.as_str() {
             "automation" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
             "screen" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "microphone" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
             "notifications" => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
             _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
         };
         let _ = Command::new("open").arg(url).spawn();
+        return;
+    }
+
+    if cmd == "request_permission" {
+        #[cfg(target_os = "macos")]
+        {
+            let perm = extract_json_string(raw_json, "permission").unwrap_or_else(|| "all".to_string());
+            match perm.as_str() {
+                "notifications" => {
+                    macos_request_notifications_prompt();
+                }
+                "microphone" => {
+                    macos_request_microphone_prompt();
+                }
+                "accessibility" => {
+                    macos_request_accessibility_prompt();
+                }
+                "automation" => {
+                    macos_request_automation_prompt();
+                }
+                "all" => {
+                    macos_request_notifications_prompt();
+                    macos_request_microphone_prompt();
+                    macos_request_accessibility_prompt();
+                    macos_request_automation_prompt();
+                }
+                _ => {
+                    macos_request_notifications_prompt();
+                }
+            }
+        }
         return;
     }
 
@@ -298,7 +531,7 @@ fn handle_window_command(
             let area_y = area.position.y as f64 / scale;
             let area_w = area.size.width as f64 / scale;
             let x = area_x + ((area_w - w) / 2.0).max(0.0);
-            let y = area_y + 4.0;
+            let y = area_y + 1.0;
             let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
         }
     };
@@ -306,9 +539,33 @@ fn handle_window_command(
     let is_island = id == "float-timetable";
     let min_width = if is_island { 56.0 } else { 240.0 };
 
+    if cmd == "ghost" {
+        let enabled = extract_json_bool(raw_json, "enabled").unwrap_or(false);
+        ISLAND_GHOST_MODE.store(enabled, Ordering::Relaxed);
+        if let Some(win) = handle.get_webview_window("float-timetable") {
+            if !enabled {
+                let _ = win.set_ignore_cursor_events(false);
+            }
+            let _ = win.eval(&format!(
+                "window.__jackyunGhostState && window.__jackyunGhostState({{ghost:{},faded:false,optionHeld:false}});",
+                enabled
+            ));
+        }
+        return;
+    }
+
     if cmd == "resize" {
         let width = extract_json_f64(raw_json, "width").unwrap_or(396.0).clamp(min_width, 1400.0);
-        let height = extract_json_f64(raw_json, "height").unwrap_or(60.0).clamp(52.0, 900.0);
+        let height = extract_json_f64(raw_json, "height").unwrap_or(48.0).clamp(44.0, 900.0);
+        if is_island {
+            let expanded = height > 72.0;
+            ISLAND_EXPANDED.store(expanded, Ordering::Relaxed);
+            if expanded {
+                if let Some(win) = handle.get_webview_window(&id) {
+                    let _ = win.set_ignore_cursor_events(false);
+                }
+            }
+        }
         if let Some(win) = handle.get_webview_window(&id) {
             let next_origin = if is_island {
                 match (win.current_monitor(), win.outer_position(), win.outer_size()) {
@@ -350,7 +607,7 @@ fn handle_window_command(
         };
         let title = extract_json_string(raw_json, "title").unwrap_or_else(|| "JackYun Float".to_string());
         let width = extract_json_f64(raw_json, "width").unwrap_or(360.0).clamp(min_width, 1400.0);
-        let height = extract_json_f64(raw_json, "height").unwrap_or(240.0).clamp(52.0, 900.0);
+        let height = extract_json_f64(raw_json, "height").unwrap_or(240.0).clamp(44.0, 900.0);
         let always_on_top = extract_json_bool(raw_json, "alwaysOnTop").unwrap_or(true);
         let all_workspaces = extract_json_bool(raw_json, "visibleOnAllWorkspaces").unwrap_or(true);
         let resizable = extract_json_bool(raw_json, "resizable").unwrap_or(true);
@@ -405,7 +662,7 @@ fn handle_window_command(
                 }
                 if url.scheme() == "http"
                     && url.host_str() == Some("127.0.0.1")
-                    && url.port() == Some(PORT)
+                    && url.port() == Some(active_port())
                 {
                     return true;
                 }
@@ -529,7 +786,7 @@ fn spawn_and_wait(
         .arg(&launch.entry)
         .current_dir(&launch.dir)
         .env("HOSTNAME", "127.0.0.1")
-        .env("PORT", PORT.to_string())
+        .env("PORT", active_port().to_string())
         .env("NODE_ENV", "production")
         .env("JACKYUN_DESKTOP", "1")
         .env("JACKYUN_DESKTOP_VERSION", DESKTOP_VERSION)
@@ -676,6 +933,115 @@ fn show_diagnostic_window(app: &tauri::App, title: &str, detail: &str, data_dir:
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path) {
+    let port_spec = format!("TCP:{port}");
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-i", &port_spec, "-sTCP:LISTEN", "-t"])
+        .output();
+    let Ok(out) = output else { return };
+    if !out.status.success() {
+        return;
+    }
+    let pids: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    let my_pid = std::process::id().to_string();
+    let mut signaled = Vec::new();
+    for pid in pids {
+        if pid == my_pid {
+            continue;
+        }
+        let ps_out = Command::new("/bin/ps").args(["-p", &pid, "-o", "args="]).output();
+        let cmdline = ps_out
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        if cmdline.contains("desktop-guard.cjs") || cmdline.contains("JackYun Desktop") || cmdline.contains("jackyun-desktop") {
+            log_line(data_dir, "WARN", &format!("Reclaiming stale JackYun process (pid {pid}) on port {port}"));
+            let _ = Command::new("/bin/kill").args(["-TERM", &pid]).output();
+            signaled.push(pid);
+        }
+    }
+    if signaled.is_empty() {
+        return;
+    }
+    let address = format!("127.0.0.1:{port}");
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    while Instant::now() < deadline {
+        if TcpListener::bind(&address).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+    for pid in signaled {
+        let _ = Command::new("/bin/kill").args(["-KILL", &pid]).output();
+    }
+    let kill_deadline = Instant::now() + Duration::from_millis(1000);
+    while Instant::now() < kill_deadline {
+        if TcpListener::bind(&address).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn ensure_port_available(address: &str, port: u16, data_dir: &Path) -> bool {
+    if TcpListener::bind(address).is_ok() {
+        return true;
+    }
+    // Brief grace period in case a previous instance is mid-shutdown
+    let grace = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < grace {
+        thread::sleep(Duration::from_millis(120));
+        if TcpListener::bind(address).is_ok() {
+            return true;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    reclaim_stale_jackyun_port(port, data_dir);
+    TcpListener::bind(address).is_ok()
+}
+
+fn pick_available_port(data_dir: &Path) -> Option<u16> {
+    // 1. Prefer canonical port 45817 (grace wait + reclaim stale JackYun process if needed)
+    let primary_addr = format!("127.0.0.1:{PORT}");
+    if ensure_port_available(&primary_addr, PORT, data_dir) {
+        return Some(PORT);
+    }
+
+    // 2. Fallback scan across 45818..=45835
+    for candidate in (PORT + 1)..=FALLBACK_PORT_END {
+        let addr = format!("127.0.0.1:{candidate}");
+        if TcpListener::bind(&addr).is_ok() {
+            log_line(
+                data_dir,
+                "WARN",
+                &format!("Primary port {PORT} is busy; automatically switched to fallback port {candidate}"),
+            );
+            return Some(candidate);
+        }
+    }
+
+    // 3. Last-resort OS-assigned ephemeral loopback port (guaranteed free)
+    if let Ok(listener) = TcpListener::bind("127.0.0.1:0") {
+        if let Ok(local) = listener.local_addr() {
+            let ephemeral = local.port();
+            drop(listener);
+            log_line(
+                data_dir,
+                "WARN",
+                &format!("Ports {PORT}..={FALLBACK_PORT_END} are busy; automatically switched to ephemeral port {ephemeral}"),
+            );
+            return Some(ephemeral);
+        }
+    }
+
+    None
+}
+
 fn main() {
     let shutting_down = Arc::new(AtomicBool::new(false));
     let shutting_down_setup = Arc::clone(&shutting_down);
@@ -686,13 +1052,21 @@ fn main() {
             fs::create_dir_all(&data_dir)?;
             log_line(&data_dir, "INFO", &format!("JackYun Desktop v{DESKTOP_VERSION} starting"));
 
-            let address = format!("127.0.0.1:{PORT}");
-            if TcpListener::bind(&address).is_err() {
-                let err = format!("本地端口 {PORT} 已被占用，无法启动 JackYun 本地服务。");
-                log_line(&data_dir, "ERROR", &err);
-                show_diagnostic_window(app, "启动受阻：本地端口被占用", &err, &data_dir)?;
-                return Ok(());
-            }
+            let chosen_port = match pick_available_port(&data_dir) {
+                Some(p) => p,
+                None => {
+                    let err = format!("本地端口 {PORT} 及全部备用端口均无法绑定，无法启动 JackYun 本地服务。");
+                    log_line(&data_dir, "ERROR", &err);
+                    show_diagnostic_window(app, "启动受阻：本地端口不可用", &err, &data_dir)?;
+                    return Ok(());
+                }
+            };
+            ACTIVE_PORT.store(chosen_port, Ordering::SeqCst);
+            let _ = fs::write(
+                data_dir.join("runtime-port.json"),
+                format!("{{\"port\":{chosen_port},\"pid\":{}}}\n", std::process::id()),
+            );
+            let address = format!("127.0.0.1:{chosen_port}");
 
             let mut random = [0u8; 32];
             File::open("/dev/urandom")?.read_exact(&mut random)?;
@@ -768,7 +1142,7 @@ fn main() {
                     }
                     if url.scheme() == "http"
                         && (url.host_str() == Some("127.0.0.1") || url.host_str() == Some("localhost"))
-                        && (url.port() == Some(PORT) || url.port() == Some(3080))
+                        && (url.port() == Some(active_port()) || url.port() == Some(3080))
                     {
                         return true;
                     }
@@ -794,6 +1168,7 @@ fn main() {
 
             let new_workspace_win = MenuItemBuilder::with_id("new_workspace_win", "新建工作台窗口").accelerator("CmdOrCtrl+N").build(app)?;
             let float_timetable = MenuItemBuilder::with_id("float_timetable", "显示 / 隐藏课表灵动岛").accelerator("CmdOrCtrl+Shift+T").build(app)?;
+            let float_ghost = MenuItemBuilder::with_id("float_ghost", "灵动岛幽灵穿透模式（按 ⌥ 交互）").accelerator("CmdOrCtrl+Shift+G").build(app)?;
             let float_ai_quick = MenuItemBuilder::with_id("float_ai_quick", "AI 悬浮快问窗").accelerator("CmdOrCtrl+Shift+A").build(app)?;
             let float_guard = MenuItemBuilder::with_id("float_guard", "弹出专注守护窗").accelerator("CmdOrCtrl+Shift+F").build(app)?;
             let float_pomo = MenuItemBuilder::with_id("float_pomo", "弹出悬浮番茄钟").accelerator("CmdOrCtrl+Shift+O").build(app)?;
@@ -827,6 +1202,7 @@ fn main() {
 
             let focus_menu = SubmenuBuilder::new(app, "专注与悬浮窗")
                 .item(&float_timetable)
+                .item(&float_ghost)
                 .item(&float_ai_quick)
                 .item(&float_guard)
                 .item(&float_pomo)
@@ -896,8 +1272,13 @@ fn main() {
                         handle_window_command(handle, &payload, &menu_addr, &menu_sec, &menu_ddir);
                     }
                     "float_timetable" => {
-                        let payload = r#"{"cmd":"toggle","id":"float-timetable","title":"JackYun · 课表灵动岛","path":"/float/timetable","width":396,"height":60,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":false,"decorations":false,"position":"top-center"}"#;
+                        let payload = r#"{"cmd":"toggle","id":"float-timetable","title":"JackYun · 课表灵动岛","path":"/float/timetable","width":396,"height":48,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":false,"decorations":false,"position":"top-center"}"#;
                         handle_window_command(handle, payload, &menu_addr, &menu_sec, &menu_ddir);
+                    }
+                    "float_ghost" => {
+                        let next = !ISLAND_GHOST_MODE.load(Ordering::Relaxed);
+                        let payload = format!(r#"{{"cmd":"ghost","id":"float-timetable","enabled":{}}}"#, next);
+                        handle_window_command(handle, &payload, &menu_addr, &menu_sec, &menu_ddir);
                     }
                     "float_ai_quick" => {
                         let payload = r#"{"cmd":"toggle","id":"float-ai-quick","title":"JackYun · AI 悬浮快问","path":"/float/ai-quick","width":430,"height":600,"alwaysOnTop":true,"visibleOnAllWorkspaces":true,"resizable":true,"decorations":true}"#;
@@ -925,6 +1306,63 @@ fn main() {
                     _ => {}
                 }
             });
+
+            // Native macOS Ghost Mode cursor-passthrough watcher for float-timetable (Option ⌥ key overrides to 100% interactive)
+            #[cfg(target_os = "macos")]
+            {
+                let ghost_shutdown = Arc::clone(&shutting_down_setup);
+                let ghost_handle = app.handle().clone();
+                thread::spawn(move || {
+                    let mut last_faded = false;
+                    let mut last_option = false;
+                    loop {
+                        if ghost_shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if !ISLAND_GHOST_MODE.load(Ordering::Relaxed) || ISLAND_EXPANDED.load(Ordering::Relaxed) {
+                            if last_faded {
+                                last_faded = false;
+                                last_option = false;
+                                if let Some(win) = ghost_handle.get_webview_window("float-timetable") {
+                                    let _ = win.set_ignore_cursor_events(false);
+                                    let _ = win.eval("window.__jackyunGhostState && window.__jackyunGhostState({ghost:true,faded:false,optionHeld:false});");
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(240));
+                            continue;
+                        }
+                        thread::sleep(Duration::from_millis(75));
+                        let Some(win) = ghost_handle.get_webview_window("float-timetable") else {
+                            continue;
+                        };
+                        if !win.is_visible().unwrap_or(false) {
+                            continue;
+                        }
+                        let Some((cx, cy, option_held)) = macos_cursor_and_option() else {
+                            continue;
+                        };
+                        let scale = win.scale_factor().unwrap_or(2.0);
+                        let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+                            continue;
+                        };
+                        let wx = pos.x as f64 / scale;
+                        let wy = pos.y as f64 / scale;
+                        let ww = size.width as f64 / scale;
+                        let wh = size.height as f64 / scale;
+                        let inside = cx >= wx - 4.0 && cx <= wx + ww + 4.0 && cy >= wy - 4.0 && cy <= wy + wh + 4.0;
+                        let should_fade = inside && !option_held;
+                        if should_fade != last_faded || option_held != last_option {
+                            last_faded = should_fade;
+                            last_option = option_held;
+                            let _ = win.set_ignore_cursor_events(should_fade);
+                            let _ = win.eval(&format!(
+                                "window.__jackyunGhostState && window.__jackyunGhostState({{ghost:true,faded:{},optionHeld:{}}});",
+                                should_fade, option_held
+                            ));
+                        }
+                    }
+                });
+            }
 
             // Native macOS frontmost app watcher for Focus Shield (authenticated with desktop session secret)
             #[cfg(target_os = "macos")]
@@ -1078,6 +1516,19 @@ fn main() {
                     }
                 }
             });
+
+            // Automatically request macOS Notification authorization on startup so task/class reminders
+            // can deliver native banners and JackYun Desktop registers in System Settings → Notifications.
+            #[cfg(target_os = "macos")]
+            {
+                let notify_handle = app.handle().clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(2));
+                    let _ = notify_handle.run_on_main_thread(|| {
+                        macos_request_notifications_prompt();
+                    });
+                });
+            }
 
             Ok(())
         })

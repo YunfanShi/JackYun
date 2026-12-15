@@ -114,11 +114,18 @@ function handleDiagnostics(request, response) {
           return sendJson(response, 200, { result: { ok: true, target: 'logs' } });
         }
         if (action === 'open-settings') {
-          const pane = ['accessibility', 'automation', 'screen', 'notifications'].includes(body.pane)
+          const pane = ['accessibility', 'automation', 'screen', 'microphone', 'notifications'].includes(body.pane)
             ? body.pane
             : 'accessibility';
           emitWindowCommand({ cmd: 'open_system_settings', pane });
           return sendJson(response, 200, { result: { ok: true, pane } });
+        }
+        if (action === 'request-permission') {
+          const permission = ['notifications', 'microphone', 'accessibility', 'automation', 'all'].includes(body.permission)
+            ? body.permission
+            : 'all';
+          emitWindowCommand({ cmd: 'request_permission', permission });
+          return sendJson(response, 200, { result: { ok: true, permission } });
         }
         if (action === 'toggle-power') {
           const current = defaultPowerController.status();

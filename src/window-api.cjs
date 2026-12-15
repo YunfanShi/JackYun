@@ -58,7 +58,7 @@ function openFloatingWindow(opts = {}) {
     throw new Error('无效的悬浮窗标识');
   }
   const width = Math.max(id === 'float-timetable' ? 56 : 240, Math.min(1400, Math.round(Number(opts.width) || 360)));
-  const height = Math.max(52, Math.min(900, Math.round(Number(opts.height) || 260)));
+  const height = Math.max(44, Math.min(900, Math.round(Number(opts.height) || 260)));
   const title = String(opts.title || 'JackYun Float').replace(/[\r\n]/g, ' ').slice(0, 80);
   const path = sanitizeRelativePath(opts.path);
   const alwaysOnTop = opts.alwaysOnTop !== false;
@@ -294,6 +294,15 @@ function handleWindowsApi(request, response) {
       if (action === 'resize') {
         const res = resizeFloatingWindow(body.id, body.width, body.height);
         return sendJson(response, 200, { result: res });
+      }
+      if (action === 'ghost') {
+        const id = String(body.id || 'float-timetable').trim().toLowerCase();
+        if (!VALID_WIN_ID.test(id)) {
+          return sendJson(response, 400, { error: '无效的悬浮窗标识' });
+        }
+        const enabled = Boolean(body.enabled);
+        emitNativeWindowCommand({ cmd: 'ghost', id, enabled });
+        return sendJson(response, 200, { result: { ok: true, id, enabled } });
       }
       if (action === 'close') {
         const res = closeFloatingWindow(body.id);

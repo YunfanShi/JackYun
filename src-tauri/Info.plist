@@ -6,5 +6,7 @@
 	<string>JackYun Desktop 需要访问麦克风以支持内置开源 Whisper 本地语音识别与 CUE 免动手语音私教功能。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>JackYun Desktop 需要语音识别权限以支持实时语音输入与口述复习。</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>JackYun Desktop 需要自动化权限以支持专注期间防分心管控与网易云音乐悬浮歌词联动控制。</string>
 </dict>
 </plist>
