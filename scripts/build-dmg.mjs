@@ -68,51 +68,75 @@ cg.scaleBy(x: 1, y: -1)
 let ctx = NSGraphicsContext(cgContext: cg, flipped: true)
 NSGraphicsContext.current = ctx
 
-// 1. Deep Apple Midnight Slate background gradient
-let bgColors = [
-  NSColor(calibratedRed: 0.067, green: 0.090, blue: 0.145, alpha: 1.0).cgColor,
-  NSColor(calibratedRed: 0.098, green: 0.129, blue: 0.204, alpha: 1.0).cgColor,
-  NSColor(calibratedRed: 0.075, green: 0.102, blue: 0.165, alpha: 1.0).cgColor,
-] as CFArray
+// 1. Signature JackYun Obsidian (#09090d) Fluid Ambient Mesh Backdrop
 let colorSpace = CGColorSpaceCreateDeviceRGB()
-let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.55, 1.0])!
-cg.drawLinearGradient(bgGrad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 660, y: 440), options: [])
+NSColor(calibratedRed: 0.035, green: 0.035, blue: 0.051, alpha: 1.0).setFill()
+cg.fill(CGRect(x: 0, y: 0, width: 660, height: 440))
 
-// Subtle ambient radial glows (Apple blue & violet)
-let glow1 = CGGradient(
+func drawOrb(_ center: CGPoint, _ radius: CGFloat, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) {
+  let grad = CGGradient(
+    colorsSpace: colorSpace,
+    colors: [
+      NSColor(calibratedRed: r, green: g, blue: b, alpha: a).cgColor,
+      NSColor(calibratedRed: r, green: g, blue: b, alpha: a * 0.35).cgColor,
+      NSColor(calibratedRed: r, green: g, blue: b, alpha: 0.0).cgColor,
+    ] as CFArray,
+    locations: [0.0, 0.45, 1.0]
+  )!
+  cg.drawRadialGradient(grad, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
+}
+
+// 4 Fluid Ambient Orbs matching JackYunMusic & AI Chat (Indigo / Violet / Ocean Cyan / Rose)
+drawOrb(CGPoint(x: 90, y: 60), 290, 0.216, 0.188, 0.639, 0.52)   // #3730a3
+drawOrb(CGPoint(x: 590, y: 390), 310, 0.345, 0.110, 0.529, 0.48) // #581c87
+drawOrb(CGPoint(x: 340, y: 175), 250, 0.012, 0.412, 0.631, 0.30) // #0369a1
+drawOrb(CGPoint(x: 150, y: 360), 220, 0.616, 0.090, 0.302, 0.20) // #9d174d
+
+// Soft vertical obsidian vignette for crisp contrast
+let vignette = CGGradient(
   colorsSpace: colorSpace,
   colors: [
-    NSColor(calibratedRed: 0.22, green: 0.48, blue: 0.98, alpha: 0.22).cgColor,
-    NSColor(calibratedRed: 0.22, green: 0.48, blue: 0.98, alpha: 0.0).cgColor,
+    NSColor(calibratedRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.18).cgColor,
+    NSColor(calibratedRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.0).cgColor,
+    NSColor(calibratedRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.42).cgColor,
   ] as CFArray,
-  locations: [0.0, 1.0]
+  locations: [0.0, 0.45, 1.0]
 )!
-cg.drawRadialGradient(glow1, startCenter: CGPoint(x: 180, y: 150), startRadius: 0, endCenter: CGPoint(x: 180, y: 150), endRadius: 240, options: [])
+cg.drawLinearGradient(vignette, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: 440), options: [])
 
-let glow2 = CGGradient(
-  colorsSpace: colorSpace,
-  colors: [
-    NSColor(calibratedRed: 0.45, green: 0.34, blue: 0.96, alpha: 0.16).cgColor,
-    NSColor(calibratedRed: 0.45, green: 0.34, blue: 0.96, alpha: 0.0).cgColor,
-  ] as CFArray,
-  locations: [0.0, 1.0]
-)!
-cg.drawRadialGradient(glow2, startCenter: CGPoint(x: 500, y: 190), startRadius: 0, endCenter: CGPoint(x: 500, y: 190), endRadius: 220, options: [])
-
-// Helper to draw rounded rect
-func drawRoundedRect(_ rect: CGRect, radius: CGFloat, fill: NSColor?, stroke: NSColor?, lineWidth: CGFloat = 1, dashed: Bool = false) {
+// Helper to draw frosted glass rounded rect with subtle top specular sheen
+func drawGlassCard(_ rect: CGRect, radius: CGFloat, fillAlpha: CGFloat = 0.055, strokeAlpha: CGFloat = 0.14, strokeColor: NSColor? = nil, lineWidth: CGFloat = 1, dashed: Bool = false) {
   let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-  if let f = fill {
-    f.setFill()
-    path.fill()
+  cg.saveGState()
+  path.addClip()
+  // Frosted surface gradient (slightly brighter at top edge like glass catching light)
+  let cardGrad = CGGradient(
+    colorsSpace: colorSpace,
+    colors: [
+      NSColor(white: 1.0, alpha: fillAlpha * 1.45).cgColor,
+      NSColor(white: 1.0, alpha: fillAlpha * 0.75).cgColor,
+    ] as CFArray,
+    locations: [0.0, 1.0]
+  )!
+  cg.drawLinearGradient(cardGrad, start: CGPoint(x: rect.minX, y: rect.minY), end: CGPoint(x: rect.minX, y: rect.maxY), options: [])
+  cg.restoreGState()
+
+  let stroke = strokeColor ?? NSColor(white: 1.0, alpha: strokeAlpha)
+  stroke.setStroke()
+  path.lineWidth = lineWidth
+  if dashed {
+    path.setLineDash([5, 4], count: 2, phase: 0)
   }
-  if let s = stroke {
-    s.setStroke()
-    path.lineWidth = lineWidth
-    if dashed {
-      path.setLineDash([5, 4], count: 2, phase: 0)
-    }
-    path.stroke()
+  path.stroke()
+
+  // Crisp 1px top inner specular highlight
+  if !dashed {
+    let highlight = NSBezierPath()
+    highlight.move(to: CGPoint(x: rect.minX + radius, y: rect.minY + 0.8))
+    highlight.line(to: CGPoint(x: rect.maxX - radius, y: rect.minY + 0.8))
+    highlight.lineWidth = 0.8
+    NSColor(white: 1.0, alpha: min(0.28, strokeAlpha * 1.6)).setStroke()
+    highlight.stroke()
   }
 }
 
@@ -129,97 +153,91 @@ func drawText(_ text: String, at point: CGPoint, font: NSFont, color: NSColor, m
   str.draw(in: CGRect(x: point.x, y: point.y, width: maxWidth, height: 80))
 }
 
-// 2. Top Header: Brand icon + Title + Version Pill
+// 2. Top Header: Brand icon + Title + Frosted Glass Version Pill
 if let appIcon = NSImage(contentsOfFile: iconPath) {
   cg.saveGState()
-  let iconClip = NSBezierPath(roundedRect: CGRect(x: 34, y: 26, width: 34, height: 34), xRadius: 8, yRadius: 8)
-  iconClip.addClip()
-  appIcon.draw(in: CGRect(x: 34, y: 26, width: 34, height: 34), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+  appIcon.draw(in: CGRect(x: 32, y: 24, width: 38, height: 38), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
   cg.restoreGState()
 }
 
-let titleFont = NSFont(name: "PingFangSC-Semibold", size: 20) ?? NSFont.systemFont(ofSize: 20, weight: .semibold)
-let subFont = NSFont(name: "PingFangSC-Regular", size: 11.5) ?? NSFont.systemFont(ofSize: 11.5, weight: .regular)
+let titleFont = NSFont(name: "PingFangSC-Semibold", size: 19.5) ?? NSFont.systemFont(ofSize: 19.5, weight: .semibold)
+let subFont = NSFont(name: "PingFangSC-Regular", size: 11.2) ?? NSFont.systemFont(ofSize: 11.2, weight: .regular)
 let badgeFont = NSFont(name: "SFProText-Medium", size: 10.5) ?? NSFont.systemFont(ofSize: 10.5, weight: .medium)
 
-drawText("JackYun Desktop", at: CGPoint(x: 78, y: 24), font: titleFont, color: .white, maxWidth: 260)
-drawText("本地优先 AI 学习工作台 · 拖拽左侧图标到右侧文件夹即可完成安装", at: CGPoint(x: 78, y: 49), font: subFont, color: NSColor(white: 1.0, alpha: 0.72), maxWidth: 460)
+drawText("JackYun Desktop", at: CGPoint(x: 78, y: 24), font: titleFont, color: NSColor(white: 1.0, alpha: 0.96), maxWidth: 260)
+drawText("拖拽左侧应用到右侧 Applications 文件夹完成安装", at: CGPoint(x: 78, y: 48), font: subFont, color: NSColor(white: 1.0, alpha: 0.56), maxWidth: 420)
 
-// Version pill on top-right
-drawRoundedRect(
-  CGRect(x: 496, y: 28, width: 130, height: 24),
+// Frosted glass version pill on top-right
+drawGlassCard(
+  CGRect(x: 492, y: 28, width: 134, height: 24),
   radius: 12,
-  fill: NSColor(calibratedRed: 0.24, green: 0.51, blue: 0.98, alpha: 0.18),
-  stroke: NSColor(calibratedRed: 0.42, green: 0.66, blue: 1.0, alpha: 0.42),
-  lineWidth: 1
+  fillAlpha: 0.075,
+  strokeAlpha: 0.16
 )
-drawText("v\\(version) · Apple Silicon", at: CGPoint(x: 496, y: 33), font: badgeFont, color: NSColor(calibratedRed: 0.76, green: 0.87, blue: 1.0, alpha: 1.0), maxWidth: 130, align: .center)
+drawText("v\\(version) · Apple Silicon", at: CGPoint(x: 492, y: 33), font: badgeFont, color: NSColor(white: 1.0, alpha: 0.86), maxWidth: 134, align: .center)
 
-// 3. Main Drag Zone Pedestals (centered around (180, 182) and (480, 182))
-drawRoundedRect(
+// 3. Main Drag Zone Frosted Glass Pedestals (centered around (180, 182) and (480, 182))
+drawGlassCard(
   CGRect(x: 112, y: 104, width: 136, height: 152),
-  radius: 22,
-  fill: NSColor(white: 1.0, alpha: 0.055),
-  stroke: NSColor(white: 1.0, alpha: 0.16),
-  lineWidth: 1
+  radius: 24,
+  fillAlpha: 0.06,
+  strokeAlpha: 0.14
 )
-drawRoundedRect(
+drawGlassCard(
   CGRect(x: 412, y: 104, width: 136, height: 152),
-  radius: 22,
-  fill: NSColor(calibratedRed: 0.22, green: 0.50, blue: 0.98, alpha: 0.08),
-  stroke: NSColor(calibratedRed: 0.45, green: 0.68, blue: 1.0, alpha: 0.36),
-  lineWidth: 1.2,
+  radius: 24,
+  fillAlpha: 0.055,
+  strokeAlpha: 0.24,
+  strokeColor: NSColor(white: 1.0, alpha: 0.24),
+  lineWidth: 1.15,
   dashed: true
 )
 
-// Center arrow pointing from left pedestal -> right pedestal
+// Center frosted glass chevron pill between pedestals
+drawGlassCard(
+  CGRect(x: 310, y: 156, width: 40, height: 40),
+  radius: 20,
+  fillAlpha: 0.09,
+  strokeAlpha: 0.18
+)
 let arrowPath = NSBezierPath()
-arrowPath.move(to: CGPoint(x: 278, y: 176))
-arrowPath.line(to: CGPoint(x: 374, y: 176))
-arrowPath.lineWidth = 3.0
+arrowPath.move(to: CGPoint(x: 322, y: 176))
+arrowPath.line(to: CGPoint(x: 338, y: 176))
+arrowPath.move(to: CGPoint(x: 332, y: 170))
+arrowPath.line(to: CGPoint(x: 338, y: 176))
+arrowPath.line(to: CGPoint(x: 332, y: 182))
+arrowPath.lineWidth = 2.1
 arrowPath.lineCapStyle = .round
-NSColor(calibratedRed: 0.48, green: 0.72, blue: 1.0, alpha: 0.90).setStroke()
+arrowPath.lineJoinStyle = .round
+NSColor(white: 1.0, alpha: 0.92).setStroke()
 arrowPath.stroke()
 
-let headPath = NSBezierPath()
-headPath.move(to: CGPoint(x: 363, y: 165))
-headPath.line(to: CGPoint(x: 376, y: 176))
-headPath.line(to: CGPoint(x: 363, y: 187))
-headPath.lineWidth = 3.0
-headPath.lineCapStyle = .round
-headPath.lineJoinStyle = .round
-NSColor(calibratedRed: 0.48, green: 0.72, blue: 1.0, alpha: 0.95).setStroke()
-headPath.stroke()
-
 let dragLabelFont = NSFont(name: "PingFangSC-Medium", size: 11) ?? NSFont.systemFont(ofSize: 11, weight: .medium)
-drawText("拖入安装", at: CGPoint(x: 266, y: 194), font: dragLabelFont, color: NSColor(calibratedRed: 0.76, green: 0.87, blue: 1.0, alpha: 0.92), maxWidth: 128, align: .center)
-drawText("Drag to Applications", at: CGPoint(x: 266, y: 210), font: NSFont.systemFont(ofSize: 9.5, weight: .regular), color: NSColor(white: 1.0, alpha: 0.48), maxWidth: 128, align: .center)
+drawText("拖入安装", at: CGPoint(x: 266, y: 204), font: dragLabelFont, color: NSColor(white: 1.0, alpha: 0.85), maxWidth: 128, align: .center)
+drawText("Drag to Applications", at: CGPoint(x: 266, y: 220), font: NSFont.systemFont(ofSize: 9.5, weight: .regular), color: NSColor(white: 1.0, alpha: 0.42), maxWidth: 128, align: .center)
 
-// 4. Bottom Friendly Non-Developer Onboarding Guide Card
-drawRoundedRect(
-  CGRect(x: 34, y: 286, width: 592, height: 126),
-  radius: 18,
-  fill: NSColor(white: 1.0, alpha: 0.05),
-  stroke: NSColor(white: 1.0, alpha: 0.13),
-  lineWidth: 1
+// 4. Bottom Floating Obsidian Glass Onboarding Dock
+drawGlassCard(
+  CGRect(x: 34, y: 284, width: 592, height: 128),
+  radius: 22,
+  fillAlpha: 0.05,
+  strokeAlpha: 0.12
 )
 
-// Guide Header & Steps (left column)
-let guideTitleFont = NSFont(name: "PingFangSC-Semibold", size: 12.5) ?? NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-let guideBodyFont = NSFont(name: "PingFangSC-Regular", size: 11) ?? NSFont.systemFont(ofSize: 11, weight: .regular)
-drawText("安装与首次打开指引（普通用户看这里）", at: CGPoint(x: 52, y: 300), font: guideTitleFont, color: NSColor(calibratedRed: 0.75, green: 0.88, blue: 1.0, alpha: 1.0), maxWidth: 420)
-drawText("1. 将上方 JackYun Desktop 拖入右侧 Applications 文件夹完成安装。", at: CGPoint(x: 52, y: 325), font: guideBodyFont, color: NSColor(white: 1.0, alpha: 0.88), maxWidth: 430)
-drawText("2. 首次打开如 macOS 提示“无法验证开发者 / 已损坏”属于正常现象：", at: CGPoint(x: 52, y: 347), font: guideBodyFont, color: NSColor(white: 1.0, alpha: 0.88), maxWidth: 430)
-drawText("   请直接双击右侧「首次无法打开修复」一键放行并启动（或右键应用→打开）。", at: CGPoint(x: 52, y: 367), font: guideBodyFont, color: NSColor(calibratedRed: 0.55, green: 0.92, blue: 0.76, alpha: 0.95), maxWidth: 435)
-drawText("3. 所有学习数据、笔记与 AI 均默认保存在本机，不上传云端。", at: CGPoint(x: 52, y: 389), font: NSFont(name: "PingFangSC-Regular", size: 10) ?? NSFont.systemFont(ofSize: 10), color: NSColor(white: 1.0, alpha: 0.55), maxWidth: 430)
+let guideTitleFont = NSFont(name: "PingFangSC-Semibold", size: 12.2) ?? NSFont.systemFont(ofSize: 12.2, weight: .semibold)
+let guideBodyFont = NSFont(name: "PingFangSC-Regular", size: 10.8) ?? NSFont.systemFont(ofSize: 10.8, weight: .regular)
+drawText("首次打开说明", at: CGPoint(x: 54, y: 300), font: guideTitleFont, color: NSColor(white: 1.0, alpha: 0.92), maxWidth: 420)
+drawText("1. 将上方 JackYun Desktop 拖入右侧 Applications 文件夹完成安装。", at: CGPoint(x: 54, y: 325), font: guideBodyFont, color: NSColor(white: 1.0, alpha: 0.72), maxWidth: 430)
+drawText("2. 若首次启动提示“无法验证开发者 / 已损坏”，双击右侧修复工具一键放行。", at: CGPoint(x: 54, y: 348), font: guideBodyFont, color: NSColor(calibratedRed: 0.45, green: 0.90, blue: 0.74, alpha: 0.92), maxWidth: 435)
+drawText("3. 所有笔记、题库与 AI 数据均默认存储在本地，隐私零上传。", at: CGPoint(x: 54, y: 373), font: NSFont(name: "PingFangSC-Regular", size: 10) ?? NSFont.systemFont(ofSize: 10), color: NSColor(white: 1.0, alpha: 0.45), maxWidth: 430)
 
-// Dedicated slot for the one-click fixer script on the right of the guide card (centered at x=556, y=346)
-drawRoundedRect(
-  CGRect(x: 500, y: 298, width: 112, height: 102),
-  radius: 14,
-  fill: NSColor(calibratedRed: 0.16, green: 0.72, blue: 0.52, alpha: 0.11),
-  stroke: NSColor(calibratedRed: 0.34, green: 0.85, blue: 0.65, alpha: 0.35),
-  lineWidth: 1
+// Dedicated frosted glass slot for the one-click fixer script (centered at x=556, y=346)
+drawGlassCard(
+  CGRect(x: 500, y: 297, width: 112, height: 102),
+  radius: 16,
+  fillAlpha: 0.065,
+  strokeAlpha: 0.28,
+  strokeColor: NSColor(calibratedRed: 0.34, green: 0.85, blue: 0.65, alpha: 0.36)
 )
 
 NSGraphicsContext.restoreGraphicsState()
