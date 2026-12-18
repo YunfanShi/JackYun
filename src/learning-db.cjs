@@ -1540,13 +1540,17 @@ function openLearningDb(dataDir) {
         : undefined;
       const rawType = typeof raw.type === 'string' ? raw.type.trim() : 'cue-review';
       const type = ALLOWED_TASK_TYPES.has(rawType) ? rawType : 'cue-review';
-      const priorityTier = ALLOWED_PRIORITY_TIERS.has(raw.priorityTier) ? raw.priorityTier : 'should';
-      const isUrgent = raw.isUrgent !== undefined
-        ? Boolean(raw.isUrgent)
-        : (priorityTier === 'must' || Boolean(deadline && deadline <= addCalendarDaysYmd(date, 1)));
       const category = ALLOWED_TASK_CATEGORIES.has(raw.category)
         ? raw.category
         : (type === 'cue-review' ? 'cue-review' : type === 'exam' ? 'exam' : type === 'practice' ? 'independent' : 'homework');
+      const isNonUrgentStudyCat = category === 'cue-review' || category === 'note' || category === 'preview';
+      const priorityTier = ALLOWED_PRIORITY_TIERS.has(raw.priorityTier)
+        ? raw.priorityTier
+        : 'should';
+      const hasImminentDeadline = Boolean(deadline && deadline <= addCalendarDaysYmd(date, 1));
+      const isUrgent = raw.isUrgent !== undefined
+        ? Boolean(raw.isUrgent)
+        : (isNonUrgentStudyCat ? hasImminentDeadline : (priorityTier === 'must' || hasImminentDeadline));
       const durationMinutes = Math.min(360, Math.max(5, Math.round(Number(raw.durationMinutes) || 25)));
       const courseId = typeof raw.courseId === 'string' && raw.courseId.trim() ? raw.courseId.trim().slice(0, 80) : undefined;
       const courseName = typeof raw.courseName === 'string' && raw.courseName.trim() ? raw.courseName.trim().slice(0, 80) : undefined;
@@ -1645,18 +1649,116 @@ function openLearningDb(dataDir) {
 
     db.exec('BEGIN');
     try {
+      function normalizeCoreTitle(rawTitle) {
+        return String(rawTitle || '')
+          .replace(/[（(][^）)]*(?:张待复习|待复习|昨日|今日|\d{1,2}[/-]\d{1,2})[^）)]*[）)]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+      }
+
+      function mergeSubjectsList(a, b) {
+        const split = (s) =>
+          String(s || '')
+            .split(/[、/,，]+/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+        return Array.from(new Set([...split(a), ...split(b)]));
+      }
+
+      function findRollingMatch(task) {
+        const activeRows = db.prepare(`
+          SELECT * FROM tasks
+          WHERE status NOT IN ('done', 'cancelled')
+          ORDER BY date DESC, updated_at DESC
+        `).all();
+        const isCue = task.category === 'cue-review' || /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(task.title);
+        const isNote = task.category === 'note' || /课堂笔记整理|提炼\s*CUE/i.test(task.title);
+        const taskCore = normalizeCoreTitle(task.title);
+        const taskSubj = String(task.courseName || task.subject || '').trim().toLowerCase();
+
+        for (const row of activeRows) {
+          const rowIsCue = row.category === 'cue-review' || /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(row.title);
+          if (isCue && rowIsCue) return { row, mode: 'cue-review' };
+
+          const rowIsNote = row.category === 'note' || /课堂笔记整理|提炼\s*CUE/i.test(row.title);
+          const rowSubj = String(row.course_name || row.subject || '').trim().toLowerCase();
+          if (isNote && rowIsNote && (!taskSubj || !rowSubj || taskSubj === rowSubj || rowSubj.includes(taskSubj))) {
+            return { row, mode: 'note' };
+          }
+
+          // Exact normalized core title match across days for the same subject (rolling update instead of duplicate)
+          const rowCore = normalizeCoreTitle(row.title);
+          if (taskCore && rowCore === taskCore && (!taskSubj || !rowSubj || taskSubj === rowSubj)) {
+            return { row, mode: 'exact-core' };
+          }
+        }
+        return null;
+      }
+
       const created = [];
+      let mergedCount = 0;
       for (const task of normalized) {
         const exists = db.prepare('SELECT id FROM tasks WHERE id = ?').get(task.id);
         if (exists) continue;
+
+        const rolling = findRollingMatch(task);
+        if (rolling) {
+          const { row, mode } = rolling;
+          const nextDate = task.date && (!row.date || task.date >= row.date) ? task.date : row.date;
+          const nextBucket = task.scopeBucket === 'today' ? 'today' : (row.scope_bucket || task.scopeBucket);
+          const mergedSubjs = mergeSubjectsList(row.course_name || row.subject, task.courseName || task.subject);
+          let nextTitle = task.title;
+          if (mode === 'cue-review' && mergedSubjs.length > 1) {
+            nextTitle = `到期 CUE / 错题闭卷复习（${mergedSubjs.join('、')}）`;
+          } else if (mode === 'note' && mergedSubjs.length > 1) {
+            nextTitle = `课堂笔记整理 & 提炼 CUE 卡片（${mergedSubjs.join('、')}）`;
+          }
+          const nextSubject = mergedSubjs.length > 0 ? mergedSubjs.slice(0, 3).join(' / ') : (task.subject || row.subject || '');
+          const nextDuration = Math.min(60, Math.max(Number(row.duration_minutes) || 20, Number(task.durationMinutes) || 20));
+          const nextTier = (mode === 'cue-review' || mode === 'note') ? 'should' : (row.priority_tier || task.priorityTier);
+          const nextUrgent = (mode === 'cue-review' || mode === 'note') ? 0 : (row.is_urgent ? 1 : (task.isUrgent ? 1 : 0));
+
+          db.prepare(`
+            UPDATE tasks
+            SET title = ?, date = ?, scope_bucket = ?, subject = ?, course_name = ?,
+                duration_minutes = ?, priority_tier = ?, is_urgent = ?, updated_at = ?
+            WHERE id = ?
+          `).run(nextTitle, nextDate, nextBucket, nextSubject, nextSubject, nextDuration, nextTier, nextUrgent, now, row.id);
+
+          // Append any new unique subtasks without duplicating existing ones
+          const existingSubs = db.prepare('SELECT title FROM task_subtasks WHERE task_id = ?').all(row.id);
+          const existingSubTitles = new Set(existingSubs.map((s) => String(s.title || '').trim().toLowerCase()));
+          const incomingSubs = Array.isArray(task.subtasks) && task.subtasks.length > 0
+            ? task.subtasks.map((s) => (typeof s === 'string' ? s : s?.title)).filter(Boolean)
+            : (mode === 'cue-review' || mode === 'note' ? [task.title] : []);
+          let nextSeq = existingSubs.length;
+          const insertSub = db.prepare(`
+            INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+            VALUES (?, ?, ?, ?, 0, ?, '', ?)
+          `);
+          for (const subTitle of incomingSubs) {
+            const cleanSub = String(subTitle || '').trim().slice(0, 140);
+            if (!cleanSub || existingSubTitles.has(cleanSub.toLowerCase())) continue;
+            existingSubTitles.add(cleanSub.toLowerCase());
+            insertSub.run(`sub-${row.id}-${nextSeq}-${Date.now().toString(36)}`, row.id, nextSeq++, cleanSub, 15, now);
+          }
+
+          mergedCount += 1;
+          const updatedRow = db.prepare('SELECT * FROM tasks WHERE id = ?').get(row.id);
+          const subsMap = readAllSubtasksByTask();
+          created.push(mapSqlTaskRow(updatedRow, subsMap.get(row.id)));
+          continue;
+        }
+
         const saved = persistNormalizedTaskObject(task);
         created.push(saved);
       }
       rebuildRawStateFromSql();
-      recordAudit('manual_task_create', `Created ${created.length} study task(s)`);
+      recordAudit('manual_task_create', `Created/merged ${created.length} study task(s) (${mergedCount} updated in-place)`);
       const totalManualTasks = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tasks').get().cnt);
       db.exec('COMMIT');
-      return { created, totalManualTasks };
+      return { created, mergedCount, totalManualTasks };
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -2210,7 +2312,7 @@ function openLearningDb(dataDir) {
         titleSuffix: '章节专项独立刷题',
         category: 'independent',
         type: 'practice',
-        priorityTier: 'must',
+        priorityTier: 'should',
         isUrgent: false,
         durationMinutes: 40,
         tags: ['专项刷题'],
@@ -2342,13 +2444,268 @@ function openLearningDb(dataDir) {
     if (toCreate.length === 0) {
       throw new Error('没有可生成的有效课程任务，请检查所选操作或自定义内容');
     }
-    return createManualTasks(toCreate);
+
+    // Merge multiple auto-generated `cue-review` or `note-cue` tasks across courses into 1 unified task with per-course subtasks
+    const mergedToCreate = [];
+    const cueReviewBatch = [];
+    const noteBatch = [];
+    for (const item of toCreate) {
+      if (item.category === 'cue-review' && !item.unit) {
+        cueReviewBatch.push(item);
+      } else if (item.category === 'note' && String(item.title || '').includes('课堂笔记整理') && !item.unit) {
+        noteBatch.push(item);
+      } else {
+        mergedToCreate.push(item);
+      }
+    }
+
+    if (cueReviewBatch.length > 1) {
+      const subjects = Array.from(new Set(cueReviewBatch.map((i) => i.courseName || i.subject).filter(Boolean)));
+      const totalDur = Math.min(60, cueReviewBatch.reduce((s, i) => s + (Number(i.durationMinutes) || 20), 0));
+      const subtasks = cueReviewBatch.map((i) => String(i.title || '').trim()).filter(Boolean);
+      mergedToCreate.push({
+        ...cueReviewBatch[0],
+        title: `到期 CUE / 错题闭卷复习（${subjects.join('、')}）`,
+        subject: subjects.slice(0, 3).join(' / '),
+        courseName: subjects.slice(0, 3).join(' / '),
+        durationMinutes: totalDur,
+        subtasks,
+      });
+    } else if (cueReviewBatch.length === 1) {
+      mergedToCreate.push(cueReviewBatch[0]);
+    }
+
+    if (noteBatch.length > 1) {
+      const subjects = Array.from(new Set(noteBatch.map((i) => i.courseName || i.subject).filter(Boolean)));
+      const totalDur = Math.min(60, noteBatch.reduce((s, i) => s + (Number(i.durationMinutes) || 25), 0));
+      const subtasks = noteBatch.map((i) => String(i.title || '').trim()).filter(Boolean);
+      mergedToCreate.push({
+        ...noteBatch[0],
+        title: `课堂笔记整理 & 提炼 CUE 卡片（${subjects.join('、')}）`,
+        subject: subjects.slice(0, 3).join(' / '),
+        courseName: subjects.slice(0, 3).join(' / '),
+        durationMinutes: totalDur,
+        subtasks,
+      });
+    } else if (noteBatch.length === 1) {
+      mergedToCreate.push(noteBatch[0]);
+    }
+
+    return createManualTasks(mergedToCreate);
+  }
+
+  function mergeSimilarTasks(dateYmd) {
+    const targetDate = typeof dateYmd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateYmd.trim()) ? dateYmd.trim() : '';
+    const allTasks = readAllSqlTasks().filter((t) =>
+      t.status !== 'done' &&
+      t.status !== 'cancelled' &&
+      (!targetDate || t.date === targetDate || t.date < targetDate),
+    );
+
+    const groups = new Map();
+    const stripMetaSuffix = (s) =>
+      String(s || '')
+        .replace(/[（(][^）)]*(?:张待复习|待复习|昨日|今日|\d{1,2}[/-]\d{1,2})[^）)]*[）)]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    for (const t of allTasks) {
+      let groupKey = '';
+      if (t.category === 'cue-review' || /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(t.title)) {
+        groupKey = 'merge::cue-review';
+      } else if (t.category === 'note' || /课堂笔记整理|提炼\s*CUE/i.test(t.title)) {
+        groupKey = 'merge::note-cue';
+      } else {
+        const subj = String(t.courseName || t.subject || '').trim().toLowerCase();
+        const core = stripMetaSuffix(t.title);
+        if (core) groupKey = `core::${subj}::${core}`;
+      }
+      if (!groupKey) continue;
+      if (!groups.has(groupKey)) groups.set(groupKey, []);
+      groups.get(groupKey).push(t);
+    }
+
+    let mergedGroups = 0;
+    let removedCount = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const [key, list] of groups.entries()) {
+      if (list.length < 2) continue;
+      mergedGroups += 1;
+      // Keep the most recent / highest-priority task as primary
+      const sorted = [...list].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.id || '').localeCompare(b.id || ''));
+      const primary = sorted[0];
+      const extras = sorted.slice(1);
+
+      if (key === 'merge::cue-review' || key === 'merge::note-cue') {
+        const subjects = Array.from(
+          new Set(
+            sorted
+              .map((t) => t.courseName || t.subject || String(t.title || '').split('·')[0].trim())
+              .filter(Boolean),
+          ),
+        );
+        const totalDur = Math.min(60, sorted.reduce((s, t) => s + (Number(t.durationMinutes) || 20), 0));
+        const newTitle =
+          key === 'merge::cue-review'
+            ? `到期 CUE / 错题闭卷复习（${subjects.join('、')}）`
+            : `课堂笔记整理 & 提炼 CUE 卡片（${subjects.join('、')}）`;
+
+        db.prepare('UPDATE tasks SET title = ?, subject = ?, course_name = ?, duration_minutes = ?, priority_tier = ?, is_urgent = 0, updated_at = ? WHERE id = ?')
+          .run(newTitle, subjects.slice(0, 3).join(' / '), subjects.slice(0, 3).join(' / '), totalDur, 'should', nowIso, primary.id);
+
+        // Replace subtasks on primary with one clean subtask per merged course/task
+        db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(primary.id);
+        const insertSub = db.prepare(`
+          INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+          VALUES (?, ?, ?, ?, 0, ?, '', ?)
+        `);
+        sorted.forEach((t, idx) => {
+          insertSub.run(
+            `sub-${primary.id}-${idx}-${Date.now().toString(36)}`,
+            primary.id,
+            idx,
+            String(t.title || '').trim().slice(0, 140),
+            Number(t.durationMinutes) || 20,
+            nowIso,
+          );
+        });
+      }
+
+      for (const extra of extras) {
+        db.prepare('DELETE FROM tasks WHERE id = ?').run(extra.id);
+        removedCount += 1;
+      }
+    }
+
+    // Re-align Eisenhower priority: CUE review & note tasks without an imminent deadline belong in Q2 (Important, Not Urgent)
+    db.prepare(`
+      UPDATE tasks
+      SET priority_tier = 'should', is_urgent = 0, updated_at = ?
+      WHERE status NOT IN ('done', 'cancelled')
+        AND (category IN ('cue-review', 'note') OR title LIKE '%到期 CUE%' OR title LIKE '%错题闭卷复习%')
+        AND (deadline IS NULL OR deadline = '')
+    `).run(nowIso);
+
+    return { mergedGroups, removedCount };
   }
 
   function smartParseTask(rawText, dateYmd) {
     const targetDate = typeof dateYmd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateYmd.trim()) ? dateYmd.trim() : localDateKey();
     const ttCtx = getTimetableContextForDate(targetDate);
     return parseSmartTaskInput(rawText, { baseDate: targetDate, courses: ttCtx.courses });
+  }
+
+  // Always ensure exam_tracks table exists even on already-migrated databases
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS exam_tracks (
+      id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      exam_date TEXT NOT NULL,
+      exam_time TEXT NOT NULL DEFAULT '09:00',
+      location TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      color TEXT NOT NULL DEFAULT '#f43f5e',
+      target_papers INTEGER NOT NULL DEFAULT 0,
+      completed_papers INTEGER NOT NULL DEFAULT 0,
+      paper_unit TEXT NOT NULL DEFAULT '套',
+      archived INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_exam_tracks_date ON exam_tracks(archived, exam_date ASC, exam_time ASC);
+  `);
+
+  function mapExamTrackRow(row) {
+    if (!row) return null;
+    const targetPapers = Math.max(0, Number(row.target_papers) || 0);
+    const completedPapers = Math.max(0, Number(row.completed_papers) || 0);
+    return {
+      id: String(row.id),
+      subject: String(row.subject || ''),
+      title: String(row.title || ''),
+      examDate: String(row.exam_date || ''),
+      examTime: String(row.exam_time || '09:00'),
+      location: String(row.location || ''),
+      notes: String(row.notes || ''),
+      color: String(row.color || '#f43f5e'),
+      targetPapers,
+      completedPapers,
+      remainingPapers: Math.max(0, targetPapers - completedPapers),
+      paperUnit: String(row.paper_unit || '套'),
+      archived: Boolean(row.archived),
+      createdAt: String(row.created_at || ''),
+      updatedAt: String(row.updated_at || ''),
+    };
+  }
+
+  function listExamTracks(options = {}) {
+    const includeArchived = Boolean(options.includeArchived);
+    const rows = includeArchived
+      ? db.prepare('SELECT * FROM exam_tracks ORDER BY archived ASC, exam_date ASC, exam_time ASC, created_at ASC').all()
+      : db.prepare('SELECT * FROM exam_tracks WHERE archived = 0 ORDER BY exam_date ASC, exam_time ASC, created_at ASC').all();
+    return rows.map(mapExamTrackRow);
+  }
+
+  function upsertExamTrack(input = {}) {
+    if (!input || typeof input !== 'object') throw new Error('无效的考试追踪数据');
+    const title = String(input.title || '').trim().slice(0, 120);
+    const subject = String(input.subject || '').trim().slice(0, 80);
+    const examDate = String(input.examDate || '').trim();
+    if (!title) throw new Error('请填写考试名称');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(examDate)) throw new Error('考试日期格式需为 YYYY-MM-DD');
+    const rawTime = String(input.examTime || '09:00').trim();
+    const examTime = /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : '09:00';
+    const location = String(input.location || '').trim().slice(0, 120);
+    const notes = String(input.notes || '').trim().slice(0, 500);
+    const color = /^#[0-9a-fA-F]{6}$/.test(String(input.color || '')) ? String(input.color) : '#f43f5e';
+    const targetPapers = Math.max(0, Math.min(999, Math.round(Number(input.targetPapers) || 0)));
+    const completedPapers = Math.max(0, Math.min(999, Math.round(Number(input.completedPapers) || 0)));
+    const paperUnit = String(input.paperUnit || '套').trim().slice(0, 12) || '套';
+    const archived = input.archived ? 1 : 0;
+    const nowIso = new Date().toISOString();
+    const id = typeof input.id === 'string' && input.id.trim()
+      ? input.id.trim().slice(0, 80)
+      : `exam-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const existing = db.prepare('SELECT id, created_at FROM exam_tracks WHERE id = ?').get(id);
+    if (existing) {
+      db.prepare(`
+        UPDATE exam_tracks
+        SET subject = ?, title = ?, exam_date = ?, exam_time = ?, location = ?, notes = ?,
+            color = ?, target_papers = ?, completed_papers = ?, paper_unit = ?, archived = ?, updated_at = ?
+        WHERE id = ?
+      `).run(subject, title, examDate, examTime, location, notes, color, targetPapers, completedPapers, paperUnit, archived, nowIso, id);
+    } else {
+      db.prepare(`
+        INSERT INTO exam_tracks (
+          id, subject, title, exam_date, exam_time, location, notes,
+          color, target_papers, completed_papers, paper_unit, archived, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, subject, title, examDate, examTime, location, notes, color, targetPapers, completedPapers, paperUnit, archived, nowIso, nowIso);
+    }
+    return mapExamTrackRow(db.prepare('SELECT * FROM exam_tracks WHERE id = ?').get(id));
+  }
+
+  function bumpExamTrackPapers(id, delta = 1) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) throw new Error('缺少考试 ID');
+    const row = db.prepare('SELECT * FROM exam_tracks WHERE id = ?').get(cleanId);
+    if (!row) throw new Error('找不到对应的考试追踪记录');
+    const step = Math.round(Number(delta) || 0);
+    const nextCompleted = Math.max(0, Math.min(999, (Number(row.completed_papers) || 0) + step));
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE exam_tracks SET completed_papers = ?, updated_at = ? WHERE id = ?').run(nextCompleted, nowIso, cleanId);
+    return mapExamTrackRow(db.prepare('SELECT * FROM exam_tracks WHERE id = ?').get(cleanId));
+  }
+
+  function deleteExamTrack(id) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) throw new Error('缺少考试 ID');
+    const info = db.prepare('DELETE FROM exam_tracks WHERE id = ?').run(cleanId);
+    return { deleted: info.changes > 0, id: cleanId };
   }
 
   function getTaskReminderState(options = {}) {
@@ -2366,6 +2723,7 @@ function openLearningDb(dataDir) {
       todayTasks: tasks.filter(task => task.date === date),
       backlogTasks: tasks.filter(task => task.date < date)
         .sort((a, b) => (b.postponeCount - a.postponeCount) || a.date.localeCompare(b.date)),
+      examTracks: listExamTracks({ includeArchived: false }),
     };
   }
 
@@ -2826,6 +3184,7 @@ function openLearningDb(dataDir) {
     logTaskFocus,
     reorderManualTasks,
     createTasksFromCheckedCourses,
+    mergeSimilarTasks,
     smartParseTask,
     getTimetableContextForDate,
     splitManualTask,
@@ -2834,6 +3193,10 @@ function openLearningDb(dataDir) {
     getTaskPlannerState,
     getTaskReminderState,
     listManualTasks,
+    listExamTracks,
+    upsertExamTrack,
+    bumpExamTrackPapers,
+    deleteExamTrack,
     getStats,
     getStudyInsights,
     recordAudit,

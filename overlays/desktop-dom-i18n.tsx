@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { getStoredLanguage, STORAGE_KEY } from '@/lib/i18n';
+
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 declare global {
   interface Window {
@@ -19,26 +21,37 @@ declare global {
 export default function DesktopDomI18n() {
   const pathname = usePathname();
 
+  // Synchronous pre-paint pass on route navigation so English never flashes Chinese
+  useIsoLayoutEffect(() => {
+    const lang = getStoredLanguage();
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    if (lang === 'en' && window.__jackyunBilingual?.apply && document.body) {
+      window.__jackyunBilingual.apply(document.body);
+    }
+  }, [pathname]);
+
   useEffect(() => {
     const sync = (next?: string, force = false) => {
       const lang = next === 'en' || next === 'zh' ? next : getStoredLanguage();
       document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
       if (force && window.__jackyunBilingual?.setLang) {
         window.__jackyunBilingual.setLang(lang);
+      } else if (window.__jackyunBilingual?.apply && document.body) {
+        window.__jackyunBilingual.apply(document.body);
       } else {
         window.__jackyunLanguage?.(lang);
       }
     };
 
     sync();
-    // Re-run after React hydration & async client data fetches settle
-    const t1 = window.setTimeout(() => window.__jackyunBilingual?.apply(), 220);
-    const t2 = window.setTimeout(() => window.__jackyunBilingual?.apply(), 750);
+    // Lightweight follow-up for async client fetches
+    const t1 = window.setTimeout(() => {
+      if (getStoredLanguage() === 'en') window.__jackyunBilingual?.apply(document.body);
+    }, 250);
 
     const onCustom = (e: Event) => {
       const next = (e as CustomEvent<{ language?: string }>).detail?.language;
       sync(next, true);
-      window.setTimeout(() => window.__jackyunBilingual?.apply(), 250);
     };
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY && (e.newValue === 'en' || e.newValue === 'zh')) {
@@ -50,7 +63,6 @@ export default function DesktopDomI18n() {
     window.addEventListener('storage', onStorage);
     return () => {
       window.clearTimeout(t1);
-      window.clearTimeout(t2);
       window.removeEventListener('jackyun-language-change', onCustom);
       window.removeEventListener('storage', onStorage);
     };

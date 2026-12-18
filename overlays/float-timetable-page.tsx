@@ -81,6 +81,7 @@ type LyricsSnapshot = {
   playing: boolean;
   playbackRate?: number;
   source: string;
+  player?: 'netease' | 'kugou' | string;
   provider?: string;
   synced?: boolean;
   syncedTimeline?: boolean;
@@ -145,15 +146,33 @@ type PlannerTask = {
   actualMinutes?: number;
   start?: string;
   endTime?: string;
+  location?: string;
+  reminderAt?: string;
   courseName?: string;
   courseColor?: string;
   subject?: string;
+};
+
+type ExamTrackItem = {
+  id: string;
+  subject: string;
+  title: string;
+  examDate: string;
+  examTime: string;
+  location: string;
+  notes: string;
+  color: string;
+  targetPapers: number;
+  completedPapers: number;
+  remainingPapers: number;
+  paperUnit: string;
 };
 
 type TaskPlannerState = {
   date: string;
   todayTasks: PlannerTask[];
   backlogTasks: PlannerTask[];
+  examTracks?: ExamTrackItem[];
 };
 
 type IslandActivity = {
@@ -212,14 +231,57 @@ const STOPWATCH_KEY = 'jackyun-tasks-active-focus-v1';
 const LYRICS_ENABLED_KEY = 'jackyun_island_lyrics_enabled_v1';
 const LYRICS_PREFS_KEY = 'jackyun_island_lyrics_prefs_v1';
 const GHOST_MODE_KEY = 'jackyun_island_ghost_mode_v1';
+const ISLAND_WIDGETS_KEY = 'jackyun_island_widgets_v1';
+
+interface IslandWidgetPrefs {
+  timetable: boolean;
+  music: boolean;
+  tasks: boolean;
+  exam: boolean;
+  focus: boolean;
+  alerts: boolean;
+  awake: boolean;
+  clock: boolean;
+}
+
+const DEFAULT_WIDGET_PREFS: IslandWidgetPrefs = {
+  timetable: true,
+  music: true,
+  tasks: true,
+  exam: true,
+  focus: true,
+  alerts: true,
+  awake: true,
+  clock: false,
+};
+
+function readStoredWidgetPrefs(): IslandWidgetPrefs {
+  try {
+    const raw = localStorage.getItem(ISLAND_WIDGETS_KEY);
+    if (!raw) return DEFAULT_WIDGET_PREFS;
+    const p = JSON.parse(raw) as Partial<IslandWidgetPrefs>;
+    return {
+      timetable: typeof p.timetable === 'boolean' ? p.timetable : DEFAULT_WIDGET_PREFS.timetable,
+      music: typeof p.music === 'boolean' ? p.music : DEFAULT_WIDGET_PREFS.music,
+      tasks: typeof p.tasks === 'boolean' ? p.tasks : DEFAULT_WIDGET_PREFS.tasks,
+      exam: typeof p.exam === 'boolean' ? p.exam : DEFAULT_WIDGET_PREFS.exam,
+      focus: typeof p.focus === 'boolean' ? p.focus : DEFAULT_WIDGET_PREFS.focus,
+      alerts: typeof p.alerts === 'boolean' ? p.alerts : DEFAULT_WIDGET_PREFS.alerts,
+      awake: typeof p.awake === 'boolean' ? p.awake : DEFAULT_WIDGET_PREFS.awake,
+      clock: typeof p.clock === 'boolean' ? p.clock : DEFAULT_WIDGET_PREFS.clock,
+    };
+  } catch {
+    return DEFAULT_WIDGET_PREFS;
+  }
+}
 
 // Dimensions include transparent outer padding (8px each side) so Apple-style soft shadows never clip.
 const IDLE_WIDTH = 396;
 const SPLIT_WIDTH = 560;
 const SPLIT_LYRICS_WIDTH = 720;
-const EXPANDED_WIDTH = 440;
+const EXPANDED_WIDTH = 492;
 const EXPANDED_LYRICS_WIDTH = 496;
-const COLLAPSED_HEIGHT = 48;
+const COLLAPSED_HEIGHT = 66;
 const EXPANDED_TIMETABLE_HEIGHT = 400;
 const EXPANDED_ACTIVITY_HEIGHT = 348;
 const EXPANDED_ALERTS_HEIGHT = 440;
@@ -436,29 +498,53 @@ function LyricMarquee({
       const box = boxRef.current;
       const inner = textRef.current;
       if (!box || !inner) return;
-      const diff = Math.ceil(inner.scrollWidth - box.clientWidth);
-      setOverflowPx(diff > 6 ? diff + 12 : 0);
+      const boxW = box.getBoundingClientRect().width;
+      const textW = Math.max(inner.scrollWidth, inner.getBoundingClientRect().width);
+      const diff = Math.ceil(textW - boxW);
+      setOverflowPx(diff > 4 ? diff + 16 : 0);
     };
     measure();
+    const rafId = window.requestAnimationFrame(measure);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    if (ro && boxRef.current) ro.observe(boxRef.current);
-    return () => ro?.disconnect();
+    if (ro) {
+      if (boxRef.current) ro.observe(boxRef.current);
+      if (textRef.current) ro.observe(textRef.current);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
   }, [text, enabled]);
 
   const shouldScroll = enabled && overflowPx > 0;
-  const durationSec = Math.max(5.5, Math.min(18, overflowPx / 26 + 3));
+  // Fast enough to finish scrolling within a typical 3–6s lyric line
+  const durationSec = Math.max(2.8, Math.min(11, overflowPx / 46 + 1.5));
 
   return (
     <span
       ref={boxRef}
       title={text}
-      style={style}
+      style={{
+        ...style,
+        ...(shouldScroll
+          ? {
+              WebkitMaskImage: 'linear-gradient(to right, #000 0%, #000 88%, transparent 100%)',
+              maskImage: 'linear-gradient(to right, #000 0%, #000 88%, transparent 100%)',
+            }
+          : {}),
+      }}
       className={`relative block min-w-0 w-full overflow-hidden whitespace-nowrap ${className}`}
     >
       <span
         ref={textRef}
         key={shouldScroll ? `${text}-${overflowPx}` : 'static'}
-        className={shouldScroll ? 'jy-lyric-marquee inline-block whitespace-nowrap' : 'block truncate'}
+        className={
+          !enabled
+            ? 'block truncate'
+            : shouldScroll
+              ? 'jy-lyric-marquee inline-block whitespace-nowrap'
+              : 'inline-block whitespace-nowrap'
+        }
         style={
           shouldScroll
             ? ({ '--jy-marquee-shift': `-${overflowPx}px`, animationDuration: `${durationSec.toFixed(1)}s` } as React.CSSProperties)
@@ -524,7 +610,9 @@ export default function FloatTimetablePage() {
   const [powerActive, setPowerActive] = useState(false);
   const [dockBusy, setDockBusy] = useState<string>('');
   const [now, setNow] = useState(() => Date.now());
-  const [expandedView, setExpandedView] = useState<'none' | 'timetable' | 'activity' | 'alerts' | 'tasks' | 'tools'>('none');
+  const [expandedView, setExpandedView] = useState<'none' | 'timetable' | 'activity' | 'alerts' | 'tasks' | 'exams' | 'tools'>('none');
+  const [examCarouselTick, setExamCarouselTick] = useState(0);
+  const [examBumpBusyId, setExamBumpBusyId] = useState('');
   const [tasksState, setTasksState] = useState<TaskPlannerState | null>(null);
   const [taskDraftTitle, setTaskDraftTitle] = useState('');
   const [taskBusy, setTaskBusy] = useState(false);
@@ -538,6 +626,7 @@ export default function FloatTimetablePage() {
   const [carouselTick, setCarouselTick] = useState(0);
   const [pinnedKind, setPinnedKind] = useState('');
   const [mutedKinds, setMutedKinds] = useState<string[]>([]);
+  const [widgetPrefs, setWidgetPrefs] = useState<IslandWidgetPrefs>(DEFAULT_WIDGET_PREFS);
   const [activityPrefsReady, setActivityPrefsReady] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -547,6 +636,7 @@ export default function FloatTimetablePage() {
         setPinnedKind(localStorage.getItem('jy_island_pinned_kind') || '');
         const value: unknown = JSON.parse(localStorage.getItem('jy_island_muted_kinds') || '[]');
         if (Array.isArray(value)) setMutedKinds(value.filter((item): item is string => typeof item === 'string'));
+        setWidgetPrefs(readStoredWidgetPrefs());
       } catch { /* Preference storage may be unavailable. */ }
       setActivityPrefsReady(true);
     });
@@ -557,10 +647,15 @@ export default function FloatTimetablePage() {
     try {
       localStorage.setItem('jy_island_pinned_kind', pinnedKind);
       localStorage.setItem('jy_island_muted_kinds', JSON.stringify(mutedKinds));
+      localStorage.setItem(ISLAND_WIDGETS_KEY, JSON.stringify(widgetPrefs));
     } catch { /* Preference storage may be unavailable. */ }
-  }, [activityPrefsReady, pinnedKind, mutedKinds]);
+  }, [activityPrefsReady, pinnedKind, mutedKinds, widgetPrefs]);
+  const toggleWidgetPref = useCallback((key: keyof IslandWidgetPrefs) => {
+    setWidgetPrefs((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
   const [taskCarouselTick, setTaskCarouselTick] = useState(0);
   const [alertCarouselTick, setAlertCarouselTick] = useState(0);
+  const [lessonInfoTick, setLessonInfoTick] = useState(0);
   const activeCarouselKindRef = useRef<IslandActivity['kind'] | null>(null);
   const [flashAlertUntilMs, setFlashAlertUntilMs] = useState(0);
   const seenAlertIdsRef = useRef<Set<string>>(new Set());
@@ -851,6 +946,7 @@ export default function FloatTimetablePage() {
           date: result.date,
           todayTasks: result.todayTasks ?? [],
           backlogTasks: result.backlogTasks ?? [],
+          examTracks: Array.isArray(result.examTracks) ? result.examTracks : [],
         } : null;
         const serialized = JSON.stringify(nextTasks);
         if (serialized !== lastTasksJsonRef.current) {
@@ -1049,6 +1145,14 @@ export default function FloatTimetablePage() {
     const curElapsed = Number.isFinite(lyrics.elapsedSec) ? Number(lyrics.elapsedSec) : 0;
     const prev = prevMusicMetaRef.current;
 
+    const isAdvancing = Boolean(
+      prev &&
+      prev.key === trackKey &&
+      curElapsed > prev.elapsedSec + 0.4 &&
+      (!lyrics.durationSec || curElapsed < lyrics.durationSec - 0.5),
+    );
+    const effectivelyPlaying = Boolean(lyrics.playing) || isAdvancing;
+
     if (prev) {
       if (prev.key !== trackKey) {
         const artistSuffix = lyrics.track.artist ? ` · ${lyrics.track.artist}` : '';
@@ -1057,16 +1161,17 @@ export default function FloatTimetablePage() {
           text: `${en ? 'Now Playing' : '切歌'} · ${lyrics.track.title}${artistSuffix}`,
           at: nowTs,
         });
+        setLyricsPausedAt(null);
         setLyricsHiddenByPause(false);
-      } else if (prev.playing !== lyrics.playing) {
+      } else if (prev.playing !== effectivelyPlaying) {
         setMusicToast({
-          icon: lyrics.playing ? 'play_arrow' : 'pause',
-          text: lyrics.playing
+          icon: effectivelyPlaying ? 'play_arrow' : 'pause',
+          text: effectivelyPlaying
             ? (en ? 'Resumed' : '继续播放')
-            : (en ? 'Paused · Hiding in 5s' : '已暂停 · 5秒后收起'),
+            : (en ? 'Paused · Hiding in 6s' : '已暂停 · 6秒后收起'),
           at: nowTs,
         });
-      } else if (lyrics.syncedTimeline && prev.playing && lyrics.playing) {
+      } else if (lyrics.syncedTimeline && prev.playing && effectivelyPlaying) {
         const expected = prev.elapsedSec + Math.max(0, (nowTs - prev.at) / 1000) * (lyrics.playbackRate || 1);
         const jump = curElapsed - expected;
         if (Math.abs(jump) > 3.2) {
@@ -1078,23 +1183,23 @@ export default function FloatTimetablePage() {
         }
       }
     }
-    prevMusicMetaRef.current = { key: trackKey, playing: Boolean(lyrics.playing), elapsedSec: curElapsed, at: nowTs };
+    prevMusicMetaRef.current = { key: trackKey, playing: effectivelyPlaying, elapsedSec: curElapsed, at: nowTs };
 
-    if (lyrics.playing) {
+    if (effectivelyPlaying) {
       setLyricsPausedAt(null);
       setLyricsHiddenByPause(false);
     } else {
       setLyricsPausedAt((existing) => existing ?? nowTs);
     }
-  }, [lyricsEnabled, lyrics?.active, lyrics?.playing, lyrics?.track?.songId, lyrics?.track?.title, lyrics?.track?.artist, lyrics?.elapsedSec, lyrics?.syncedTimeline, lyrics?.playbackRate, en]);
+  }, [lyricsEnabled, lyrics?.active, lyrics?.playing, lyrics?.track?.songId, lyrics?.track?.title, lyrics?.track?.artist, lyrics?.elapsedSec, lyrics?.durationSec, lyrics?.syncedTimeline, lyrics?.playbackRate, en]);
 
-  // Hide lyrics pill 5 seconds after pausing (keeps open if user is actively viewing expanded lyrics)
+  // Hide lyrics pill 6 seconds after pausing (keeps open if user is actively viewing expanded lyrics)
   useEffect(() => {
     if (lyricsPausedAt === null) {
       setLyricsHiddenByPause(false);
       return;
     }
-    const remaining = Math.max(0, 5000 - (Date.now() - lyricsPausedAt));
+    const remaining = Math.max(0, 6000 - (Date.now() - lyricsPausedAt));
     if (remaining === 0) {
       setLyricsHiddenByPause(true);
       return;
@@ -1122,7 +1227,9 @@ export default function FloatTimetablePage() {
         : 0;
     const rawElapsed = Math.max(0, baseElapsed + deltaSec + lyricsPrefs.offsetMs / 1000);
     const elapsedSec = lyrics.durationSec && lyrics.durationSec > 0
-      ? Math.min(lyrics.durationSec, rawElapsed)
+      ? (lyrics.playing && rawElapsed > lyrics.durationSec
+          ? rawElapsed % lyrics.durationSec
+          : Math.min(lyrics.durationSec, rawElapsed))
       : rawElapsed;
     const lines = Array.isArray(lyrics.lines) ? lyrics.lines : [];
     let activeIdx = -1;
@@ -1162,12 +1269,51 @@ export default function FloatTimetablePage() {
 
   const reminderTasks = useMemo(() => {
     const seen = new Set<string>();
-    return [...(tasksState?.todayTasks ?? []), ...(tasksState?.backlogTasks ?? [])].filter(task => {
+    const raw = [...(tasksState?.todayTasks ?? []), ...(tasksState?.backlogTasks ?? [])].filter(task => {
       if (task.status === 'done' || task.status === 'cancelled' || seen.has(task.id)) return false;
       seen.add(task.id);
       return true;
     });
-  }, [tasksState]);
+    // Merge repetitive per-subject CUE review / class note tasks in the Floating Island carousel
+    const out: PlannerTask[] = [];
+    const cueGroup: PlannerTask[] = [];
+    const noteGroup: PlannerTask[] = [];
+    for (const task of raw) {
+      if (/到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(task.title)) {
+        cueGroup.push(task);
+      } else if (/课堂笔记整理|提炼\s*CUE/i.test(task.title)) {
+        noteGroup.push(task);
+      } else {
+        out.push(task);
+      }
+    }
+    if (cueGroup.length > 1) {
+      const subjects = Array.from(new Set(cueGroup.map(t => t.courseName || t.subject || t.title.split('·')[0].trim()).filter(Boolean)));
+      out.push({
+        ...cueGroup[0],
+        title: en
+          ? `Due CUE Review (${subjects.slice(0, 3).join(', ')})`
+          : `到期 CUE 复习（${subjects.slice(0, 3).join('、')}${subjects.length > 3 ? ` 等${subjects.length}科` : ''}）`,
+        courseName: subjects.slice(0, 3).join(' / '),
+        durationMinutes: Math.min(60, cueGroup.reduce((s, t) => s + (t.durationMinutes || 20), 0)),
+      });
+    } else if (cueGroup.length === 1) {
+      out.push(cueGroup[0]);
+    }
+    if (noteGroup.length > 1) {
+      const subjects = Array.from(new Set(noteGroup.map(t => t.courseName || t.subject || t.title.split('·')[0].trim()).filter(Boolean)));
+      out.push({
+        ...noteGroup[0],
+        title: en
+          ? `Class Notes & CUE (${subjects.slice(0, 3).join(', ')})`
+          : `课堂笔记 & 提炼 CUE（${subjects.slice(0, 3).join('、')}）`,
+        courseName: subjects.slice(0, 3).join(' / '),
+      });
+    } else if (noteGroup.length === 1) {
+      out.push(noteGroup[0]);
+    }
+    return out;
+  }, [tasksState, en]);
 
   // Build ordered list of ALL concurrent live activities for multi-activity carousel switching.
   const allActivities: IslandActivity[] = useMemo(() => {
@@ -1235,7 +1381,9 @@ export default function FloatTimetablePage() {
         key: 'netease-lyrics',
         kind: 'lyrics',
         icon: musicToast ? musicToast.icon : (lyrics.playing ? 'music_note' : 'pause'),
-        label: lyrics.playing ? (en ? 'NetEase' : '网易云') : (en ? 'Paused' : '已暂停'),
+        label: lyrics.playing
+          ? (lyrics.player === 'kugou' ? (en ? 'Kugou' : '酷狗') : (en ? 'NetEase' : '网易云'))
+          : (en ? 'Paused' : '已暂停'),
         title: displayLine,
         subtitle: trackLabel,
         clock:
@@ -1344,17 +1492,17 @@ export default function FloatTimetablePage() {
   }, [surfaceAlerts, shouldSurfaceAlerts, alertCarouselTick, taskCarouselTick, reminderTasks, isNewAlertFlashing, stopwatch, now, lyricsEnabled, lyrics, lyricsHiddenByPause, expandedView, liveLyrics, lyricsPrefs, musicToast, liveActivities, lan, focus, liveFocusRemainingSec, tasksState, en]);
 
   const visibleActivities = allActivities.filter(item => !mutedKinds.includes(item.kind));
-  const canCarousel = expandedView === 'none' && !islandHovered && !selectedActivityKey && !visibleActivities.some(item => item.kind === pinnedKind) && (visibleActivities.length > 1 || (visibleActivities.some(item => item.kind === 'tasks') && reminderTasks.length > 1) || (visibleActivities.some(item => item.kind === 'alert') && surfaceAlerts.length > 1));
+  const canCarousel = expandedView === 'none' && !islandHovered && !selectedActivityKey && !visibleActivities.some(item => item.kind === pinnedKind) && (visibleActivities.length > 1 || reminderTasks.length > 1 || (visibleActivities.some(item => item.kind === 'alert') && surfaceAlerts.length > 1));
   useEffect(() => {
     if (!canCarousel) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
-      if (activeCarouselKindRef.current === 'tasks') setTaskCarouselTick(prev => prev + 1);
+      if (reminderTasks.length > 1) setTaskCarouselTick(prev => prev + 1);
       if (activeCarouselKindRef.current === 'alert') setAlertCarouselTick(prev => prev + 1);
       setCarouselTick((prev) => prev + 1);
     }, 7000);
     return () => window.clearInterval(id);
-  }, [canCarousel]);
+  }, [canCarousel, reminderTasks.length]);
 
   const active: IslandActivity | null = useMemo(() => {
     if (visibleActivities.length === 0) return null;
@@ -1391,7 +1539,105 @@ export default function FloatTimetablePage() {
   const expanded = expandedView !== 'none';
   const isLyricsExpanded = expandedView === 'activity' && active?.kind === 'lyrics';
   const isAlertsExpanded = expandedView === 'alerts' || (expandedView === 'activity' && active?.kind === 'alert');
-  const isLyricsPill = !expanded && active?.kind === 'lyrics';
+
+  // ==================== MULTI-SLOT MODULAR ISLAND (ClassIsland × boring.notch) ====================
+  // Music, Timetable, Tasks/Timer, Focus, Alerts, Keep-Awake, and Clock each own a dedicated capsule
+  // so they never fight over a single slot!
+  const musicSlot = widgetPrefs.music
+    ? (visibleActivities.find((a) => a.kind === 'lyrics') ?? null)
+    : null;
+  const taskSlot = widgetPrefs.tasks
+    ? (visibleActivities.find((a) => a.kind === 'task-timer') ?? visibleActivities.find((a) => a.kind === 'tasks') ?? null)
+    : null;
+  const focusSlot = widgetPrefs.focus
+    ? (visibleActivities.find((a) => a.kind === 'focus') ?? null)
+    : null;
+  const extraSlot =
+    visibleActivities.find(
+      (a) => a.kind === 'pomodoro' || a.kind === 'ai' || a.kind === 'whisper' || a.kind === 'lan-drop' || a.kind === 'custom',
+    ) ?? null;
+  const upcomingExams = useMemo(() => {
+    const raw = tasksState?.examTracks ?? [];
+    return raw.filter((e) => {
+      const safeTime = /^\d{2}:\d{2}$/.test(e.examTime) ? e.examTime : '09:00';
+      const ts = new Date(`${e.examDate}T${safeTime}:00`).getTime();
+      return Number.isFinite(ts) && ts > now - 3600_000;
+    });
+  }, [tasksState?.examTracks, now]);
+
+  useEffect(() => {
+    if (expandedView !== 'none' || islandHovered || upcomingExams.length <= 1) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      setExamCarouselTick((prev) => prev + 1);
+    }, 5500);
+    return () => window.clearInterval(id);
+  }, [expandedView, islandHovered, upcomingExams.length]);
+
+  const activeExam = upcomingExams.length > 0 ? upcomingExams[examCarouselTick % upcomingExams.length] : null;
+  const showExamSlot = widgetPrefs.exam && Boolean(activeExam);
+
+  const formatIslandExamCd = (exam: ExamTrackItem) => {
+    const safeTime = /^\d{2}:\d{2}$/.test(exam.examTime) ? exam.examTime : '09:00';
+    const targetMs = new Date(`${exam.examDate}T${safeTime}:00`).getTime();
+    const diffMs = Math.max(0, targetMs - now);
+    const totalSec = Math.floor(diffMs / 1000);
+    const days = Math.floor(totalSec / 86400);
+    const hours = Math.floor((totalSec % 86400) / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const two = (n: number) => String(n).padStart(2, '0');
+    const compact = days >= 2 ? (en ? `${days}d` : `${days}天`) : `${two(days * 24 + hours)}:${two(mins)}:${two(secs)}`;
+    const sub = days >= 2
+      ? (en ? `${hours}h left` : `剩${hours}时`)
+      : (en ? 'Left' : '倒计时');
+    return { days, urgent: days <= 7, compact, sub, targetMs };
+  };
+
+  const handleBumpIslandExamPaper = useCallback(async (examId: string, delta = 1) => {
+    if (examBumpBusyId) return;
+    setExamBumpBusyId(examId);
+    try {
+      await fetch('/__desktop/v1/sql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'exam-track-bump-papers', id: examId, delta }),
+      });
+      triggerTasksPollRef.current?.();
+    } catch {
+      // ignore
+    } finally {
+      setExamBumpBusyId('');
+    }
+  }, [examBumpBusyId]);
+
+  const showTimetableSlot = widgetPrefs.timetable && hasActiveSchedule;
+  const showAlertsChip = widgetPrefs.alerts && (alertsFeed?.totalCount ?? 0) > 0;
+  const showAwakeChip = widgetPrefs.awake && powerActive;
+  const showClockChip = widgetPrefs.clock;
+
+  const activeSlotCount =
+    (musicSlot ? 1 : 0) +
+    (showTimetableSlot ? 1 : 0) +
+    (taskSlot ? 1 : 0) +
+    (showExamSlot ? 1 : 0) +
+    (focusSlot ? 1 : 0) +
+    (extraSlot ? 1 : 0) +
+    (showAlertsChip ? 1 : 0) +
+    (showAwakeChip ? 1 : 0) +
+    (showClockChip ? 1 : 0);
+  const hasMultiSlotLayout = activeSlotCount > 0 && (
+    Boolean(musicSlot) ||
+    Boolean(taskSlot) ||
+    showExamSlot ||
+    Boolean(focusSlot) ||
+    Boolean(extraSlot) ||
+    showAwakeChip ||
+    showClockChip ||
+    (showAlertsChip && showTimetableSlot)
+  );
+
+  const isLyricsPill = !expanded && Boolean(musicSlot);
   const pillTranslationText =
     isLyricsPill && !musicToast && lyricsPrefs.showTranslation && lyricsPrefs.pillShowTranslation && liveLyrics?.currentLine?.translation
       ? liveLyrics.currentLine.translation
@@ -1404,9 +1650,9 @@ export default function FloatTimetablePage() {
   const isRichMusicCapsule = isLyricsPill && pillExtraLines > 0;
   const pillInnerHeight =
     !isRichMusicCapsule
-      ? 44
+      ? 50
       : pillExtraLines === 1
-        ? (lyricsPrefs.fontSize === 'lg' ? 66 : 60)
+        ? (lyricsPrefs.fontSize === 'lg' ? 68 : 62)
         : (lyricsPrefs.fontSize === 'lg' ? 84 : 76);
   const estimateIslandTextWidth = (text: string | undefined | null, fontSize: number): number => {
     if (!text) return 0;
@@ -1416,23 +1662,121 @@ export default function FloatTimetablePage() {
     }
     return Math.ceil(px);
   };
-  const showDetachedTimetable = Boolean(active && hasActiveSchedule);
+  const lessonMetaSlides = useMemo(() => {
+    if (!lesson) return [] as Array<{ key: string; tag: string; text: string; color: string }>;
+    const slides: Array<{ key: string; tag: string; text: string; color: string }> = [];
+    if (lessonChange) {
+      slides.push({
+        key: 'change',
+        tag: lessonChange.badge,
+        text: lessonChange.summary,
+        color: lessonChange.color,
+      });
+    }
+    if (lesson.room) {
+      slides.push({
+        key: 'room',
+        tag: en ? 'Room' : '教室',
+        text: lesson.room,
+        color: lessonColor,
+      });
+    }
+    if (lesson.teacher) {
+      slides.push({
+        key: 'teacher',
+        tag: en ? 'Teacher' : '老师',
+        text: lesson.teacher,
+        color: 'rgba(255,255,255,0.88)',
+      });
+    }
+    if (current && next) {
+      slides.push({
+        key: 'next',
+        tag: en ? 'Next' : '下节',
+        text: `${next.subject}${next.room ? ` · ${next.room}` : ''}`,
+        color: 'rgba(255,255,255,0.78)',
+      });
+    } else if (lesson.startTime && lesson.endTime) {
+      slides.push({
+        key: 'time',
+        tag: en ? 'Time' : '时段',
+        text: `${lesson.startTime}–${lesson.endTime}`,
+        color: slides.length === 0 ? lessonColor : 'rgba(255,255,255,0.72)',
+      });
+    }
+    if (slides.length === 0) {
+      slides.push({
+        key: 'status',
+        tag: current ? (en ? 'Now' : '当前') : (en ? 'Next' : '下节'),
+        text: `${lesson.startTime}–${lesson.endTime}`,
+        color: lessonColor,
+      });
+    }
+    return slides;
+  }, [lesson, lessonChange, current, next, lessonColor, en]);
+
+  useEffect(() => {
+    setLessonInfoTick(0);
+  }, [lesson?.id, lesson?.subject, lesson?.room, lesson?.teacher]);
+
+  useEffect(() => {
+    if (expandedView !== 'none' || islandHovered || lessonMetaSlides.length <= 1) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      setLessonInfoTick((prev) => prev + 1);
+    }, 4500);
+    return () => window.clearInterval(id);
+  }, [expandedView, islandHovered, lessonMetaSlides.length]);
+
+  const activeLessonSlide = lessonMetaSlides.length > 0
+    ? lessonMetaSlides[lessonInfoTick % lessonMetaSlides.length]
+    : null;
+
+  const compactMultiMode = (musicSlot ? 1 : 0) + (showTimetableSlot ? 1 : 0) + (taskSlot ? 1 : 0) >= 3;
   const detachedTimetableWidth = (() => {
-    if (!lesson) return 212;
-    const titlePx = estimateIslandTextWidth(lesson.subject, 12) + (lessonChange ? estimateIslandTextWidth(lessonChange.badge, 9.5) + 18 : 0);
-    const subText = lessonChange ? lessonChange.summary : (current ? (en ? 'Now' : '当前') : (en ? 'Next' : '下一节'));
+    if (!lesson) return 208;
+    const titlePx = estimateIslandTextWidth(lesson.subject, 12.5) + (lessonChange ? estimateIslandTextWidth(lessonChange.badge, 9.5) + 18 : 0);
+    const maxSlideTextPx = lessonMetaSlides.reduce(
+      (acc, slide) => Math.max(acc, estimateIslandTextWidth(slide.tag, 9.5) + estimateIslandTextWidth(slide.text, 10.5) + 16),
+      0,
+    );
     const clockText = current ? '00:00' : (next?.startTime ?? '');
-    const subPx = estimateIslandTextWidth(subText, 10.5) + (clockText ? estimateIslandTextWidth(clockText, 11) + 14 : 0);
-    return Math.min(380, Math.max(212, Math.max(titlePx, subPx) + 74));
+    const rightColPx = clockText ? Math.max(48, estimateIslandTextWidth(clockText, 13.5) + 12) : 0;
+    const maxW = compactMultiMode ? 284 : 376;
+    return Math.min(maxW, Math.max(228, Math.max(titlePx, maxSlideTextPx) + rightColPx + 66));
   })();
-  const primaryPillWidth = (() => {
-    if (!active || active.kind === 'lyrics') return 360;
-    const labelPx = estimateIslandTextWidth(active.label, 10.5);
-    const titlePx = estimateIslandTextWidth(active.title, 12.5);
-    const clockPx = active.clock ? estimateIslandTextWidth(active.clock, 12.5) + 14 : 0;
-    const extraPx = extraActivityCount > 0 ? 34 : 0;
-    return Math.min(560, Math.max(340, labelPx + titlePx + clockPx + extraPx + 104));
+  const musicSlotWidth = (() => {
+    if (!musicSlot) return 0;
+    const soloMusic = !showTimetableSlot && !taskSlot && !focusSlot && !extraSlot;
+    if (soloMusic) return isRichMusicCapsule ? 460 : 400;
+    if (compactMultiMode) return isRichMusicCapsule ? 320 : 284;
+    return isRichMusicCapsule ? 410 : 340;
   })();
+  const activeReminderTask = reminderTasks.length > 0 ? reminderTasks[taskCarouselTick % reminderTasks.length] : null;
+  const nextReminderTask = reminderTasks.length > 1 ? reminderTasks[(taskCarouselTick + 1) % reminderTasks.length] : null;
+  const taskSlotWidth = (() => {
+    if (!taskSlot) return 0;
+    const titlePx = estimateIslandTextWidth(taskSlot.title, 12);
+    const clockPx = taskSlot.clock ? estimateIslandTextWidth(taskSlot.clock, 11.5) + 14 : 0;
+    const extraBtnPx = taskSlot.kind === 'tasks' && activeReminderTask ? 28 : 0;
+    const maxW = compactMultiMode ? 256 : (isRichMusicCapsule ? 330 : 300);
+    const minW = isRichMusicCapsule ? 236 : 196;
+    return Math.min(maxW, Math.max(minW, titlePx + clockPx + extraBtnPx + 84));
+  })();
+  const examSlotWidth = (() => {
+    if (!showExamSlot || !activeExam) return 0;
+    const titlePx = estimateIslandTextWidth(activeExam.title, 12);
+    const cd = formatIslandExamCd(activeExam);
+    const rightPx = Math.max(40, estimateIslandTextWidth(cd.compact, 13) + 10);
+    const maxW = compactMultiMode ? 220 : 256;
+    return Math.min(maxW, Math.max(182, titlePx + rightPx + 58));
+  })();
+  const focusSlotWidth = focusSlot ? (focusSlot.clock ? 128 : 96) : 0;
+  const extraSlotWidth = extraSlot ? 172 : 0;
+  const alertsChipWidth = showAlertsChip ? (isNewAlertFlashing ? 82 : 60) : 0;
+  const awakeChipWidth = showAwakeChip ? 44 : 0;
+  const clockChipWidth = showClockChip ? 102 : 0;
+
   const idlePillWidth = (() => {
     if (!lesson) return IDLE_WIDTH;
     const titlePx = estimateIslandTextWidth(lesson.subject, 12.5);
@@ -1440,22 +1784,37 @@ export default function FloatTimetablePage() {
     const clockPx = estimateIslandTextWidth(current ? '00:00' : (next?.startTime ?? ''), 12.5) + 20;
     return Math.min(580, Math.max(IDLE_WIDTH, titlePx + badgePx + clockPx + 128));
   })();
+  const multiSlotTotalWidth = (() => {
+    const widths = [
+      musicSlotWidth,
+      showTimetableSlot ? detachedTimetableWidth : 0,
+      taskSlotWidth,
+      examSlotWidth,
+      focusSlotWidth,
+      extraSlotWidth,
+      alertsChipWidth,
+      awakeChipWidth,
+      clockChipWidth,
+    ].filter((w) => w > 0);
+    if (widths.length === 0) return idlePillWidth;
+    const sum = widths.reduce((acc, w) => acc + w, 0) + Math.max(0, widths.length - 1) * 7 + 16;
+    return Math.min(1340, Math.max(260, sum));
+  })();
+
   const width = expanded
     ? (isLyricsExpanded ? EXPANDED_LYRICS_WIDTH : EXPANDED_WIDTH)
-    : active
-      ? showDetachedTimetable
-        ? (active.kind === 'lyrics'
-            ? Math.min(1040, Math.max(SPLIT_LYRICS_WIDTH, 480 + detachedTimetableWidth + 24))
-            : Math.min(980, Math.max(SPLIT_WIDTH, primaryPillWidth + detachedTimetableWidth + 24)))
-        : (active.kind === 'lyrics' ? 468 : Math.min(620, Math.max(IDLE_WIDTH, primaryPillWidth + 16)))
+    : hasMultiSlotLayout
+      ? multiSlotTotalWidth
       : idlePillWidth;
   const height =
     expandedView === 'timetable'
       ? EXPANDED_TIMETABLE_HEIGHT
       : expandedView === 'tasks'
         ? 448
-        : expandedView === 'tools'
-          ? 456
+        : expandedView === 'exams'
+          ? 448
+          : expandedView === 'tools'
+          ? 512
           : isAlertsExpanded
             ? EXPANDED_ALERTS_HEIGHT
             : isLyricsExpanded
@@ -1466,17 +1825,43 @@ export default function FloatTimetablePage() {
                     : EXPANDED_LYRICS_HEIGHT)
               : expandedView === 'activity'
                 ? EXPANDED_ACTIVITY_HEIGHT
-                : isLyricsPill
-                  ? pillInnerHeight + 16
-                  : COLLAPSED_HEIGHT;
+                : pillInnerHeight + 16;
 
+  const resizeSeqRef = useRef(0);
   useEffect(() => {
     let alive = true;
-    void windowAction({ action: 'resize', width, height }).catch(() => {
-      if (alive) setWindowError(en ? 'Could not resize the island.' : '无法调整灵动岛尺寸。');
-    });
+    const seq = ++resizeSeqRef.current;
+    const targetW = Math.round(width);
+    const targetH = Math.round(height);
+
+    const sendResize = async () => {
+      if (!alive || seq !== resizeSeqRef.current) return;
+      try {
+        await windowAction({ action: 'resize', width: targetW, height: targetH });
+      } catch {
+        if (alive && seq === resizeSeqRef.current) {
+          setWindowError(en ? 'Could not resize the island.' : '无法调整灵动岛尺寸。');
+        }
+      }
+    };
+
+    // Debounce 40ms so rapid hydration renders (396 -> 660) never race out of order
+    const debounceId = window.setTimeout(() => {
+      void sendResize();
+    }, 40);
+
+    // Self-heal if native window width/height still mismatches after 420ms
+    const verifyId = window.setTimeout(() => {
+      if (!alive || seq !== resizeSeqRef.current) return;
+      if (Math.abs(window.innerWidth - targetW) > 6 || Math.abs(window.innerHeight - targetH) > 6) {
+        void sendResize();
+      }
+    }, 420);
+
     return () => {
       alive = false;
+      window.clearTimeout(debounceId);
+      window.clearTimeout(verifyId);
     };
   }, [width, height, en]);
 
@@ -1609,23 +1994,33 @@ export default function FloatTimetablePage() {
     setDockBusy('focus');
     try {
       if (focus?.active) {
-        await fetch('/__desktop/v1/focus', {
+        const res = await fetch('/__desktop/v1/focus', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'stop', force: true }),
         });
-        const nextState: Focus = { active: false, source: 'idle', label: '', remainingSec: null };
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || 'stop failed');
+        const nextState: Focus = data?.result?.status
+          ? (data.result.status as Focus)
+          : { active: false, source: 'idle', label: '', remainingSec: null };
         lastFocusJsonRef.current = JSON.stringify(nextState);
         setFocus(nextState);
       } else {
-        await fetch('/__desktop/v1/focus', {
+        const res = await fetch('/__desktop/v1/focus', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'start', minutes: 45, label: en ? 'Quick Focus' : '灵动岛专注' }),
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || 'start failed');
+        if (data?.result?.status) {
+          lastFocusJsonRef.current = JSON.stringify(data.result.status);
+          setFocus(data.result.status as Focus);
+        }
       }
-    } catch {
-      setWindowError(en ? 'Focus toggle failed.' : '专注状态切换失败。');
+    } catch (err) {
+      setWindowError(err instanceof Error && err.message ? err.message : (en ? 'Focus toggle failed.' : '专注状态切换失败。'));
     } finally {
       setDockBusy('');
     }
@@ -1637,7 +2032,7 @@ export default function FloatTimetablePage() {
       const res = await fetch('/__desktop/v1/diagnostics', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'toggle-power', enable: !powerActive }),
+        body: JSON.stringify({ action: 'toggle-power', enabled: !powerActive }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && typeof data?.result?.power?.active === 'boolean') {
@@ -1661,13 +2056,17 @@ export default function FloatTimetablePage() {
           action: 'confirm-as-baseline',
           entryId: item.id,
           dateYmd: timetable?.dateYmd,
+          startTime: item.startTime,
+          endTime: item.endTime,
           subject: item.subject,
           teacher: item.teacher,
           room: item.room,
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.result?.live) {
+      if (!res.ok) {
+        setWindowError(data?.error || (en ? 'Could not update baseline.' : '更新常规课表失败。'));
+      } else if (data?.result?.live) {
         const liveNext = data.result.live as Timetable;
         lastTimetableJsonRef.current = JSON.stringify(liveNext);
         setTimetable(liveNext);
@@ -1800,15 +2199,18 @@ export default function FloatTimetablePage() {
             : (en ? 'Toggling playback…' : '切换播放状态…'),
       at: Date.now(),
     });
+    setLyricsPausedAt(null);
+    setLyricsHiddenByPause(false);
     try {
       await fetch('/__desktop/v1/lyrics', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'control', command }),
       });
-      window.setTimeout(() => triggerLyricsPollRef.current?.(), 180);
+      window.setTimeout(() => triggerLyricsPollRef.current?.(), 220);
+      window.setTimeout(() => triggerLyricsPollRef.current?.(), 900);
     } catch {
-      setWindowError(en ? 'Could not control NetEase playback.' : '无法控制网易云音乐播放。');
+      setWindowError(en ? 'Could not control music playback.' : '无法控制音乐播放。');
     } finally {
       setLyricsCmdBusy('');
     }
@@ -2027,7 +2429,7 @@ export default function FloatTimetablePage() {
         type="button"
         aria-pressed={lyricsEnabled}
         onClick={handleToggleLyrics}
-        title={en ? 'Toggle NetEase Cloud Music lyrics in Dynamic Island' : '开启或关闭灵动岛网易云音乐歌词显示'}
+        title={en ? 'Toggle NetEase / Kugou Music lyrics in Dynamic Island' : '开启或关闭灵动岛网易云 / 酷狗音乐歌词显示'}
         className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-1.5 text-[10px] font-medium transition-colors ${
           lyricsEnabled
             ? 'border-rose-400/45 bg-rose-500/20 text-rose-200'
@@ -2067,8 +2469,15 @@ export default function FloatTimetablePage() {
     >
       <style>{`
         @keyframes jy-lyric-marquee {
-          0%, 16% { transform: translateX(0); }
-          78%, 100% { transform: translateX(var(--jy-marquee-shift, 0px)); }
+          0%, 12% { transform: translateX(0); }
+          86%, 100% { transform: translateX(var(--jy-marquee-shift, 0px)); }
+        }
+        @keyframes jy-meta-slide-in {
+          0% { opacity: 0; transform: translateY(4px); }
+          100% { opacity: 1; transform: translateY(0); }
+        }
+        .jy-meta-slide-in {
+          animation: jy-meta-slide-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .jy-lyric-marquee {
           animation-name: jy-lyric-marquee;
@@ -2109,79 +2518,61 @@ export default function FloatTimetablePage() {
             transition: 'opacity 180ms ease, transform 180ms ease, height 340ms cubic-bezier(0.32, 0.72, 0, 1)',
           }}
         >
-          {active ? (
+          {hasMultiSlotLayout ? (
             <>
-              {/* PRIMARY PILL (大视窗): On-Demand Active Tool (or Dedicated Rich Music Capsule) */}
-              <div
-                data-tauri-drag-region
-                style={{ ...(isRichMusicCapsule ? musicCapsuleSurface : primarySurface), height: `${pillInnerHeight}px` }}
-                className={`jy-island-pill relative flex min-w-0 flex-1 items-center gap-2 overflow-hidden px-3.5 ${
-                  isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (active.kind === 'tasks') setExpandedView('tasks');
-                    else if (active.path) void act({ action: 'focus-main', path: active.path });
-                    else setExpandedView('activity');
+              {/* SLOT 1: DEDICATED MUSIC & LYRICS CAPSULE (音乐/歌词独立槽位 · 不与待办抢位) */}
+              {musicSlot && (
+                <div
+                  data-tauri-drag-region
+                  style={{
+                    ...(isRichMusicCapsule ? musicCapsuleSurface : primarySurface),
+                    height: `${pillInnerHeight}px`,
+                    width: `${musicSlotWidth}px`,
                   }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setExpandedView('activity');
-                  }}
-                  aria-label={`${active.label} · ${active.title}`}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+                  className={`jy-island-pill relative flex shrink-0 items-center gap-2 overflow-hidden px-3 ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
                 >
-                  {isRichMusicCapsule ? (
-                    <span
-                      title={active.subtitle}
-                      className="grid h-8 w-8 shrink-0 place-items-center rounded-xl"
-                      style={{ backgroundColor: `${lyricAccent}24`, color: lyricAccent }}
-                    >
-                      {active.waveform ? (
-                        <WaveformBars color={lyricAccent} />
-                      ) : (
-                        <span className="material-icons-round text-[16px]">{active.icon}</span>
-                      )}
-                    </span>
-                  ) : active.waveform ? (
-                    <WaveformBars color={active.accent} />
-                  ) : active.aiOrb ? (
-                    <span className="jy-thinking-orb h-[18px] w-[18px] shrink-0 rounded-full" />
-                  ) : active.progress !== undefined && active.kind !== 'lyrics' ? (
-                    <ProgressRing progress={active.progress} color={active.accent} size={22} stroke={2.4}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedActivityKey(musicSlot.key);
+                      setExpandedView('activity');
+                    }}
+                    aria-label={`${musicSlot.label} · ${musicSlot.title}`}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+                  >
+                    {isRichMusicCapsule ? (
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${active.pulse ? 'animate-pulse' : ''}`}
-                        style={{ backgroundColor: active.accent }}
-                      />
-                    </ProgressRing>
-                  ) : (
-                    <span
-                      className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full"
-                      style={{ backgroundColor: `${active.accent}24`, color: active.accent }}
-                    >
-                      <span className="material-icons-round text-[14px]">{active.icon}</span>
-                    </span>
-                  )}
+                        title={musicSlot.subtitle}
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-xl"
+                        style={{ backgroundColor: `${lyricAccent}24`, color: lyricAccent }}
+                      >
+                        {musicSlot.waveform ? (
+                          <WaveformBars color={lyricAccent} />
+                        ) : (
+                          <span className="material-icons-round text-[16px]">{musicSlot.icon}</span>
+                        )}
+                      </span>
+                    ) : musicSlot.waveform ? (
+                      <WaveformBars color={musicSlot.accent} />
+                    ) : (
+                      <span
+                        className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full"
+                        style={{ backgroundColor: `${musicSlot.accent}24`, color: musicSlot.accent }}
+                      >
+                        <span className="material-icons-round text-[14px]">{musicSlot.icon}</span>
+                      </span>
+                    )}
 
-                  {active.kind === 'lyrics' ? (
                     <div className={`flex min-w-0 flex-1 flex-col justify-center gap-0.5 ${lyricAlignClass}`}>
                       <div className={`flex min-w-0 items-center gap-1.5 ${lyricsPrefs.align === 'center' ? 'justify-center' : ''}`}>
-                        {pillExtraLines === 0 && (
-                          <span
-                            className="shrink-0 text-[10px] font-semibold tracking-wide"
-                            style={{ color: active.accent }}
-                          >
-                            {active.label}
-                          </span>
-                        )}
                         <LyricMarquee
-                          text={active.title}
+                          text={musicSlot.title}
                           enabled={lyricsPrefs.pillMarquee}
                           className={`font-semibold text-white ${
                             lyricsPrefs.fontSize === 'lg'
-                              ? 'text-[14px] leading-[1.25]'
+                              ? 'text-[13.5px] leading-[1.25]'
                               : lyricsPrefs.fontSize === 'sm'
                                 ? 'text-[11.5px] leading-[1.25]'
                                 : 'text-[12.5px] leading-[1.25]'
@@ -2195,10 +2586,10 @@ export default function FloatTimetablePage() {
                           style={{ color: `${lyricAccent}f0` }}
                           className={
                             lyricsPrefs.fontSize === 'lg'
-                              ? 'text-[12px] leading-[1.2]'
+                              ? 'text-[11.5px] leading-[1.2]'
                               : lyricsPrefs.fontSize === 'sm'
                                 ? 'text-[10px] leading-[1.2]'
-                                : 'text-[11px] leading-[1.2]'
+                                : 'text-[10.5px] leading-[1.2]'
                           }
                         />
                       )}
@@ -2208,57 +2599,15 @@ export default function FloatTimetablePage() {
                           enabled={lyricsPrefs.pillMarquee}
                           className={`text-white/45 ${
                             lyricsPrefs.fontSize === 'lg'
-                              ? 'text-[11px] leading-[1.2]'
-                              : 'text-[10px] leading-[1.2]'
+                              ? 'text-[10.5px] leading-[1.2]'
+                              : 'text-[9.5px] leading-[1.2]'
                           }`}
                         />
                       )}
                     </div>
-                  ) : (
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span
-                        className="shrink-0 text-[10px] font-semibold tracking-wide"
-                        style={{ color: active.accent }}
-                      >
-                        {active.label}
-                      </span>
-                      <span className="min-w-0 truncate text-[12.5px] font-medium text-white/95" title={active.title}>
-                        {active.title}
-                      </span>
-                    </div>
-                  )}
+                  </button>
 
-                  {active.clock && (
-                    <div className="flex shrink-0 flex-col items-end font-mono leading-tight tabular-nums">
-                      <span
-                        className="text-[12.5px] font-semibold tracking-tight"
-                        style={{ color: active.accent }}
-                      >
-                        {active.clock}
-                      </span>
-                      {active.kind === 'lyrics' && pillExtraLines > 0 && lyrics?.durationSec ? (
-                        <span className="text-[9.5px] text-white/40">
-                          {formatTime(lyrics.durationSec)}
-                        </span>
-                      ) : null}
-                    </div>
-                  )}
-                </button>
-
-                {isRichMusicCapsule && (
                   <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(lyricsCmdBusy)}
-                      aria-label={en ? 'Previous track' : '上一首'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleLyricsControl('prev');
-                      }}
-                      className="grid h-6 w-6 place-items-center rounded-full text-white/65 transition-colors hover:bg-white/12 hover:text-white disabled:opacity-40"
-                    >
-                      <span aria-hidden="true" className="material-icons-round text-[15px]">skip_previous</span>
-                    </button>
                     <button
                       type="button"
                       disabled={Boolean(lyricsCmdBusy)}
@@ -2270,7 +2619,7 @@ export default function FloatTimetablePage() {
                       className="grid h-6 w-6 place-items-center rounded-full transition-colors disabled:opacity-40"
                       style={{ backgroundColor: `${lyricAccent}30`, color: '#ffffff' }}
                     >
-                      <span aria-hidden="true" className="material-icons-round text-[15px]">
+                      <span aria-hidden="true" className="material-icons-round text-[14px]">
                         {lyrics?.playing ? 'pause' : 'play_arrow'}
                       </span>
                     </button>
@@ -2284,134 +2633,437 @@ export default function FloatTimetablePage() {
                       }}
                       className="grid h-6 w-6 place-items-center rounded-full text-white/65 transition-colors hover:bg-white/12 hover:text-white disabled:opacity-40"
                     >
-                      <span aria-hidden="true" className="material-icons-round text-[15px]">skip_next</span>
+                      <span aria-hidden="true" className="material-icons-round text-[14px]">skip_next</span>
                     </button>
                   </div>
-                )}
 
-                {extraActivityCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setExpandedView('activity')}
-                    title={en ? `${allActivities.length} active items` : `${allActivities.length} 项活动进行中`}
-                    className="shrink-0 rounded-full bg-white/14 px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums text-white/85 hover:bg-white/22"
-                  >
-                    +{extraActivityCount}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  aria-label={en ? 'Expand active tool' : '展开当前活动详情'}
-                  onClick={() => setExpandedView('activity')}
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-white/45 transition-colors hover:bg-white/10 hover:text-white"
-                >
-                  <span aria-hidden="true" className="material-icons-round text-[15px]">expand_more</span>
-                </button>
-
-                {active.progress !== undefined && (
-                  <div className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-white/10">
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.round(active.progress * 100)}%`,
-                        backgroundColor: active.accent,
-                        transition: 'width 600ms cubic-bezier(0.32,0.72,0,1)',
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* DETACHED TIMETABLE BUBBLE (小视窗): Auto-hidden when no upcoming classes remain today */}
-              {showDetachedTimetable && (
-              <button
-                type="button"
-                aria-label={en ? 'Expand timetable' : '展开课表'}
-                aria-expanded={false}
-                onClick={() => setExpandedView('timetable')}
-                style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${detachedTimetableWidth}px` }}
-                className={`jy-island-bubble group relative flex shrink-0 items-center gap-2.5 overflow-hidden px-3.5 text-left transition-transform duration-200 hover:scale-[1.01] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-white ${
-                  isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
-                }`}
-              >
-                <ProgressRing
-                  progress={current ? lessonProgress : 0}
-                  color={lessonColor}
-                  size={isRichMusicCapsule ? 24 : 20}
-                  stroke={2.2}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${current ? 'animate-pulse' : ''}`}
-                    style={{ backgroundColor: lesson ? lessonColor : '#71717a' }}
-                  />
-                </ProgressRing>
-                <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 leading-tight">
-                  <div className="flex min-w-0 items-center gap-1">
-                    {lessonChange && (
-                      <span
-                        title={lessonChange.summary}
-                        className="shrink-0 rounded-full px-1.5 py-[1px] text-[9px] font-semibold leading-tight"
-                        style={{ backgroundColor: `${lessonChange.color}2e`, color: lessonChange.color }}
-                      >
-                        {lessonChange.badge}
-                      </span>
-                    )}
-                    <span
-                      className="min-w-0 truncate text-[12px] font-semibold text-white/95"
-                      title={lessonChange ? `${lesson?.subject} · ${lessonChange.summary}` : lesson?.subject}
-                    >
-                      {lesson ? lesson.subject : en ? 'Schedule' : '课表'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
-                    <span
-                      className="min-w-0 truncate font-medium"
-                      style={{ color: lessonChange ? lessonChange.color : lesson ? lessonColor : 'rgba(255,255,255,0.5)' }}
-                      title={lessonChange?.summary}
-                    >
-                      {lesson ? (lessonChange ? lessonChange.summary : lessonLabel) : en ? 'Free' : '空闲'}
-                    </span>
-                    {lesson && lessonClock && (
-                      <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-white/95">
-                        {lessonClock}
-                      </span>
-                    )}
-                  </div>
-                  {isRichMusicCapsule && lesson && (
-                    <div className="flex items-center justify-between gap-1.5 text-[9.5px] text-white/45">
-                      <span className="min-w-0 truncate">
-                        {[lesson.room, lesson.teacher].filter(Boolean).join(' · ') || `${lesson.startTime}–${lesson.endTime}`}
-                      </span>
-                      {!current && liveNextUntilSec > 0 && (
-                        <span className="shrink-0 font-mono tabular-nums text-white/60">
-                          {en ? `in ${formatCompactRemaining(liveNextUntilSec)}` : `${formatCompactRemaining(liveNextUntilSec)}后`}
-                        </span>
-                      )}
+                  {musicSlot.progress !== undefined && (
+                    <div className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.round(musicSlot.progress * 100)}%`,
+                          backgroundColor: musicSlot.accent,
+                          transition: 'width 600ms cubic-bezier(0.32,0.72,0,1)',
+                        }}
+                      />
                     </div>
                   )}
                 </div>
-                {current && (
-                  <div className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-white/10">
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.round(lessonProgress * 100)}%`,
-                        backgroundColor: lessonColor,
-                        transition: 'width 600ms cubic-bezier(0.32,0.72,0,1)',
-                      }}
+              )}
+
+              {/* SLOT 2: DEDICATED TIMETABLE CAPSULE (课表独立槽位 · 极简三区排版) */}
+              {showTimetableSlot && (
+                <button
+                  type="button"
+                  data-tauri-drag-region
+                  aria-label={en ? 'Expand timetable' : '展开课表'}
+                  aria-expanded={false}
+                  onClick={() => setExpandedView('timetable')}
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${detachedTimetableWidth}px` }}
+                  className={`jy-island-bubble group relative flex shrink-0 items-center gap-2.5 overflow-hidden px-3.5 text-left transition-transform duration-200 hover:scale-[1.01] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-white ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <ProgressRing
+                    progress={current ? lessonProgress : 0}
+                    color={lessonColor}
+                    size={isRichMusicCapsule ? 26 : 22}
+                    stroke={2.3}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${current ? 'animate-pulse' : ''}`}
+                      style={{ backgroundColor: lesson ? lessonColor : '#71717a' }}
                     />
+                  </ProgressRing>
+                  <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px] leading-tight">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {lessonChange && (
+                        <span
+                          title={lessonChange.summary}
+                          className="shrink-0 rounded-full px-1.5 py-[1px] text-[9px] font-semibold leading-tight"
+                          style={{ backgroundColor: `${lessonChange.color}2b`, color: lessonChange.color }}
+                        >
+                          {lessonChange.badge}
+                        </span>
+                      )}
+                      <span
+                        className="min-w-0 truncate text-[12.5px] font-semibold tracking-[-0.015em] text-white/95"
+                        title={lessonChange ? `${lesson?.subject} · ${lessonChange.summary}` : lesson?.subject}
+                      >
+                        {lesson ? lesson.subject : en ? 'Schedule' : '课表'}
+                      </span>
+                    </div>
+                    <div className="flex min-w-0 items-center text-[10.5px]">
+                      {activeLessonSlide ? (
+                        <span
+                          key={activeLessonSlide.key}
+                          className="jy-meta-slide-in flex min-w-0 items-center gap-1.5 truncate"
+                          title={[lessonChange?.summary || lessonLabel, lesson?.room, lesson?.teacher].filter(Boolean).join(' · ')}
+                        >
+                          <span className="shrink-0 text-[9.5px] font-medium tracking-wide text-white/40">
+                            {activeLessonSlide.tag}
+                          </span>
+                          <span
+                            className="min-w-0 truncate font-medium"
+                            style={{ color: activeLessonSlide.color }}
+                          >
+                            {activeLessonSlide.text}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="truncate font-medium text-white/45">
+                          {en ? 'Free' : '今日空闲'}
+                        </span>
+                      )}
+                    </div>
+                    {isRichMusicCapsule && lesson && (
+                      <div className="flex min-w-0 items-center gap-1.5 text-[9.5px] text-white/40">
+                        <span className="min-w-0 truncate">
+                          {[lesson.room, lesson.teacher, `${lesson.startTime}–${lesson.endTime}`].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    )}
                   </div>
-                )}
-              </button>
+                  {lesson && lessonClock && (
+                    <div className="flex shrink-0 flex-col items-end justify-center pl-1 leading-none">
+                      <span className="font-mono text-[13.5px] font-semibold tracking-tight tabular-nums text-white/95">
+                        {lessonClock}
+                      </span>
+                      <span
+                        className="mt-[3px] text-[9px] font-medium tracking-wide"
+                        style={{ color: current ? `${lessonColor}cc` : 'rgba(255,255,255,0.45)' }}
+                      >
+                        {current
+                          ? (en ? 'Left' : '剩余')
+                          : liveNextUntilSec > 0
+                            ? (en ? `in ${formatCompactRemaining(liveNextUntilSec)}` : `${formatCompactRemaining(liveNextUntilSec)}后`)
+                            : lessonLabel}
+                      </span>
+                    </div>
+                  )}
+                  {current && (
+                    <div className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.round(lessonProgress * 100)}%`,
+                          backgroundColor: lessonColor,
+                          transition: 'width 600ms cubic-bezier(0.32,0.72,0,1)',
+                        }}
+                      />
+                    </div>
+                  )}
+                </button>
+              )}
+
+              {/* SLOT 3: DEDICATED TASKS & TIMER CAPSULE (待办/计时独立槽位 · 适配窄/宽双形态 + 一键打卡) */}
+              {taskSlot && (
+                <div
+                  data-tauri-drag-region
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${taskSlotWidth}px` }}
+                  className={`jy-island-bubble group relative flex shrink-0 items-center gap-2 overflow-hidden px-3 transition-transform duration-200 hover:scale-[1.01] ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-label={`${taskSlot.label} · ${taskSlot.title}`}
+                    onClick={() => {
+                      if (taskSlot.kind === 'tasks') setExpandedView('tasks');
+                      else {
+                        setSelectedActivityKey(taskSlot.key);
+                        setExpandedView('activity');
+                      }
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+                  >
+                    {taskSlot.progress !== undefined ? (
+                      <ProgressRing progress={taskSlot.progress} color={taskSlot.accent} size={isRichMusicCapsule ? 24 : 20} stroke={2.2}>
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${taskSlot.pulse ? 'animate-pulse' : ''}`}
+                          style={{ backgroundColor: taskSlot.accent }}
+                        />
+                      </ProgressRing>
+                    ) : (
+                      <span
+                        className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full"
+                        style={{ backgroundColor: `${taskSlot.accent}24`, color: taskSlot.accent }}
+                      >
+                        <span className="material-icons-round text-[13px]">{taskSlot.icon}</span>
+                      </span>
+                    )}
+                    <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px] leading-tight">
+                      <span
+                        className="min-w-0 truncate text-[12.5px] font-semibold tracking-[-0.015em] text-white/95"
+                        title={taskSlot.title}
+                      >
+                        {taskSlot.title}
+                      </span>
+                      <div className="flex min-w-0 items-center gap-1.5 text-[10px]">
+                        <span className="shrink-0 font-medium" style={{ color: taskSlot.accent }}>
+                          {taskSlot.kind === 'task-timer'
+                            ? (en ? 'Focus' : '计时')
+                            : activeReminderTask?.priorityTier === 'must'
+                              ? 'P1'
+                              : (en ? 'Todo' : '待办')}
+                        </span>
+                        <span className="min-w-0 truncate text-white/55">
+                          {taskSlot.kind === 'tasks' && activeReminderTask
+                            ? ([
+                                activeReminderTask.start
+                                  ? `${activeReminderTask.start}${activeReminderTask.endTime ? `–${activeReminderTask.endTime}` : ''}`
+                                  : '',
+                                activeReminderTask.location || '',
+                                activeReminderTask.courseName || activeReminderTask.subject || '',
+                                activeReminderTask.durationMinutes ? `${activeReminderTask.durationMinutes}m` : '',
+                              ].filter(Boolean).join(' · ') || taskSlot.label)
+                            : (taskSlot.subtitle || (en ? 'Running' : '进行中'))}
+                        </span>
+                      </div>
+                    </div>
+                    {taskSlot.clock && (
+                      <div className="flex shrink-0 flex-col items-end justify-center pl-1 leading-none">
+                        <span
+                          className="font-mono text-[12.5px] font-semibold tracking-tight tabular-nums"
+                          style={{ color: taskSlot.kind === 'task-timer' ? taskSlot.accent : 'rgba(255,255,255,0.88)' }}
+                        >
+                          {taskSlot.clock}
+                        </span>
+                        <span className="mt-[2px] text-[8.5px] text-white/40">
+                          {taskSlot.kind === 'task-timer' ? (en ? 'Elapsed' : '已用') : (en ? 'Done' : '进度')}
+                        </span>
+                      </div>
+                    )}
+                  </button>
+
+                  {taskSlot.kind === 'tasks' && activeReminderTask && (
+                    <button
+                      type="button"
+                      disabled={taskBusy}
+                      title={en ? 'Mark task done' : '一键标记完成'}
+                      aria-label={en ? 'Mark task done' : '标记完成'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleToggleTaskDone(activeReminderTask);
+                      }}
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-white/15 bg-white/[0.06] text-white/60 transition-colors hover:border-emerald-400/50 hover:bg-emerald-500/25 hover:text-emerald-200 disabled:opacity-40"
+                    >
+                      <span aria-hidden="true" className="material-icons-round text-[14px]">check</span>
+                    </button>
+                  )}
+
+                  {taskSlot.progress !== undefined && (
+                    <div className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.round(taskSlot.progress * 100)}%`,
+                          backgroundColor: taskSlot.accent,
+                          transition: 'width 600ms cubic-bezier(0.32,0.72,0,1)',
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* SLOT 3.5: DEDICATED EXAM TRACKING CAPSULE (考试追踪独立小胶囊) */}
+              {showExamSlot && activeExam && (() => {
+                const cd = formatIslandExamCd(activeExam);
+                const accent = cd.urgent ? '#f43f5e' : (activeExam.color || '#f59e0b');
+                const paperProgress = activeExam.targetPapers > 0
+                  ? Math.min(1, activeExam.completedPapers / activeExam.targetPapers)
+                  : 0;
+                const subText = activeExam.targetPapers > 0
+                  ? (activeExam.remainingPapers > 0
+                      ? (en ? `${activeExam.remainingPapers} ${activeExam.paperUnit} left` : `剩 ${activeExam.remainingPapers} ${activeExam.paperUnit}`)
+                      : (en ? 'Papers done' : '卷子已清'))
+                  : (activeExam.subject || activeExam.examDate);
+                return (
+                  <button
+                    type="button"
+                    data-tauri-drag-region
+                    aria-label={`${en ? 'Exam Tracking' : '考试追踪'} · ${activeExam.title}`}
+                    onClick={() => setExpandedView('exams')}
+                    style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${examSlotWidth}px` }}
+                    className={`jy-island-bubble group relative flex shrink-0 items-center gap-2 overflow-hidden px-3 text-left transition-transform duration-200 hover:scale-[1.01] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-white ${
+                      isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                    }`}
+                  >
+                    <ProgressRing progress={paperProgress} color={accent} size={20} stroke={2.2}>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${cd.urgent ? 'animate-pulse' : ''}`}
+                        style={{ backgroundColor: accent }}
+                      />
+                    </ProgressRing>
+                    <div
+                      key={activeExam.id}
+                      className="jy-meta-slide-in flex min-w-0 flex-1 flex-col justify-center gap-[2px] leading-tight"
+                    >
+                      <span className="truncate text-[12px] font-semibold tracking-[-0.015em] text-white/95" title={activeExam.title}>
+                        {activeExam.title}
+                      </span>
+                      <span className="flex min-w-0 items-center gap-1 truncate text-[10px]">
+                        <span className="shrink-0 text-[9px] text-white/40">{en ? 'Exam' : '备考'}</span>
+                        <span className="truncate font-medium" style={{ color: accent }}>
+                          {subText}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end justify-center leading-none">
+                      <span
+                        className="font-mono text-[13px] font-semibold tracking-tight tabular-nums"
+                        style={{ color: cd.urgent ? '#fb7185' : 'rgba(255,255,255,0.95)' }}
+                      >
+                        {cd.compact}
+                      </span>
+                      <span className="mt-[2px] text-[8.5px] text-white/45">{cd.sub}</span>
+                    </div>
+                    {activeExam.targetPapers > 0 && (
+                      <div className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.round(paperProgress * 100)}%`, backgroundColor: accent }}
+                        />
+                      </div>
+                    )}
+                  </button>
+                );
+              })()}
+
+              {/* SLOT 4: FOCUS GUARD MICRO-CAPSULE (专注守护独立微胶囊) */}
+              {focusSlot && (
+                <button
+                  type="button"
+                  aria-label={`${focusSlot.label} · ${focusSlot.title}`}
+                  onClick={() => {
+                    setSelectedActivityKey(focusSlot.key);
+                    setExpandedView('activity');
+                  }}
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${focusSlotWidth}px` }}
+                  className={`jy-island-bubble relative flex shrink-0 items-center justify-center gap-1.5 overflow-hidden px-2.5 text-left transition-transform duration-200 hover:scale-[1.02] active:scale-[0.98] ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <span
+                    className="grid h-[20px] w-[20px] shrink-0 place-items-center rounded-full"
+                    style={{ backgroundColor: `${focusSlot.accent}28`, color: focusSlot.accent }}
+                  >
+                    <span className="material-icons-round text-[13px]">{focusSlot.icon}</span>
+                  </span>
+                  <div className="flex min-w-0 flex-col justify-center leading-tight">
+                    <span className="truncate text-[9.5px] font-semibold" style={{ color: focusSlot.accent }}>
+                      {en ? 'Focus' : '专注中'}
+                    </span>
+                    {focusSlot.clock && (
+                      <span className="font-mono text-[11px] font-semibold tabular-nums text-white/95">
+                        {focusSlot.clock}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              )}
+
+              {/* SLOT 5: EXTRA LIVE ACTIVITY (LocalDrop / Plugin Widget) */}
+              {extraSlot && (
+                <button
+                  type="button"
+                  aria-label={`${extraSlot.label} · ${extraSlot.title}`}
+                  onClick={() => {
+                    setSelectedActivityKey(extraSlot.key);
+                    setExpandedView('activity');
+                  }}
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${extraSlotWidth}px` }}
+                  className={`jy-island-bubble relative flex shrink-0 items-center gap-1.5 overflow-hidden px-2.5 text-left transition-transform duration-200 hover:scale-[1.01] ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <span
+                    className="grid h-[20px] w-[20px] shrink-0 place-items-center rounded-full"
+                    style={{ backgroundColor: `${extraSlot.accent}28`, color: extraSlot.accent }}
+                  >
+                    <span className="material-icons-round text-[13px]">{extraSlot.icon}</span>
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col justify-center leading-tight">
+                    <span className="truncate text-[9.5px] font-semibold" style={{ color: extraSlot.accent }}>
+                      {extraSlot.label}
+                    </span>
+                    <span className="truncate text-[11px] font-medium text-white/90">{extraSlot.title}</span>
+                  </div>
+                </button>
+              )}
+
+              {/* SLOT 6: REAL-TIME ALERTS MICRO-PILL (实时提醒独立微胶囊) */}
+              {showAlertsChip && (
+                <button
+                  type="button"
+                  aria-label={en ? `${alertsFeed?.totalCount} alerts` : `${alertsFeed?.totalCount} 条实时提醒`}
+                  onClick={() => setExpandedView('alerts')}
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${alertsChipWidth}px` }}
+                  className={`jy-island-bubble relative flex shrink-0 items-center justify-center gap-1.5 overflow-hidden px-2.5 transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <span
+                    className={`material-icons-round text-[15px] ${
+                      (alertsFeed?.urgentCount ?? 0) > 0
+                        ? 'animate-pulse text-rose-400'
+                        : (alertsFeed?.warnCount ?? 0) > 0
+                          ? 'text-amber-300'
+                          : 'text-sky-300'
+                    }`}
+                  >
+                    notifications
+                  </span>
+                  <span className="font-mono text-[11.5px] font-semibold tabular-nums text-white/95">
+                    {alertsFeed?.totalCount}
+                  </span>
+                </button>
+              )}
+
+              {/* SLOT 7: KEEP-AWAKE MICRO-PILL (防休眠独立状态指示) */}
+              {showAwakeChip && (
+                <button
+                  type="button"
+                  disabled={Boolean(dockBusy)}
+                  title={en ? 'Keep Awake ON (click to turn off)' : '防休眠已开启（点击关闭）'}
+                  aria-label={en ? 'Toggle Keep Awake' : '切换防休眠'}
+                  onClick={() => void handleToggleKeepAwake()}
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${awakeChipWidth}px` }}
+                  className={`jy-island-bubble relative grid shrink-0 place-items-center overflow-hidden text-amber-300 transition-transform duration-200 hover:scale-[1.04] active:scale-[0.96] disabled:opacity-50 ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <span aria-hidden="true" className="material-icons-round text-[17px]">bolt</span>
+                </button>
+              )}
+
+              {/* SLOT 8: OPTIONAL CLOCK & DATE MICRO-PILL (独立时钟组件 · ClassIsland 风格) */}
+              {showClockChip && (
+                <button
+                  type="button"
+                  data-tauri-drag-region
+                  aria-label={en ? 'Clock & Timetable' : '时钟与课表'}
+                  onClick={() => setExpandedView('timetable')}
+                  style={{ ...bubbleSurface, height: `${pillInnerHeight}px`, width: `${clockChipWidth}px` }}
+                  className={`jy-island-bubble relative flex shrink-0 flex-col items-center justify-center overflow-hidden px-2.5 font-mono leading-tight transition-transform duration-200 hover:scale-[1.02] ${
+                    isRichMusicCapsule ? 'rounded-[22px]' : 'rounded-full'
+                  }`}
+                >
+                  <span className="text-[12.5px] font-semibold tabular-nums text-white/95">{idleClockStr}</span>
+                  <span className="text-[9.5px] text-white/50">
+                    {new Date(now).toLocaleDateString(en ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' })}
+                  </span>
+                </button>
               )}
             </>
           ) : (
             /* IDLE SINGLE PILL (主态：纯净课表灵动岛) */
             <div
               data-tauri-drag-region
-              style={primarySurface}
-              className="jy-island-pill relative flex h-[44px] w-full items-center gap-2 overflow-hidden rounded-full px-3.5"
+              style={{ ...primarySurface, height: `${pillInnerHeight}px` }}
+              className="jy-island-pill relative flex w-full items-center gap-2 overflow-hidden rounded-full px-3.5"
             >
               <button
                 type="button"
@@ -2432,45 +3084,45 @@ export default function FloatTimetablePage() {
                   />
                 </ProgressRing>
 
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   {lesson ? (
                     <>
                       {lessonChange ? (
                         <span
                           title={lessonChange.summary}
-                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
+                          className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
                           style={{ backgroundColor: `${lessonChange.color}2b`, color: lessonChange.color }}
                         >
-                          <span aria-hidden="true" className="material-icons-round text-[11px]">{lessonChange.icon}</span>
-                          <span>{lessonChange.badge}</span>
+                          {lessonChange.badge}
                         </span>
                       ) : (
                         <span
-                          className="shrink-0 text-[10.5px] font-semibold"
+                          className="shrink-0 text-[10.5px] font-semibold tracking-wide"
                           style={{ color: lessonColor }}
                         >
                           {lessonLabel}
                         </span>
                       )}
                       <span
-                        className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-white"
+                        className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.015em] text-white"
                         title={lessonChange ? `${lesson.subject} · ${lessonChange.summary}` : lesson.subject}
                       >
                         {lesson.subject}
                       </span>
-                      {lessonChange && (
-                        <span
-                          className="hidden min-w-0 truncate border-l border-white/15 pl-2 text-[10.5px] sm:inline"
-                          style={{ color: `${lessonChange.color}e6` }}
-                          title={lessonChange.summary}
-                        >
-                          {lessonChange.summary}
-                        </span>
-                      )}
-                      {!lessonChange && current && next && (
-                        <span className="hidden min-w-0 truncate border-l border-white/15 pl-2 text-[11px] text-white/45 sm:inline">
-                          {en ? 'Next' : '下节'} {next.subject}
-                        </span>
+                      {activeLessonSlide && (
+                        <>
+                          <span aria-hidden="true" className="h-3 w-px shrink-0 bg-white/15" />
+                          <span
+                            key={`single-${activeLessonSlide.key}`}
+                            className="jy-meta-slide-in inline-flex min-w-0 max-w-[180px] shrink-0 items-center gap-1.5 text-[11px]"
+                            title={[lessonChange?.summary || lessonLabel, lesson.room, lesson.teacher].filter(Boolean).join(' · ')}
+                          >
+                            <span className="shrink-0 text-[9.5px] font-medium text-white/40">{activeLessonSlide.tag}</span>
+                            <span className="truncate font-medium" style={{ color: activeLessonSlide.color }}>
+                              {activeLessonSlide.text}
+                            </span>
+                          </span>
+                        </>
                       )}
                     </>
                   ) : (
@@ -2535,12 +3187,12 @@ export default function FloatTimetablePage() {
         >
           {/* Top Drag Handle & View Switcher */}
           <div data-tauri-drag-region className="flex shrink-0 items-center justify-between gap-2 pb-2.5">
-            <div className="inline-flex rounded-full bg-white/[0.08] p-0.5 text-[11px]">
+            <div className="inline-flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-full bg-white/[0.08] p-0.5 text-[11px] [scrollbar-width:none]">
               {active && active.kind !== 'tasks' && (
                 <button
                   type="button"
                   onClick={() => setExpandedView('activity')}
-                  className={`rounded-full px-2.5 py-1 font-medium transition-colors ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-1 font-medium transition-colors ${
                     expandedView === 'activity' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
                   }`}
                 >
@@ -2550,27 +3202,45 @@ export default function FloatTimetablePage() {
               <button
                 type="button"
                 onClick={() => setExpandedView('timetable')}
-                className={`rounded-full px-2.5 py-1 font-medium transition-colors ${
+                className={`shrink-0 whitespace-nowrap rounded-full px-2 py-1 font-medium transition-colors ${
                   expandedView === 'timetable' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
                 }`}
               >
-                {en ? 'Timetable' : '今日课表'}
+                {en ? 'Class' : '课表'}
               </button>
+              {upcomingExams.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setExpandedView('exams')}
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 font-medium transition-colors ${
+                    expandedView === 'exams' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  <span>{en ? 'Exams' : '考试'}</span>
+                  <span
+                    className={`rounded-full px-1 py-[0.5px] font-mono text-[9.5px] tabular-nums ${
+                      expandedView === 'exams' ? 'bg-black/15 text-black' : 'bg-rose-500/25 text-rose-200'
+                    }`}
+                  >
+                    {upcomingExams.length}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setExpandedView('tasks')}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 font-medium transition-colors ${
                   expandedView === 'tasks' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
                 }`}
               >
-                <span>{en ? 'Tasks' : '今日待办'}</span>
+                <span>{en ? 'Tasks' : '待办'}</span>
                 {(() => {
                   const valid = (tasksState?.todayTasks ?? []).filter((t) => t.status !== 'cancelled');
                   const pending = valid.filter((t) => t.status !== 'done').length;
                   if (valid.length === 0) return null;
                   return (
                     <span
-                      className={`rounded-full px-1.5 py-[0.5px] font-mono text-[9.5px] tabular-nums ${
+                      className={`rounded-full px-1 py-[0.5px] font-mono text-[9.5px] tabular-nums ${
                         expandedView === 'tasks'
                           ? 'bg-black/15 text-black'
                           : pending > 0
@@ -2585,9 +3255,7 @@ export default function FloatTimetablePage() {
               </button>
             </div>
 
-            {expandedView === 'tasks' && <button type="button" onClick={() => setMutedKinds(current => current.includes('tasks') ? current.filter(kind => kind !== 'tasks') : [...current, 'tasks'])} className="rounded-full px-2 text-xs text-white/70">{mutedKinds.includes('tasks') ? (en ? 'Unmute tasks' : '恢复任务提醒') : (en ? 'Mute tasks' : '静音任务')}</button>}
-            {mutedKinds.length > 0 && <button type="button" onClick={() => setMutedKinds([])} className="rounded-full px-2 text-xs text-white/70" title={en ? 'Restore muted categories' : '恢复已静音类别'}>{en ? 'Unmute' : '恢复提醒'}</button>}
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={() => toggleGhostMode()}
@@ -2596,21 +3264,21 @@ export default function FloatTimetablePage() {
                     ? (en ? 'Ghost Passthrough ON (hover fades & clicks through; hold ⌥ to interact · ⌘⇧G)' : '幽灵穿透已开启（悬停半透明穿透，按住 ⌥ 可点击 · ⌘⇧G）')
                     : (en ? 'Enable Ghost Passthrough Mode (⌘⇧G)' : '开启幽灵穿透模式（悬停半透明不挡操作 · ⌘⇧G）')
                 }
-                className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors ${
+                className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors ${
                   ghostMode
                     ? 'border-sky-400/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
                     : 'border-white/10 bg-white/[0.06] text-white/55 hover:bg-white/14 hover:text-white'
                 }`}
               >
                 <span aria-hidden="true" className="material-icons-round text-[13px]">{ghostMode ? 'visibility_off' : 'touch_app'}</span>
-                <span>{ghostMode ? (en ? 'Ghost ⌥' : '穿透 ⌥') : (en ? 'Solid' : '实体')}</span>
+                <span>{ghostMode ? (en ? 'Ghost' : '穿透') : (en ? 'Solid' : '实体')}</span>
               </button>
               <button
                 type="button"
                 aria-label={en ? 'Floating tools' : '悬浮工具箱'}
                 title={en ? 'Floating Windows & Tools' : '悬浮工具箱'}
                 onClick={() => setExpandedView(expandedView === 'tools' ? 'timetable' : 'tools')}
-                className={`grid h-7 w-7 place-items-center rounded-full transition-colors ${
+                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors ${
                   expandedView === 'tools'
                     ? 'bg-white text-black'
                     : 'text-white/60 hover:bg-white/10 hover:text-white'
@@ -2622,7 +3290,7 @@ export default function FloatTimetablePage() {
                 type="button"
                 aria-label={en ? 'Real-time alerts' : '实时提醒与消息推送'}
                 onClick={() => setExpandedView(isAlertsExpanded ? 'timetable' : 'alerts')}
-                className={`relative inline-flex h-7 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition-colors ${
+                className={`relative inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[10.5px] font-medium transition-colors ${
                   isAlertsExpanded
                     ? 'bg-white text-black'
                     : alertsFeed && alertsFeed.urgentCount > 0
@@ -2638,23 +3306,100 @@ export default function FloatTimetablePage() {
               <button
                 type="button"
                 aria-label={en ? 'Collapse island' : '收起灵动岛'}
+                title={en ? 'Collapse' : '收起'}
                 onClick={() => setExpandedView('none')}
-                className="grid h-7 w-7 place-items-center rounded-full text-white/55 transition-colors hover:bg-white/10 hover:text-white"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-white/60 transition-colors hover:bg-white/12 hover:text-white"
               >
                 <span aria-hidden="true" className="material-icons-round text-[17px]">expand_less</span>
               </button>
               <button
                 type="button"
-                aria-label={en ? 'Hide island' : '隐藏灵动岛'}
+                aria-label={en ? 'Close island' : '关闭悬浮窗'}
+                title={en ? 'Close Floating Island (⌘⇧T to reopen)' : '关闭悬浮窗（按 ⌘⇧T 可重新呼出）'}
                 onClick={() => void act({ action: 'close' })}
-                className="rounded-full px-2.5 py-1 text-[11px] font-medium text-white/55 transition-colors hover:bg-white/10 hover:text-white"
+                className="inline-flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-white/[0.08] px-2 text-[10.5px] font-medium text-white/75 transition-colors hover:bg-rose-500/25 hover:text-rose-200"
               >
-                {en ? 'Hide' : '隐藏'}
+                <span aria-hidden="true" className="material-icons-round text-[13px]">close</span>
+                <span>{en ? 'Close' : '关闭'}</span>
               </button>
             </div>
           </div>
 
-          {expandedView === 'tasks' ? (
+          {expandedView === 'exams' ? (
+            /* EXPANDED EXAM TRACKING VIEW (考试长期任务实时追踪) */
+            <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+              <div className="flex shrink-0 items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-white/90">
+                  <span className="material-icons-round text-[15px] text-rose-400">event_upcoming</span>
+                  <span>{en ? 'Exam Tracking' : '考试长期任务与倒计时'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void act({ action: 'focus-main', path: '/study/tasks?view=exams' })}
+                  className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+                >
+                  {en ? 'Manage Exams' : '管理考试计划'}
+                </button>
+              </div>
+              <div className="jy-island-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-0.5">
+                {upcomingExams.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 py-6 text-center text-[11.5px] text-white/45">
+                    <span>{en ? 'No upcoming exams tracked.' : '暂无进行中的考试追踪'}</span>
+                  </div>
+                ) : (
+                  upcomingExams.map((ex) => {
+                    const cd = formatIslandExamCd(ex);
+                    const accent = cd.urgent ? '#f43f5e' : (ex.color || '#f59e0b');
+                    const pct = ex.targetPapers > 0 ? Math.min(100, Math.round((ex.completedPapers / ex.targetPapers) * 100)) : 0;
+                    return (
+                      <div key={ex.id} className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
+                              <span className="truncate text-[12px] font-semibold text-white/95">{ex.title}</span>
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-white/50">
+                              {[ex.subject, `${ex.examDate} ${ex.examTime}`, ex.location].filter(Boolean).join(' · ')}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="font-mono text-[13px] font-bold tabular-nums" style={{ color: accent }}>
+                              {cd.compact}
+                            </div>
+                            <div className="text-[9px] text-white/45">{cd.sub}</div>
+                          </div>
+                        </div>
+                        {ex.targetPapers > 0 && (
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex justify-between text-[10px] text-white/65">
+                                <span>{en ? `Done ${ex.completedPapers}/${ex.targetPapers}` : `已刷 ${ex.completedPapers}/${ex.targetPapers} ${ex.paperUnit}`}</span>
+                                <span style={{ color: ex.remainingPapers > 0 ? accent : '#34d399' }}>
+                                  {ex.remainingPapers > 0 ? (en ? `${ex.remainingPapers} left` : `剩 ${ex.remainingPapers} ${ex.paperUnit}`) : (en ? 'Done' : '完成')}
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: accent }} />
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={examBumpBusyId === ex.id}
+                              onClick={() => void handleBumpIslandExamPaper(ex.id, 1)}
+                              className="shrink-0 rounded-lg bg-white/14 px-2 py-1 text-[10px] font-semibold text-white hover:bg-white/24 disabled:opacity-40"
+                            >
+                              +1 {ex.paperUnit}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : expandedView === 'tasks' ? (
             /* EXPANDED TODAY'S TASKS VIEW (任务安排同步) */
             <div className="flex min-h-0 flex-1 flex-col gap-2.5">
               <div className="flex shrink-0 items-center justify-between gap-2">
@@ -2799,6 +3544,54 @@ export default function FloatTimetablePage() {
               </div>
 
               <div className="jy-island-scroll flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pr-0.5">
+                {/* Multi-Slot Widget Toggles (ClassIsland × boring.notch modular bar) */}
+                <div className="rounded-2xl border border-white/[0.08] bg-white/[0.04] p-2.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[10.5px] font-semibold text-white/85">
+                      <span className="material-icons-round text-[14px] text-sky-400">view_column</span>
+                      <span>{en ? 'Top Bar Modular Slots' : '顶部灵动栏独立组件槽位'}</span>
+                    </span>
+                    <span className="text-[9.5px] text-white/45">
+                      {en ? 'Independent · no overlap' : '独立并排 · 互不抢位'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {([
+                      { key: 'timetable', icon: 'calendar_today', label: en ? 'Timetable' : '课表', color: '#38bdf8' },
+                      { key: 'music', icon: 'music_note', label: en ? 'Music & Lyrics' : '音乐歌词', color: '#fb7185' },
+                      { key: 'tasks', icon: 'task_alt', label: en ? 'Tasks & Timer' : '待办计时', color: '#34d399' },
+                      { key: 'exam', icon: 'event_upcoming', label: en ? 'Exam Track' : '考试追踪', color: '#f43f5e' },
+                      { key: 'focus', icon: 'shield', label: en ? 'Focus' : '专注状态', color: '#818cf8' },
+                      { key: 'alerts', icon: 'notifications', label: en ? 'Alerts' : '实时提醒', color: '#f43f5e' },
+                      { key: 'awake', icon: 'bolt', label: en ? 'Keep Awake' : '防休眠', color: '#fbbf24' },
+                      { key: 'clock', icon: 'schedule', label: en ? 'Clock' : '独立时钟', color: '#a78bfa' },
+                    ] as const).map((slot) => {
+                      const on = widgetPrefs[slot.key];
+                      return (
+                        <button
+                          key={slot.key}
+                          type="button"
+                          onClick={() => toggleWidgetPref(slot.key)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10.5px] font-medium transition-colors ${
+                            on
+                              ? 'border-white/20 bg-white/14 text-white'
+                              : 'border-white/[0.07] bg-white/[0.03] text-white/40 hover:bg-white/[0.08] hover:text-white/75'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="material-icons-round text-[13px]"
+                            style={{ color: on ? slot.color : 'rgba(255,255,255,0.35)' }}
+                          >
+                            {slot.icon}
+                          </span>
+                          <span>{slot.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-3 gap-1.5">
                   {[ 
                     { id: 'ai-quick', icon: 'auto_awesome', color: '#38bdf8', label: en ? 'AI Quick' : 'AI 悬浮快问', onClick: () => void openQuickPreset('ai-quick') },
@@ -3108,7 +3901,7 @@ export default function FloatTimetablePage() {
                           {lyrics.track.title}
                         </div>
                         <div className="truncate text-[10.5px] text-white/55">
-                          {lyrics.track.artist || (en ? 'NetEase Cloud Music' : '网易云音乐')}
+                          {lyrics.track.artist || (lyrics.player === 'kugou' ? (en ? 'Kugou Music' : '酷狗音乐') : (en ? 'NetEase Cloud Music' : '网易云音乐'))}
                           {!lyrics.playing && (en ? ' · Paused' : ' · 已暂停')}
                         </div>
                       </div>

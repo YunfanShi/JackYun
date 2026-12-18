@@ -4,7 +4,7 @@ export type ScopeBucket = 'today' | 'weekly' | 'inbox';
 export type PriorityTier = 'must' | 'should' | 'could';
 export type TaskCategory = 'homework' | 'independent' | 'cue-review' | 'exam' | 'note' | 'preview' | 'other';
 export type TaskStatus = 'todo' | 'in_progress' | 'done' | 'cancelled';
-export type ViewMode = 'list' | 'matrix' | 'schedule' | 'kanban';
+export type ViewMode = 'list' | 'matrix' | 'schedule' | 'kanban' | 'exams';
 export type SmartListKey = 'today' | 'next7' | 'pool' | 'overdue' | 'all' | 'completed';
 export type SortByKey = 'smart' | 'time' | 'duration' | 'deadline';
 
@@ -297,7 +297,7 @@ export const COURSE_ACTIONS_ZH: Array<{
   { key: 'homework', label: '课后作业', minutes: 35, tier: 'must', icon: 'assignment' },
   { key: 'note-cue', label: '笔记整理 & 制卡', minutes: 25, tier: 'should', icon: 'style' },
   { key: 'cue-review', label: '到期 CUE 复习', minutes: 20, tier: 'should', icon: 'psychology' },
-  { key: 'unit-practice', label: '章节专项刷题', minutes: 40, tier: 'must', icon: 'track_changes' },
+  { key: 'unit-practice', label: '章节专项刷题', minutes: 40, tier: 'should', icon: 'track_changes' },
   { key: 'exam', label: '限时模考', minutes: 60, tier: 'should', icon: 'timer' },
   { key: 'preview', label: '下节预习', minutes: 15, tier: 'could', icon: 'menu_book' },
   { key: 'custom', label: '自定义事项', minutes: 30, tier: 'should', icon: 'edit' },
@@ -307,7 +307,7 @@ export const COURSE_ACTIONS_EN: typeof COURSE_ACTIONS_ZH = [
   { key: 'homework', label: 'Homework', minutes: 35, tier: 'must', icon: 'assignment' },
   { key: 'note-cue', label: 'Notes & Cards', minutes: 25, tier: 'should', icon: 'style' },
   { key: 'cue-review', label: 'Due CUE Review', minutes: 20, tier: 'should', icon: 'psychology' },
-  { key: 'unit-practice', label: 'Topic Practice', minutes: 40, tier: 'must', icon: 'track_changes' },
+  { key: 'unit-practice', label: 'Topic Practice', minutes: 40, tier: 'should', icon: 'track_changes' },
   { key: 'exam', label: 'Timed Mock', minutes: 60, tier: 'should', icon: 'timer' },
   { key: 'preview', label: 'Class Preview', minutes: 15, tier: 'could', icon: 'menu_book' },
   { key: 'custom', label: 'Custom Task', minutes: 30, tier: 'should', icon: 'edit' },

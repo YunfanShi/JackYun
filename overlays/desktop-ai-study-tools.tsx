@@ -398,8 +398,8 @@ export function StudyContextPickerModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="jy-modal-in flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md">
+      <div className="jy-glass-modal jy-modal-in flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px]">
         <div className="flex items-center justify-between border-b border-[var(--card-border)] px-5 py-3.5">
           <div>
             <h3 className="text-sm font-semibold text-[var(--foreground)]">
@@ -421,7 +421,7 @@ export function StudyContextPickerModal({
             type="button"
             onClick={() => setTab('cues')}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              tab === 'cues' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+              tab === 'cues' ? 'bg-white text-zinc-950' : 'border border-white/10 text-white/65 hover:text-white'
             }`}
           >
             {isEn ? `CUE Bank (${cues.length})` : `SQLite 错题库 (${cues.length})`}
@@ -430,7 +430,7 @@ export function StudyContextPickerModal({
             type="button"
             onClick={() => setTab('notes')}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              tab === 'notes' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+              tab === 'notes' ? 'bg-white text-zinc-950' : 'border border-white/10 text-white/65 hover:text-white'
             }`}
           >
             {isEn ? `Local Notes (${notes.length})` : `本地 Markdown 笔记 (${notes.length})`}
@@ -439,7 +439,7 @@ export function StudyContextPickerModal({
             type="button"
             onClick={() => setTab('kb')}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              tab === 'kb' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+              tab === 'kb' ? 'bg-white text-zinc-950' : 'border border-white/10 text-white/65 hover:text-white'
             }`}
           >
             {isEn ? `Knowledge Base / PDF (${kbDocs.length})` : `本地知识库 / PDF (${kbDocs.length})`}
@@ -582,7 +582,7 @@ export function StudyContextPickerModal({
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <label className="cursor-pointer rounded-xl bg-[var(--foreground)] px-3 py-1.5 text-xs font-semibold text-[var(--background)]">
+                <label className="cursor-pointer rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90">
                   {importingKb ? (isEn ? 'Indexing…' : '正在解析索引…') : (isEn ? '+ Import PDF / MD / TXT' : '+ 导入 PDF / MD / TXT')}
                   <input
                     type="file"
@@ -691,7 +691,7 @@ export function StudyContextPickerModal({
                                 placeholder={isEn ? 'Category' : '分类'}
                                 className="h-7 w-24 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 text-xs outline-none"
                               />
-                              <button type="button" onClick={() => void handleSaveKbMeta(doc.id)} className="rounded-lg bg-[var(--foreground)] px-2 py-1 text-[10px] font-semibold text-[var(--background)]">
+                              <button type="button" onClick={() => void handleSaveKbMeta(doc.id)} className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-zinc-950">
                                 {isEn ? 'Save' : '保存'}
                               </button>
                               <button type="button" onClick={() => setEditingKbId(null)} className="text-[10px] text-[var(--muted-foreground)]">
@@ -782,7 +782,7 @@ export function StudyContextPickerModal({
           <span className="text-xs text-[var(--muted-foreground)]">
             {isEn ? `${selected.length} item(s) selected` : `当前已选 ${selected.length} 份学习资料`}
           </span>
-          <button type="button" onClick={onClose} className="rounded-xl bg-[var(--foreground)] px-4 py-1.5 text-xs font-semibold text-[var(--background)]">
+          <button type="button" onClick={onClose} className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90">
             {isEn ? 'Done' : '完成选择'}
           </button>
         </div>
@@ -1083,8 +1083,8 @@ export function TodayReviewAssistantModal({
   const totalPlannedMinutes = planTasks.filter((t) => t.checked).reduce((s, t) => s + (Number(t.durationMinutes) || 0), 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="jy-modal-in flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md">
+      <div className="jy-glass-modal jy-modal-in flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px]">
         <div className="flex items-center justify-between border-b border-[var(--card-border)] px-5 py-3.5">
           <div>
             <h3 className="text-sm font-semibold text-[var(--foreground)]">
@@ -1127,7 +1127,7 @@ export function TodayReviewAssistantModal({
                       onClick={() => setAvailableMinutes(mins)}
                       className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${
                         availableMinutes === mins
-                          ? 'bg-[var(--foreground)] text-[var(--background)]'
+                          ? 'bg-white text-zinc-950'
                           : 'border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]'
                       }`}
                     >
@@ -1144,7 +1144,7 @@ export function TodayReviewAssistantModal({
                   type="button"
                   onClick={() => setSubjectFilter('all')}
                   className={`rounded-full px-2.5 py-0.5 text-[11px] ${
-                    subjectFilter === 'all' ? 'bg-[var(--foreground)] font-semibold text-[var(--background)]' : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+                    subjectFilter === 'all' ? 'bg-white font-semibold text-zinc-950' : 'border border-white/10 text-white/65 hover:text-white'
                   }`}
                 >
                   {isEn ? `All (${dueCues.length})` : `全部 (${dueCues.length})`}
@@ -1155,7 +1155,7 @@ export function TodayReviewAssistantModal({
                     type="button"
                     onClick={() => setSubjectFilter(subj)}
                     className={`rounded-full px-2.5 py-0.5 text-[11px] ${
-                      subjectFilter === subj ? 'bg-[var(--foreground)] font-semibold text-[var(--background)]' : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+                      subjectFilter === subj ? 'bg-white font-semibold text-zinc-950' : 'border border-white/10 text-white/65 hover:text-white'
                     }`}
                   >
                     {subj} ({cnt})
@@ -1219,7 +1219,7 @@ export function TodayReviewAssistantModal({
                 type="button"
                 disabled={generating}
                 onClick={() => void handleGeneratePlan(true)}
-                className="rounded-xl bg-[var(--foreground)] px-3.5 py-1.5 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
+                className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90 disabled:opacity-40"
               >
                 {generating
                   ? (isEn ? 'AI Planning…' : 'AI 正在生成复习安排…')
@@ -1675,10 +1675,10 @@ export function SaveOutputPreviewModal({
   const reviewedCount = Object.keys(reviewResults).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md">
       <form
         onSubmit={(e) => void handleConfirmSave(e)}
-        className="jy-modal-in flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-2xl"
+        className="jy-glass-modal jy-modal-in flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)] px-5 py-3.5">
           <div>
@@ -1960,7 +1960,7 @@ export function SaveOutputPreviewModal({
             {savedMsg ? (isEn ? 'Close' : '关闭') : (isEn ? 'Cancel (Do Not Save)' : '取消（不写入）')}
           </button>
           {!savedMsg && (
-            <button type="submit" disabled={saving} className="rounded-xl bg-[var(--foreground)] px-4 py-1.5 text-xs font-semibold text-[var(--background)] disabled:opacity-40">
+            <button type="submit" disabled={saving} className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90 disabled:opacity-40">
               {saving
                 ? (isEn ? 'Saving…' : '正在写入…')
                 : draft.kind === 'cue' && batchMode

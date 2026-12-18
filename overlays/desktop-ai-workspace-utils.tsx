@@ -138,6 +138,8 @@ export interface ConversationSettings {
   enableThinking?: boolean;
   thinkingEffort?: ThinkingEffort;
   historyTurns?: number;
+  companionUrl?: string;
+  companionProvider?: string;
 }
 
 export interface Conversation {
@@ -338,15 +340,15 @@ export const ThinkingStreamBox = memo(function ThinkingStreamBox({
   }, [reasoning, isOpen]);
 
   return (
-    <div className="mb-2.5 overflow-hidden rounded-xl border border-[var(--card-border)] bg-[var(--card)] text-xs text-[var(--muted-foreground)]">
+    <div className="mb-2.5 overflow-hidden rounded-2xl bg-white/[0.045] text-xs text-white/65 ring-1 ring-white/[0.09] backdrop-blur-2xl">
       <button
         type="button"
         onClick={() => setManualOpen((prev) => !(prev !== null ? prev : (isActivelyThinking && !hasAnswerContent)))}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-medium transition-colors hover:bg-[var(--background)]"
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left font-medium transition-colors hover:bg-white/[0.06]"
       >
         <span className="flex items-center gap-2">
           {isActivelyThinking && !hasAnswerContent ? (
-            <span className="h-2 w-2 animate-pulse rounded-full bg-[#4285F4]" />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-sky-400" />
           ) : (
             <span className="material-icons-round text-[14px] opacity-75">psychology</span>
           )}
@@ -367,7 +369,7 @@ export const ThinkingStreamBox = memo(function ThinkingStreamBox({
             const el = e.currentTarget;
             userScrolledUpRef.current = el.scrollHeight - el.scrollTop - el.clientHeight > 28;
           }}
-          className={`min-h-[56px] overflow-y-auto border-t border-[var(--card-border)]/70 bg-[var(--background)] px-3 py-2.5 whitespace-pre-wrap text-[12px] leading-5 text-[var(--muted-foreground)] ${
+          className={`min-h-[56px] overflow-y-auto border-t border-white/[0.08] bg-black/25 px-3.5 py-2.5 whitespace-pre-wrap text-[12px] leading-5 text-white/65 ${
             isActivelyThinking && !hasAnswerContent ? 'max-h-44' : 'max-h-72'
           }`}
         >
@@ -399,4 +401,109 @@ export function downloadTextFile(filename: string, text: string, mime = 'text/ma
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+export type ModelBrand = 'chatgpt' | 'deepseek' | 'gemini' | 'claude' | 'qwen' | 'perplexity' | 'llama' | 'generic';
+
+export function formatCleanModelName(raw?: string): string {
+  if (!raw) return 'AI';
+  return String(raw)
+    .replace(/\s*\(Companion Relay\)\s*/gi, '')
+    .replace(/\s*（插件中转）\s*/g, '')
+    .replace(/\s*\(Relay\)\s*/gi, '')
+    .trim() || 'AI';
+}
+
+export function detectModelBrand(name?: string, providerName?: string): ModelBrand {
+  const s = `${name || ''} ${providerName || ''}`.toLowerCase();
+  if (/chatgpt|openai|\bgpt[\s\-_]?[3456o]|\bo[134][-\s]?(mini|pro|preview)?/.test(s)) return 'chatgpt';
+  if (/deepseek/.test(s)) return 'deepseek';
+  if (/gemini|google/.test(s)) return 'gemini';
+  if (/claude|anthropic|sonnet|opus|haiku/.test(s)) return 'claude';
+  if (/qwen|通义|千问|qwq/.test(s)) return 'qwen';
+  if (/perplexity|sonar/.test(s)) return 'perplexity';
+  if (/llama|meta|mistral|gemma|phi/.test(s)) return 'llama';
+  return 'generic';
+}
+
+export function ModelBrandIcon({
+  name,
+  providerName,
+  size = 'md',
+}: {
+  name?: string;
+  providerName?: string;
+  size?: 'xs' | 'sm' | 'md';
+}) {
+  const brand = detectModelBrand(name, providerName);
+  const boxCls =
+    size === 'xs'
+      ? 'h-4 w-4 rounded-full'
+      : size === 'sm'
+        ? 'h-5 w-5 rounded-full'
+        : 'h-7 w-7 rounded-full';
+  const iconPx = size === 'xs' ? 10 : size === 'sm' ? 12 : 16;
+
+  if (brand === 'chatgpt') {
+    return (
+      <span className={`grid shrink-0 place-items-center bg-[#10a37f]/90 text-white shadow-[0_0_16px_rgba(16,163,127,0.38)] ring-1 ring-white/25 ${boxCls}`}>
+        <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08-4.778 2.758a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z" />
+        </svg>
+      </span>
+    );
+  }
+  if (brand === 'deepseek') {
+    return (
+      <span className={`grid shrink-0 place-items-center bg-[#4D6BFE]/95 text-white shadow-[0_0_16px_rgba(77,107,254,0.45)] ring-1 ring-white/25 ${boxCls}`}>
+        <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M21.5 9.6c-.8-.3-1.7.1-2.2.7-.5.6-.9 1.3-1.4 1.3-.3 0-.5-.3-.6-.7-.5-2.6-2.8-5.1-5.9-5.7-2.2-.4-4.5.3-6.1 1.8-.9.8-1.6 1.9-2 3.1-.5 1.5-.4 3.3.4 4.8 1.2 2.4 3.8 3.9 6.6 3.9 2.4 0 4.6-.9 6.1-2.5.7-.7 1.3-1.6 1.7-2.6.8-.2 1.7-.6 2.4-1.3.8-.7 1.3-1.7 1-2.8zM9.2 12.2a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4z" />
+        </svg>
+      </span>
+    );
+  }
+  if (brand === 'gemini') {
+    return (
+      <span className={`grid shrink-0 place-items-center bg-gradient-to-br from-[#4285F4] via-[#7c3aed] to-[#ec4899] text-white shadow-[0_0_16px_rgba(66,133,244,0.45)] ring-1 ring-white/25 ${boxCls}`}>
+        <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10z" />
+        </svg>
+      </span>
+    );
+  }
+  if (brand === 'claude') {
+    return (
+      <span className={`grid shrink-0 place-items-center bg-[#d97757]/95 text-white shadow-[0_0_16px_rgba(217,119,87,0.42)] ring-1 ring-white/25 ${boxCls}`}>
+        <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
+        </svg>
+      </span>
+    );
+  }
+  if (brand === 'qwen') {
+    return (
+      <span className={`grid shrink-0 place-items-center bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-[0_0_16px_rgba(124,58,237,0.42)] ring-1 ring-white/25 ${boxCls}`}>
+        <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="12 2.5 21 7.7 21 16.3 12 21.5 3 16.3 3 7.7 12 2.5" />
+          <circle cx="12" cy="12" r="2.6" fill="currentColor" />
+        </svg>
+      </span>
+    );
+  }
+  if (brand === 'perplexity') {
+    return (
+      <span className={`grid shrink-0 place-items-center bg-[#1fb8cd]/90 text-white shadow-[0_0_16px_rgba(31,184,205,0.4)] ring-1 ring-white/25 ${boxCls}`}>
+        <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3v18M5 8l7 4 7-4M5 16l7-4 7 4" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className={`grid shrink-0 place-items-center bg-gradient-to-br from-indigo-500/85 via-violet-500/85 to-sky-500/85 text-white shadow-[0_0_16px_rgba(99,102,241,0.4)] ring-1 ring-white/25 ${boxCls}`}>
+      <svg width={iconPx} height={iconPx} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 3l1.9 5.3L19.2 10l-5.3 1.9L12 17.2l-1.9-5.3L4.8 10l5.3-1.7L12 3z" />
+      </svg>
+    </span>
+  );
 }

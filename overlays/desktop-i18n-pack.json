@@ -1,6 +1,9 @@
 {
   "version": 1,
   "zh2en": {
+    "定义用卡片，语文用遮挡，容易混淆的内容用对比表格。": "Flashcards for definitions, cloze for Chinese texts, and tables for comparisons.",
+    "番茄钟、倒计时与重要日期统一管理。": "Pomodoro, countdown timers, and key dates in one place.",
+    "JackYunSchedule · 假日": "JackYunSchedule · Holiday",
     "首页": "Home",
     "工作台": "Workbench",
     "工作台首页": "Workbench Home",
@@ -16650,7 +16653,11 @@
     "时间提醒（弹窗 + 浮窗）": "Reminder (Banner + Island)",
     "不提醒": "No reminder",
     "准时提醒（0m）": "At start time (0m)",
-    "自定义提醒时刻": "Custom reminder time"
+    "自定义提醒时刻": "Custom reminder time",
+    "记录薄弱点": "Log Weak Point",
+    "卡片薄弱点画像（上次漏点 / 卡点）": "Card Weak-Point Profile (Past Misses / Stuck Steps)",
+    "建议改写题干：": "Suggested Rewritten Prompt:",
+    "记忆口诀 / 类比锚点：": "Mnemonic / Analogy Anchor:"
   },
   "en2zh": {
     "Home": "首页",
@@ -32235,6 +32242,10 @@
     "Reminder (Banner + Island)": "时间提醒（弹窗 + 浮窗）",
     "No reminder": "不提醒",
     "At start time (0m)": "准时提醒（0m）",
-    "Custom reminder time": "自定义提醒时刻"
+    "Custom reminder time": "自定义提醒时刻",
+    "Log Weak Point": "记录薄弱点",
+    "Card Weak-Point Profile (Past Misses / Stuck Steps)": "卡片薄弱点画像（上次漏点 / 卡点）",
+    "Suggested Rewritten Prompt:": "建议改写题干：",
+    "Mnemonic / Analogy Anchor:": "记忆口诀 / 类比锚点："
   }
 }

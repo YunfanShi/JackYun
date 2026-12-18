@@ -215,9 +215,9 @@ export default function DesktopAiCanvas({
   };
 
   return (
-    <aside className="flex h-full w-[46%] min-w-[380px] max-w-[760px] shrink-0 flex-col border-l border-[var(--card-border)] bg-[var(--card)] backdrop-blur-xl">
+    <aside className="jy-glass-surface m-2.5 ml-0 flex h-[calc(100%-20px)] w-[46%] min-w-[380px] max-w-[760px] shrink-0 flex-col overflow-hidden rounded-[24px] ring-1 ring-white/[0.1] shadow-[0_24px_60px_rgba(0,0,0,0.5)]">
       {/* Top Canvas Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--card-border)] px-3.5">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] px-3.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#2563eb]/15 text-[#2563eb]">
             <span className="material-icons-round text-[16px]">
@@ -245,8 +245,8 @@ export default function DesktopAiCanvas({
                 onClick={() => setViewMode(mode)}
                 className={`rounded-md px-2 py-1 font-medium transition-colors ${
                   viewMode === mode
-                    ? 'bg-[var(--foreground)] text-[var(--background)]'
-                    : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    ? 'bg-white text-zinc-950 shadow-sm'
+                    : 'text-white/60 hover:text-white'
                 }`}
               >
                 {mode === 'preview' ? (isEn ? 'Preview' : '预览') : mode === 'edit' ? (isEn ? 'Code' : '编辑') : (isEn ? 'Split' : '分屏')}
@@ -286,7 +286,7 @@ export default function DesktopAiCanvas({
       </div>
 
       {/* Version & Quick Actions Subbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--card-border)]/70 bg-[var(--background)] px-3.5 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.025] px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {quickActions.map((act) => (
             <button
@@ -372,14 +372,14 @@ export default function DesktopAiCanvas({
       </div>
 
       {/* Bottom ChatGPT-style Inline AI Edit Bar */}
-      <div className="shrink-0 border-t border-[var(--card-border)] bg-[var(--card)] p-3">
-        {aiError && <div className="mb-1.5 text-[11px] text-rose-500">{aiError}</div>}
+      <div className="shrink-0 border-t border-white/[0.08] bg-black/20 p-3 backdrop-blur-xl">
+        {aiError && <div className="mb-1.5 text-[11px] text-rose-400">{aiError}</div>}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             void runCanvasAiEdit(aiInstruction, `AI: ${aiInstruction.slice(0, 12)}`);
           }}
-          className="flex items-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 focus-within:border-[#2563eb]/50"
+          className="flex items-center gap-2 rounded-full bg-white/[0.06] px-3.5 py-1.5 ring-1 ring-white/[0.11] focus-within:ring-sky-400/50"
         >
           <span className="material-icons-round text-base text-[#2563eb]">auto_awesome</span>
           <input

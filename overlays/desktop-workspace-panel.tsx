@@ -5,6 +5,22 @@ import { isBackupableLegacyKey } from '@/lib/backup/pages';
 import { useLanguage } from '@/components/language-provider';
 
 type Snapshot = { id: string; createdAt: string; cueCount: number };
+type TimeMachineSnapshot = {
+  id: string;
+  fileName: string;
+  dateKey: string;
+  createdAt: string;
+  reason: 'daily-auto' | 'manual' | 'pre-restore' | string;
+  cueCount: number;
+  aiChatCount: number;
+  timetableCount?: number;
+  sizeBytes: number;
+};
+type TimeMachineState = {
+  dir: string;
+  retentionDays: number;
+  snapshots: TimeMachineSnapshot[];
+};
 type ImportPreview = {
   valid: boolean;
   sourceKind: string;
@@ -53,6 +69,8 @@ export default function DesktopWorkspacePanel() {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [timeMachine, setTimeMachine] = useState<TimeMachineState | null>(null);
+  const [confirmRestoreId, setConfirmRestoreId] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
@@ -61,8 +79,52 @@ export default function DesktopWorkspacePanel() {
   const [pageDataCount, setPageDataCount] = useState(0);
 
   const refresh = useCallback(async () => {
-    setSnapshots(await call<Snapshot[]>('/__desktop/cue-images', { action: 'workspace-list' }));
+    const [wsList, tmState] = await Promise.all([
+      call<Snapshot[]>('/__desktop/cue-images', { action: 'workspace-list' }).catch(() => []),
+      call<TimeMachineState>('/__desktop/v1/storage', { action: 'list-time-machine' }).catch(() => null),
+    ]);
+    setSnapshots(wsList);
+    if (tmState) setTimeMachine(tmState);
   }, []);
+
+  async function createTimeMachineNow() {
+    setBusy(true);
+    setMessage('');
+    try {
+      await flushLocalWrites();
+      const created = await call<TimeMachineSnapshot>('/__desktop/v1/storage', { action: 'create-time-machine', reason: 'manual' });
+      await refresh();
+      setMessage(isEn
+        ? `Time Machine snapshot created (${created.cueCount} CUEs · ${created.aiChatCount} AI chats).`
+        : `已创建时光机快照（${created.cueCount} 条 CUE · ${created.aiChatCount} 段 AI 对话）。`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Time Machine backup failed' : '时光机快照失败'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreTimeMachine(id: string) {
+    setBusy(true);
+    setMessage('');
+    try {
+      const context = await captureRepositoryContext();
+      await flushLocalWrites();
+      context.assertCurrent();
+      const currentLearningRaw = workspaceStorage.getItem('jackyun_schedule_control_v1') || '';
+      await call('/__desktop/v1/storage', { action: 'restore-time-machine', id, currentLearningRaw });
+      setConfirmRestoreId('');
+      await refresh();
+      setMessage(isEn
+        ? `Restored snapshot ${id} (a safety backup was saved first). Reloading…`
+        : `已回滚到时光机快照 ${id}（已先自动留存恢复前安全点），正在刷新页面…`);
+      setTimeout(() => window.location.reload(), 900);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : (isEn ? 'Restore failed' : '回滚失败'));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     void refresh().catch(() => {});
@@ -345,6 +407,102 @@ export default function DesktopWorkspacePanel() {
         )}
 
         {message && <p role="status" className="mt-3 text-xs text-[var(--foreground)]">{message}</p>}
+      </div>
+
+      {/* Local Time Machine (Daily Rolling Auto Snapshots) */}
+      <div className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[var(--foreground)]">
+              {isEn ? 'Local Time Machine (Daily Auto-Backup)' : '本机时光机（每日自动滚动快照）'}
+            </h3>
+            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+              {isEn
+                ? `Silently snapshots SQLite CUEs, AI chats, timetable & focus rules on first launch each day · Keeps last ${timeMachine?.retentionDays ?? 14} snapshots.`
+                : `每天首次启动静默热备 CUE、AI 对话、课表与专注规则，自动轮转保留最近 ${timeMachine?.retentionDays ?? 14} 份，一键安全回滚。`}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void createTimeMachineNow()}
+            className="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:opacity-90 disabled:opacity-50"
+          >
+            {isEn ? 'Snapshot Now' : '立即留存快照'}
+          </button>
+        </div>
+
+        {timeMachine && timeMachine.snapshots.length > 0 ? (
+          <div className="mt-3 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+            {timeMachine.snapshots.map((snap) => {
+              const kb = Math.max(1, Math.round(snap.sizeBytes / 1024));
+              const sizeLabel = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+              const reasonLabel =
+                snap.reason === 'daily-auto'
+                  ? (isEn ? 'Daily Auto' : '每日自动')
+                  : snap.reason === 'pre-restore'
+                    ? (isEn ? 'Pre-Restore' : '回滚前保护')
+                    : (isEn ? 'Manual' : '手动快照');
+              const isConfirming = confirmRestoreId === snap.id;
+              return (
+                <div
+                  key={snap.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-[var(--foreground)]">{snap.dateKey}</span>
+                      <span className="rounded-full bg-[var(--background)] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                        {reasonLabel}
+                      </span>
+                      <span className="text-[11px] text-[var(--muted-foreground)]">{sizeLabel}</span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                      {isEn
+                        ? `${snap.cueCount} CUEs · ${snap.aiChatCount} AI chats · ${new Date(snap.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                        : `${snap.cueCount} 条 CUE · ${snap.aiChatCount} 段 AI 对话 · ${new Date(snap.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void restoreTimeMachine(snap.id)}
+                          className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                        >
+                          {isEn ? 'Confirm Rollback' : '确认回滚'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmRestoreId('')}
+                          className="rounded-md border border-[var(--card-border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)]"
+                        >
+                          {isEn ? 'Cancel' : '取消'}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmRestoreId(snap.id)}
+                        className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] hover:opacity-85 disabled:opacity-50"
+                      >
+                        {isEn ? 'Rollback' : '一键回滚'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="mt-3 text-xs text-[var(--muted-foreground)]">
+            {isEn ? 'No Time Machine snapshots yet. One will be created automatically on startup or click "Snapshot Now".' : '暂无时光机快照，将在每日首次启动后自动生成，或点击上方「立即留存快照」。'}
+          </p>
+        )}
       </div>
     </div>
   );

@@ -473,7 +473,7 @@ export default function NotesVaultPage() {
   const readingMinutes = useMemo(() => Math.max(1, Math.ceil(content.replace(/\s+/g, '').length / 320)), [content]);
 
   return (
-    <div className="jy-fade-up mx-auto flex h-[calc(100dvh-7.2rem)] min-h-[640px] max-w-[1680px] overflow-hidden rounded-[22px] border border-[var(--card-border)] bg-[var(--background)]">
+    <div className="jy-fade-up mx-auto flex h-[calc(100dvh-7.2rem)] min-h-[640px] max-w-[1680px] overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--card)] backdrop-blur-2xl">
       {/* Left Rail: Obsidian-style Vault Explorer */}
       <aside className="flex w-72 shrink-0 flex-col gap-2.5 border-r border-[var(--card-border)] bg-[var(--card)] p-3">
         <div className="flex items-center justify-between">

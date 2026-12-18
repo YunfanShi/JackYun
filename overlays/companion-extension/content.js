@@ -546,7 +546,10 @@
     if (!model) return { ok: true, selected: '' };
     const result = await listWebModels(true);
     const normalizedModel = model.toLocaleLowerCase().replace(/\s+/g, ' ');
-    const option = result.options.find((element) => modelLabel(element).toLocaleLowerCase().replace(/\s+/g, ' ') === normalizedModel);
+    const option =
+      result.options.find((element) => modelLabel(element).toLocaleLowerCase().replace(/\s+/g, ' ') === normalizedModel) ||
+      result.options.find((element) => modelLabel(element).toLocaleLowerCase().replace(/\s+/g, ' ').includes(normalizedModel)) ||
+      result.options.find((element) => normalizedModel.includes(modelLabel(element).toLocaleLowerCase().replace(/\s+/g, ' ')));
     if (!option) {
       if (pickerOpen(result.trigger)) result.trigger.click();
       throw new Error(`当前账号没有模型“${model}”`);
@@ -555,6 +558,72 @@
     else if (pickerOpen(result.trigger)) result.trigger.click();
     await new Promise((resolve) => setTimeout(resolve, 180));
     return { ok: true, selected: model };
+  }
+
+  async function selectWebThinkingEffort(requestedEffort) {
+    const effort = String(requestedEffort || '').trim().toLowerCase();
+    if (!['off', 'low', 'medium', 'high'].includes(effort)) return { ok: true, skipped: true };
+    const wantThinking = effort !== 'off';
+
+    // DeepSeek: toggle DeepThink (R1) / 深度思考 pill
+    if (host === 'chat.deepseek.com') {
+      const btn = [...document.querySelectorAll('button, [role="button"]')].find((el) =>
+        visible(el) && /(deepthink|深度思考|r1)/i.test(`${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`)
+      );
+      if (btn) {
+        const active = btn.getAttribute('aria-pressed') === 'true' || btn.getAttribute('data-active') === 'true' || /active|selected|checked|rgb\(77,\s*107,\s*254\)/i.test(`${btn.className || ''} ${getComputedStyle(btn).color || ''}`);
+        if (wantThinking !== active) btn.click();
+        await new Promise((r) => setTimeout(r, 120));
+        return { ok: true, effort };
+      }
+      return { ok: true, skipped: true };
+    }
+
+    // Claude: toggle Extended thinking button if present
+    if (host === 'claude.ai') {
+      const btn = [...document.querySelectorAll('button, [role="button"]')].find((el) =>
+        visible(el) && /(extended thinking|thinking|深度思考)/i.test(`${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`)
+      );
+      if (btn) {
+        const active = btn.getAttribute('aria-pressed') === 'true' || btn.getAttribute('data-state') === 'on' || btn.getAttribute('aria-checked') === 'true';
+        if (wantThinking !== active) btn.click();
+        await new Promise((r) => setTimeout(r, 120));
+        return { ok: true, effort };
+      }
+      return { ok: true, skipped: true };
+    }
+
+    // ChatGPT: try composer thinking/effort pill or slider if visible
+    if (host === 'chatgpt.com') {
+      const targetWords =
+        effort === 'off'
+          ? /(instant|off|fast|极速)/i
+          : effort === 'low'
+            ? /(low|light|standard|轻度)/i
+            : effort === 'medium'
+              ? /(medium|standard|balanced|中度)/i
+              : /(high|extended|heavy|pro|深度)/i;
+      const trigger = [...document.querySelectorAll('button, [role="button"]')].find((el) =>
+        visible(el) && el.closest('form') && /(instant|thinking|light|standard|extended|heavy|low|medium|high|思考)/i.test(`${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`)
+      );
+      if (trigger) {
+        if (!targetWords.test(trigger.textContent || '')) {
+          trigger.click();
+          await new Promise((r) => setTimeout(r, 220));
+          const choice = [...document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], button')].find((el) =>
+            visible(el) && el !== trigger && targetWords.test(`${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`)
+          );
+          if (choice) {
+            choice.click();
+            await new Promise((r) => setTimeout(r, 150));
+          } else {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          }
+        }
+        return { ok: true, effort };
+      }
+    }
+    return { ok: true, skipped: true };
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -577,6 +646,10 @@
     }
     if (message.type === 'AI_SELECT_MODEL') {
       selectWebModel(message.model).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message || String(error) }));
+      return true;
+    }
+    if (message.type === 'AI_SELECT_THINKING') {
+      selectWebThinkingEffort(message.effort).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message || String(error) }));
       return true;
     }
     if (message.type === 'AI_READ_RESPONSE') {
@@ -933,10 +1006,16 @@
     }
   }
 
+  let cueHudBusyTimer = 0;
+
   function setCueHudBusy(busy) {
     cueHudBusy = busy;
+    if (!busy && cueHudBusyTimer) {
+      clearTimeout(cueHudBusyTimer);
+      cueHudBusyTimer = 0;
+    }
     if (!cueHudShadow) return;
-    cueHudShadow.querySelectorAll('[data-rate], [data-nav]').forEach((el) => {
+    cueHudShadow.querySelectorAll('[data-rate], [data-nav], [data-send-current]').forEach((el) => {
       el.disabled = busy;
     });
   }
@@ -945,12 +1024,20 @@
     if (cueHudBusy) return;
     if (expectNextQuestion) {
       setCueHudBusy(true);
-      showCuePrivacyCurtain('正在切换下一题…', '已先遮挡屏幕防止剧透，等待桌面端推送新题并由 ChatGPT 提问');
-      window.setTimeout(() => {
+      const isSendCurrent = payload?.type === 'send-current';
+      showCuePrivacyCurtain(
+        isSendCurrent ? '正在发送本题给 ChatGPT…' : '正在切换下一题…',
+        isSendCurrent
+          ? '已先遮挡参考答案与得分点，等 ChatGPT 拆解题意后自动显示'
+          : '已先遮挡屏幕防止剧透，等待桌面端推送新题并由 ChatGPT 提问',
+      );
+      clearTimeout(cueHudBusyTimer);
+      cueHudBusyTimer = window.setTimeout(() => {
         // Safety release in case Desktop is already at the last card or offline
         if (cueHudBusy) {
           setCueHudBusy(false);
           hideCuePrivacyCurtain();
+          setCueHudToast('推送超时未收到响应，请确认 JackYun Desktop 处于 CUE 学习页后重试');
         }
       }, 10_000);
     }
@@ -1057,6 +1144,12 @@
         .btn.send-cur { background: rgba(37, 99, 235, 0.1); border-color: rgba(37, 99, 235, 0.28); color: #1d4ed8; }
         .btn.send-cur:hover:not(:disabled) { background: rgba(37, 99, 235, 0.18); }
         .btn.chip { padding: 3.5px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 550; }
+        .btn.suggested { box-shadow: 0 0 0 2px #10b981, 0 0 12px rgba(16, 185, 129, 0.45); position: relative; }
+        .btn.suggested::after { content: 'AI'; position: absolute; top: -6px; right: -4px; font-size: 8px; font-weight: 800; padding: 0.5px 3.5px; border-radius: 999px; background: #10b981; color: #fff; }
+        .upgrade-row { display: none; }
+        .upgrade-row.show { display: flex; }
+        .btn.upgrade-pts-btn { width: 100%; background: rgba(139, 92, 246, 0.14); border-color: rgba(139, 92, 246, 0.36); color: #6d28d9; font-size: 10.5px; }
+        .btn.upgrade-pts-btn:hover:not(:disabled) { background: rgba(139, 92, 246, 0.24); }
         .toast { display: none; padding: 5px 8px; border-radius: 8px; background: rgba(16, 185, 129, 0.12); color: #065f46; border: 1px solid rgba(16, 185, 129, 0.28); font-size: 10.5px; font-weight: 600; }
         .toast.show { display: block; }
 
@@ -1077,6 +1170,7 @@
         .wrap.dark .btn.r4 { border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
         .wrap.dark .btn.confirm-send-btn { background: #10b981; border-color: #34d399; color: #052e16; }
         .wrap.dark .btn.send-cur { background: rgba(59, 130, 246, 0.2); border-color: rgba(59, 130, 246, 0.4); color: #93c5fd; }
+        .wrap.dark .btn.upgrade-pts-btn { background: rgba(139, 92, 246, 0.22); border-color: rgba(167, 139, 250, 0.42); color: #ddd6fe; }
         .wrap.dark .toast { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.32); }
       </style>
       <section class="wrap" role="region" aria-label="JackYun CUE 联动">
@@ -1107,9 +1201,12 @@
             <button type="button" class="btn send-cur" data-send-current="1">发本题给 AI</button>
           </div>
           <div class="chips">
-            <button type="button" class="btn chip" data-followup="grade">对照批改</button>
+            <button type="button" class="btn chip" data-followup="grade">实质批改</button>
             <button type="button" class="btn chip" data-followup="example">通俗例子</button>
             <button type="button" class="btn chip" data-followup="pitfall">易错点</button>
+          </div>
+          <div class="upgrade-row">
+            <button type="button" class="btn upgrade-pts-btn"></button>
           </div>
           <div class="toast" role="status"></div>
         </div>
@@ -1196,7 +1293,7 @@
       );
     });
     const followups = {
-      grade: '请严格对照这道 CUE 的参考答案和 Marking Points，逐条指出我刚才说对了哪些、漏了哪些得分点，并用最简洁的话帮我补齐。',
+      grade: '请先按【学科考纲真实标准】实质评判我刚才的作答/语音口述（不要因为原卡得分点写得水就放水，也不要因为换了同义说法就判错），逐条指出答对、部分答对和漏掉的逻辑，并明确区分我是「独立答对」还是「经提示后才答对」（提示后才答出则最高建议「模糊(2)」）。末尾请务必附上：\n【建议自评】忘了(1) / 模糊(2) / 想起(3) / 秒过(4)\n若发现原卡得分点太简略或有遗漏，请再附：\n【建议升级得分点】\n- 精炼采分点1\n- 精炼采分点2',
       example: '这道题还是有点抽象，请举一个最直观的具体算式或生活类比（不要太长），帮我瞬间理解它在问什么。',
       pitfall: '请告诉我考场遇到这道 CUE 时最容易踩的 1–2 个坑，以及怎么一眼识别该用这个方法。',
     };
@@ -1209,7 +1306,83 @@
         }
       });
     });
+    cueHudShadow.querySelector('.upgrade-pts-btn')?.addEventListener('click', () => {
+      if (!cueHudUpgradedPoints.length || !cueHudState?.cueId) return;
+      const pts = [...cueHudUpgradedPoints];
+      cueHudUpgradedPoints = [];
+      renderCueHudAiSuggestions();
+      sendCueHudCommand(
+        { type: 'upgrade-points', cueId: cueHudState.cueId, markingPoints: pts },
+        `已回传 ${pts.length} 条精炼得分点到桌面端！`,
+        false,
+      );
+    });
     (document.documentElement || document.body).appendChild(cueHudHost);
+  }
+
+  let cueHudSuggestedGrade = 0;
+  let cueHudUpgradedPoints = [];
+  let cueHudLastScannedReply = '';
+
+  function renderCueHudAiSuggestions() {
+    if (!cueHudShadow) return;
+    cueHudShadow.querySelectorAll('[data-rate]').forEach((btn) => {
+      const g = Number(btn.getAttribute('data-grade'));
+      btn.classList.toggle('suggested', cueHudSuggestedGrade > 0 && g === cueHudSuggestedGrade);
+    });
+    const row = cueHudShadow.querySelector('.upgrade-row');
+    const upBtn = cueHudShadow.querySelector('.upgrade-pts-btn');
+    if (row && upBtn) {
+      if (cueHudUpgradedPoints.length > 0) {
+        upBtn.textContent = `✨ 一键升级本卡得分点（${cueHudUpgradedPoints.length} 条）`;
+        row.classList.add('show');
+      } else {
+        row.classList.remove('show');
+      }
+    }
+  }
+
+  function scanChatGptCueFeedback() {
+    if (host !== 'chatgpt.com' || !cueHudShadow || !cueHudState?.active) return;
+    const responses = assistantResponses();
+    const latest = responses.at(-1);
+    if (!latest) return;
+    const text = cleanElementText(latest);
+    if (!text || text === cueHudLastScannedReply) return;
+    cueHudLastScannedReply = text;
+
+    // 1. Parse 【建议自评】... (1/2/3/4 or 忘了/模糊/想起/秒过)
+    let nextGrade = 0;
+    const gradeMatch = text.match(/【\s*建议自评\s*】[^\n]{0,40}/);
+    if (gradeMatch) {
+      const seg = gradeMatch[0];
+      if (/[（(]?\s*1\s*[)）]?|忘了/.test(seg)) nextGrade = 1;
+      else if (/[（(]?\s*2\s*[)）]?|模糊/.test(seg)) nextGrade = 2;
+      else if (/[（(]?\s*4\s*[)）]?|秒过/.test(seg)) nextGrade = 4;
+      else if (/[（(]?\s*3\s*[)）]?|想起/.test(seg)) nextGrade = 3;
+    }
+    if (nextGrade > 0) cueHudSuggestedGrade = nextGrade;
+
+    // 2. Parse 【建议升级得分点】 bullet lines
+    const upIdx = text.search(/【\s*建议升级得分点\s*】/);
+    if (upIdx >= 0) {
+      const after = text.slice(upIdx).replace(/^【\s*建议升级得分点\s*】[:：\s]*/, '');
+      const lines = after.split(/\r?\n/).map((l) => l.trim());
+      const pts = [];
+      for (const line of lines) {
+        if (!line) { if (pts.length) break; continue; }
+        if (/^【/.test(line)) break;
+        const m = line.match(/^(?:[-•*]|\d+[.)、])\s*(.+)$/);
+        if (m && m[1].trim().length >= 3) {
+          pts.push(m[1].trim().slice(0, 220));
+          if (pts.length >= 6) break;
+        } else if (pts.length) {
+          break;
+        }
+      }
+      if (pts.length > 0) cueHudUpgradedPoints = pts;
+    }
+    renderCueHudAiSuggestions();
   }
 
   function showChatGptCueHud(meta, toast) {
@@ -1221,7 +1394,10 @@
     if (!cueHudShadow) return;
     if (changedCard) {
       cueHudPendingRate = null;
+      cueHudSuggestedGrade = 0;
+      cueHudUpgradedPoints = [];
       renderCueHudPendingRate();
+      renderCueHudAiSuggestions();
     }
     const badge = cueHudShadow.querySelector('.badge');
     if (badge) badge.textContent = `${(Number(meta.index) || 0) + 1}/${Math.max(1, Number(meta.total) || 1)}`;
@@ -1237,6 +1413,7 @@
     const pollBridge = () => {
       if (document.hidden) return;
       try {
+        scanChatGptCueFeedback();
         chrome.runtime.sendMessage({ type: 'CUE_QUIZ_PULL' }).then((resp) => {
           const meta = resp?.result?.sessionMeta;
           if (meta?.active && !cueHudDismissed) {

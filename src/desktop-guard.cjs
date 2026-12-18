@@ -13,7 +13,7 @@ const { handleCompanionCueQuiz } = require('./companion-cue-quiz.cjs');
 const { handleCompanionWebAi } = require('./companion-web-ai.cjs');
 const { handleSqlApi } = require('./sql-api.cjs');
 const { handleLanApi } = require('./lan-sync.cjs');
-const { handleUnifiedStorage } = require('./unified-backup.cjs');
+const { handleUnifiedStorage, ensureDailyTimeMachineBackup } = require('./unified-backup.cjs');
 const { discoverLocalAi } = require('./local-ai-bridge.cjs');
 const {
   handleLocalAiChatRoute,
@@ -43,6 +43,7 @@ const { handleNotesApi, listNotes, writeNote } = require('./notes-api.cjs');
 const { handleTranslateApi } = require('./translate-api.cjs');
 const { handleOfflineStudyApi } = require('./offline-study-api.cjs');
 const { handleLyricsApi } = require('./lyrics-api.cjs');
+const { handleLocalMusicApi } = require('./local-music-api.cjs');
 const { handleSeiueApi, handleSeiueBridgeApi, startSeiueAutoSyncDaemon } = require('./seiue-api.cjs');
 const { handleAlertsApi } = require('./alerts-api.cjs');
 const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
@@ -672,7 +673,7 @@ http.Server.prototype.emit = function (event, ...args) {
     response.end(JSON.stringify({ result: loadDesktopReleasesManifest() }));
     return true;
   }
-  if (url.pathname === '/__desktop/v1/diagnostics') {
+  if (url.pathname === '/__desktop/v1/diagnostics' || url.pathname === '/__desktop/v1/system/diagnostics') {
     handleDiagnostics(request, response);
     return true;
   }
@@ -698,6 +699,10 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (url.pathname === '/__desktop/v1/lyrics') {
     handleLyricsApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/local-music') {
+    handleLocalMusicApi(request, response, url);
     return true;
   }
   if (url.pathname === '/__desktop/v1/seiue' || url.pathname.startsWith('/api/integrations/seiue/')) {
@@ -907,3 +912,15 @@ http.Server.prototype.emit = function (event, ...args) {
 
   return originalEmit.call(this, event, ...args);
 };
+
+// Daily silent Time Machine snapshot (deferred 8s after boot so startup latency is untouched)
+if (process.env.JACKYUN_DESKTOP_DATA_DIR && process.env.NODE_ENV !== 'test') {
+  const tmTimer = setTimeout(() => {
+    try {
+      ensureDailyTimeMachineBackup(process.env.JACKYUN_DESKTOP_DATA_DIR);
+    } catch {
+      // Never crash desktop server on background snapshot error
+    }
+  }, 8000);
+  if (typeof tmTimer.unref === 'function') tmTimer.unref();
+}

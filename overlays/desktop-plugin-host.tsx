@@ -321,7 +321,7 @@ export default function DesktopPluginHost() {
 
     const navCommands: CommandItem[] = [
       { id: 'nav-dash', group: 'nav', title: isEn ? 'Today’s Dashboard' : '今日工作台', subtitle: '/dashboard', icon: 'space_dashboard', shortcut: '⌘1', keywords: 'dashboard home 首页 工作台', run: closeAnd(() => router.push('/dashboard')) },
-      { id: 'nav-ai', group: 'nav', title: 'JackYun AI Studio', subtitle: '/ai', icon: 'auto_awesome', shortcut: '⌘2', keywords: 'ai chat llm whisper agent 模型 对话', run: closeAnd(() => router.push('/ai')) },
+      { id: 'nav-ai', group: 'nav', title: 'JackYunAI', subtitle: '/ai', icon: 'auto_awesome', shortcut: '⌘2', keywords: 'ai chat llm whisper agent 模型 对话', run: closeAnd(() => router.push('/ai')) },
       { id: 'nav-focus', group: 'nav', title: isEn ? 'Timetable & Focus Center' : '课表与专注中心', subtitle: '/focus', icon: 'shield', shortcut: '⌘3', keywords: 'focus timetable schedule 课表 专注', run: closeAnd(() => router.push('/focus')) },
       { id: 'nav-schedule', group: 'nav', title: isEn ? 'Schedule & CUE Bank' : '日程与 CUE 错题库', subtitle: '/schedule', icon: 'tune', shortcut: '⌘4', keywords: 'schedule cue review 错题 复习 日程', run: closeAnd(() => router.push('/schedule')) },
       { id: 'nav-plugins', group: 'nav', title: isEn ? 'Plugin Platform' : '插件与微内核中心', subtitle: '/plugins', icon: 'extension', shortcut: '⌘5', keywords: 'plugins extension 插件 扩展', run: closeAnd(() => router.push('/plugins')) },

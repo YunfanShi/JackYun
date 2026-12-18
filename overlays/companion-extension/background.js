@@ -57,7 +57,31 @@ const ADBLOCK_ALLOW_RULE_START = 200000;
 const ADBLOCK_SESSION_ALLOW_RULE_START = 205000;
 const ADBLOCK_TEMP_ALLOW_KEY = 'adblockTempAllow';
 const ADBLOCK_RESOURCE_TYPES = ['sub_frame', 'script', 'image', 'stylesheet', 'object', 'xmlhttprequest', 'ping', 'media', 'font', 'websocket', 'other'];
-const DESKTOP_LOCAL_BASE = 'http://127.0.0.1:45817/__desktop/v1';
+let DESKTOP_LOCAL_BASE = 'http://127.0.0.1:45817/__desktop/v1';
+const DESKTOP_PORT_CANDIDATES = [45817, 45818, 45819, 45820, 45821, 45822, 45823, 45824, 45825];
+let desktopPortProbeAt = 0;
+
+async function discoverDesktopLocalBase(force = false) {
+  const now = Date.now();
+  if (!force && now - desktopPortProbeAt < 8000) return DESKTOP_LOCAL_BASE;
+  desktopPortProbeAt = now;
+  for (const port of DESKTOP_PORT_CANDIDATES) {
+    const candidate = `http://127.0.0.1:${port}/__desktop/v1`;
+    try {
+      const res = await fetch(`${candidate}/companion/overview`, {
+        method: 'GET',
+        headers: { 'X-JackYun-Companion': VERSION },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(700),
+      });
+      if (res.ok) {
+        DESKTOP_LOCAL_BASE = candidate;
+        return candidate;
+      }
+    } catch { /* try next fallback port */ }
+  }
+  return DESKTOP_LOCAL_BASE;
+}
 
 const local = {
   async get(keys) { return chrome.storage.local.get(keys); },
@@ -601,9 +625,26 @@ async function sendPromptToAiWebsite(payload, portalTabId) {
     }
   } else if (conversationMode === 'selected') {
     destination = providerConversationUrl(provider, payload?.conversationUrl);
-    if (!isConversationUrl(provider, destination)) throw new Error('所选标签页不是有效对话，请重新识别并选择');
-    tab = matches.find((item) => item.url === destination) || null;
-    continuesConversation = true;
+    if (!isConversationUrl(provider, destination)) {
+      destination = target.href;
+    } else {
+      tab = matches.find((item) => item.url && providerConversationUrl(provider, item.url) === destination) || null;
+      if (!tab && matches.length > 0) {
+        tab = [...matches].sort((a, b) => Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0))[0];
+        if (tab?.id) await chrome.tabs.update(tab.id, { url: destination, active: true });
+      }
+      continuesConversation = true;
+    }
+  } else if (conversationMode === 'new') {
+    // Reuse an existing blank new-chat tab on this provider if available, otherwise navigate or open fresh
+    const blankTab = matches.find((item) => item.url && !isConversationUrl(provider, item.url)) || null;
+    if (blankTab?.id) {
+      tab = blankTab;
+      await chrome.tabs.update(tab.id, { url: target.href, active: true });
+    } else if (matches.length > 0) {
+      tab = [...matches].sort((a, b) => Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0))[0];
+      if (tab?.id) await chrome.tabs.update(tab.id, { url: target.href, active: true });
+    }
   } else if (conversationMode === 'recent') {
     tab = [...matches].filter((item) => item.url && isConversationUrl(provider, item.url)).sort((left, right) => Number(right.lastAccessed || 0) - Number(left.lastAccessed || 0))[0] || null;
     if (tab?.url) { destination = providerConversationUrl(provider, tab.url); continuesConversation = true; }
@@ -619,8 +660,13 @@ async function sendPromptToAiWebsite(payload, portalTabId) {
   await notifyAiStatus(portalTabId, payload, 'opening', 'AI 网站已连接，正在准备自动处理…');
   if (String(payload?.model || '').trim()) {
     await notifyAiStatus(portalTabId, payload, 'filling', `正在切换到模型“${String(payload.model).slice(0, 80)}”…`);
-    const switched = await chrome.tabs.sendMessage(tab.id, { type: 'AI_SELECT_MODEL', model: String(payload.model) });
-    if (!switched?.ok) throw new Error(switched?.error || '模型切换失败');
+    const switched = await chrome.tabs.sendMessage(tab.id, { type: 'AI_SELECT_MODEL', model: String(payload.model) }).catch((err) => ({ ok: false, error: err?.message }));
+    if (!switched?.ok) {
+      await notifyAiStatus(portalTabId, payload, 'filling', `未匹配到子模型“${String(payload.model).slice(0, 40)}”，将使用当前网页默认模型继续…`);
+    }
+  }
+  if (String(payload?.thinkingEffort || '').trim()) {
+    await chrome.tabs.sendMessage(tab.id, { type: 'AI_SELECT_THINKING', effort: String(payload.thinkingEffort) }).catch(() => {});
   }
   await notifyAiStatus(portalTabId, payload, 'filling', continuesConversation ? `已进入对话“${String(tab.title || provider).slice(0, 60)}”，正在继续上下文…` : '新对话已打开，正在填写消息…');
   let lastError = null;
@@ -632,10 +678,17 @@ async function sendPromptToAiWebsite(payload, portalTabId) {
         await betaAiLog('prompt_submitted', { provider, conversationMode, requestId: payload.requestId, tabId: tab.id });
         await notifyAiStatus(portalTabId, payload, 'waiting', '消息已发送，正在等待 AI 完成回复…');
         const reply = await waitForAiReply(tab.id, response.baselineCount, response.baselineText, payload, portalTabId);
-        await betaAiLog('reply_received', { provider, requestId: payload.requestId, tabId: tab.id, replyLength: reply.length });
-        await notifyAiStatus(portalTabId, payload, 'complete', '回复已完整收到，正在返回 JackYun Desktop…', { reply });
+        let finalConversationUrl = '';
+        try {
+          const finalTab = await chrome.tabs.get(tab.id);
+          if (finalTab?.url && isConversationUrl(provider, finalTab.url)) {
+            finalConversationUrl = providerConversationUrl(provider, finalTab.url);
+          }
+        } catch {}
+        await betaAiLog('reply_received', { provider, requestId: payload.requestId, tabId: tab.id, replyLength: reply.length, conversationUrl: finalConversationUrl });
+        await notifyAiStatus(portalTabId, payload, 'complete', '回复已完整收到，正在返回 JackYun Desktop…', { reply, conversationUrl: finalConversationUrl });
         if (portalTabId) await chrome.tabs.update(portalTabId, { active: true }).catch(() => {});
-        return { tabId: tab.id, provider, reply };
+        return { tabId: tab.id, provider, reply, conversationUrl: finalConversationUrl };
       }
       lastError = new Error(response?.error || 'AI 输入框尚未就绪');
     } catch (error) { lastError = error; }
@@ -645,7 +698,6 @@ async function sendPromptToAiWebsite(payload, portalTabId) {
   throw lastError || new Error('无法填写 AI 网页');
 }
 
-const DESKTOP_SEIUE_BRIDGE_BASE = `${DESKTOP_LOCAL_BASE}/seiue`;
 let seiueSyncQueue = Promise.resolve();
 let autoRenewInFlight = false;
 let autoRenewTempTabId = null;
@@ -699,16 +751,25 @@ async function triggerSeiueAutoRenew(schoolSite = 'https://chalk-c3.seiue.com/',
 }
 
 async function fetchDesktopOverview() {
-  try {
-    const res = await fetch(`${DESKTOP_LOCAL_BASE}/companion/overview`, {
-      method: 'GET',
-      headers: { 'X-JackYun-Companion': VERSION },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(3500),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.ok) return data;
-  } catch {}
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(`${DESKTOP_LOCAL_BASE}/companion/overview`, {
+        method: 'GET',
+        headers: { 'X-JackYun-Companion': VERSION },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(3500),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) return data;
+    } catch {
+      if (attempt === 0) {
+        const prev = DESKTOP_LOCAL_BASE;
+        const found = await discoverDesktopLocalBase(true);
+        if (found !== prev) continue;
+      }
+    }
+    break;
+  }
   return null;
 }
 
@@ -813,7 +874,7 @@ async function askDesktopAiAboutPage({ tabId, url, title, selection } = {}) {
 async function syncDesktopBridge({ allowAutoRenew = true, forceRenew = false } = {}) {
   try {
     const [res, overview] = await Promise.all([
-      fetch(`${DESKTOP_SEIUE_BRIDGE_BASE}/bridge-status?source=companion`, {
+      fetch(`${DESKTOP_LOCAL_BASE}/seiue/bridge-status?source=companion`, {
         method: 'GET',
         headers: { 'X-JackYun-Companion': VERSION },
         cache: 'no-store',
@@ -901,7 +962,7 @@ function pushSeiueBundleToDesktop(bundle, force = false) {
     const base = { ...prev, lastSignature: signature, lastCapturedAt: Date.now(), pendingBundle: bundle };
     await local.set({ seiueBridge: base });
     try {
-      const res = await fetch(`${DESKTOP_SEIUE_BRIDGE_BASE}/bridge-sync`, {
+      const res = await fetch(`${DESKTOP_LOCAL_BASE}/seiue/bridge-sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-JackYun-Companion': VERSION },
         body: JSON.stringify({ helperBundle: bundle }),
@@ -1275,7 +1336,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     }
     if (message.type === 'CUE_QUIZ_PULL') return pullCueQuizFromDesktop(sender.tab?.id);
-    if (message.type === 'CUE_QUIZ_COMMAND') return sendCueQuizCommandToDesktop(message.payload || {});
+    if (message.type === 'CUE_QUIZ_COMMAND') return sendCueQuizCommandToDesktop(message.payload || {}, sender.tab?.id);
     if (message.type === 'WEB_AI_PULL') return pullWebAiJobsFromDesktop();
     if (message.type === 'BETA_AI_LOGS') { const stored = await local.get(['betaAiLogs']); return stored.betaAiLogs || []; }
     if (message.type === 'VPN_GET_STATE') return getVpnDiagnosticsState();
@@ -1291,6 +1352,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 /* ================= ChatGPT CUE Quiz Bidirectional Bridge ================= */
 let cueQuizLastHandledSeq = 0;
+let cueQuizServerBootId = '';
 let cueQuizPullInFlight = false;
 
 async function deliverCueQuizToChatGpt(job, preferredTabId) {
@@ -1370,9 +1432,19 @@ async function pullCueQuizFromDesktop(senderTabId) {
     if (!res.ok) return { ok: false };
     const data = await res.json().catch(() => null);
     if (!data || !data.ok) return { ok: false };
+    if (typeof data.serverBootId === 'string' && data.serverBootId && cueQuizServerBootId && data.serverBootId !== cueQuizServerBootId) {
+      cueQuizLastHandledSeq = 0;
+    }
+    if (typeof data.serverBootId === 'string' && data.serverBootId) {
+      cueQuizServerBootId = data.serverBootId;
+    }
     if (data.pendingSend && data.pendingSend.seq > cueQuizLastHandledSeq) {
       cueQuizLastHandledSeq = data.pendingSend.seq;
-      await deliverCueQuizToChatGpt(data.pendingSend, senderTabId);
+      const outcome = await deliverCueQuizToChatGpt(data.pendingSend, senderTabId);
+      if (!outcome.delivered) {
+        // Allow retry if delivery failed transiently while tab was still loading
+        cueQuizLastHandledSeq = Math.max(0, data.pendingSend.seq - 1);
+      }
     }
     return { ok: true, sessionMeta: data.sessionMeta || null };
   } catch {
@@ -1382,7 +1454,7 @@ async function pullCueQuizFromDesktop(senderTabId) {
   }
 }
 
-async function sendCueQuizCommandToDesktop(payload) {
+async function sendCueQuizCommandToDesktop(payload, senderTabId) {
   const res = await fetch(`${DESKTOP_LOCAL_BASE}/companion/cue-quiz/command`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-JackYun-Companion': '1' },
@@ -1390,6 +1462,26 @@ async function sendCueQuizCommandToDesktop(payload) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) throw new Error(data.error || '无法同步指令到 JackYun Desktop');
+  if (typeof data.serverBootId === 'string' && data.serverBootId && cueQuizServerBootId && data.serverBootId !== cueQuizServerBootId) {
+    cueQuizLastHandledSeq = 0;
+  }
+  if (typeof data.serverBootId === 'string' && data.serverBootId) {
+    cueQuizServerBootId = data.serverBootId;
+  }
+  if (data.immediateJob && data.immediateJob.promptText) {
+    cueQuizLastHandledSeq = data.immediateJob.seq;
+    const outcome = await deliverCueQuizToChatGpt(data.immediateJob, senderTabId);
+    if (!outcome.delivered) {
+      cueQuizLastHandledSeq = Math.max(0, data.immediateJob.seq - 1);
+      throw new Error(outcome.error || '发送本题到 ChatGPT 失败，请重试');
+    }
+    return { ...data, delivered: true };
+  }
+  if (payload?.type === 'send-current' || payload?.autoSendNext === true) {
+    for (const delay of [220, 650, 1300, 2400]) {
+      setTimeout(() => { void pullCueQuizFromDesktop(senderTabId); }, delay);
+    }
+  }
   return data;
 }
 
@@ -1407,6 +1499,7 @@ async function postWebAiRelayProgress(requestId, stage, detail, extra = {}) {
         stage,
         detail: String(detail || ''),
         ...(typeof extra.reply === 'string' ? { reply: extra.reply } : {}),
+        ...(typeof extra.conversationUrl === 'string' && extra.conversationUrl ? { conversationUrl: extra.conversationUrl } : {}),
         ...(typeof extra.error === 'string' && extra.error ? { error: extra.error } : {}),
       }),
       signal: AbortSignal.timeout(5000),
@@ -1446,6 +1539,48 @@ async function pullWebAiJobsFromDesktop() {
     });
     if (!res.ok) return { ok: false };
     const data = await res.json().catch(() => null);
+    const syncAction = data?.syncAction;
+    if (syncAction && syncAction.provider && AI_PROVIDER_URLS[syncAction.provider]) {
+      void (async () => {
+        try {
+          const target = new URL(AI_PROVIDER_URLS[syncAction.provider]);
+          const matches = await chrome.tabs.query({ url: `${target.origin}/*` });
+          if (matches.length === 0) return; // Only sync already-open provider tabs silently
+          const destUrl = syncAction.mode === 'open' && syncAction.conversationUrl && isConversationUrl(syncAction.provider, syncAction.conversationUrl)
+            ? providerConversationUrl(syncAction.provider, syncAction.conversationUrl)
+            : target.href;
+          const exact = matches.find((t) => t.url && providerConversationUrl(syncAction.provider, t.url) === destUrl);
+          if (exact?.id) {
+            await chrome.tabs.update(exact.id, { active: false }).catch(() => {});
+            return;
+          }
+          const tab = [...matches].sort((a, b) => Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0))[0];
+          if (tab?.id) {
+            await chrome.tabs.update(tab.id, { url: destUrl }).catch(() => {});
+          }
+        } catch {}
+      })();
+    }
+    const listModelsAction = data?.listModelsAction;
+    if (listModelsAction && listModelsAction.provider && AI_PROVIDER_URLS[listModelsAction.provider]) {
+      void (async () => {
+        try {
+          const target = new URL(AI_PROVIDER_URLS[listModelsAction.provider]);
+          const matches = await chrome.tabs.query({ url: `${target.origin}/*` });
+          const tab = [...matches].sort((a, b) => Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0))[0];
+          if (!tab?.id) return;
+          const resModels = await chrome.tabs.sendMessage(tab.id, { type: 'AI_LIST_MODELS' }).catch(() => null);
+          if (resModels?.ok && Array.isArray(resModels.models)) {
+            await fetch(`${DESKTOP_LOCAL_BASE}/companion/web-ai/models`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-JackYun-Companion': VERSION },
+              body: JSON.stringify({ provider: listModelsAction.provider, models: resModels.models }),
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => {});
+          }
+        } catch {}
+      })();
+    }
     const job = data?.job;
     if (!job || !job.requestId) return { ok: true, job: null };
 

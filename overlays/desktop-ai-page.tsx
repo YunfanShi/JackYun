@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import DesktopAiWorkspace from '@/components/ai/desktop-ai-workspace';
 
 export const metadata: Metadata = {
-  title: 'JackYun AI',
-  description: '本地大模型直连与个人 API 免登录的 JackYun AI 工作台。',
+  title: 'JackYunAI',
+  description: '本地大模型直连与个人 API 免登录。',
 };
 
 export default async function AiPage({

@@ -219,22 +219,37 @@ function findMediaControlBinary() {
   return 'media-control';
 }
 
+const SUPPORTED_BUNDLE_IDS = {
+  netease: ['com.netease.163music'],
+  kugou: ['com.kugou.mac.Music'],
+};
+
+let lastActivePlayer = 'netease';
+let lastActiveBundleId = 'com.netease.163music';
+let lastKnownPlaying = false;
+
+function detectPlayerFromBundleId(bundleId) {
+  if (!bundleId) return 'netease';
+  if (/netease|163music/i.test(bundleId)) return 'netease';
+  if (/kugou|酷狗/i.test(bundleId)) return 'kugou';
+  return null;
+}
+
 function parseMediaControlPayload(data, nowMs = Date.now()) {
   if (!data || typeof data !== 'object') return null;
   const title = typeof data.title === 'string' ? data.title.trim() : '';
   if (!title) return null;
   const bundleId = typeof data.bundleIdentifier === 'string' ? data.bundleIdentifier : '';
-  const isNetease = !bundleId || /netease|163music/i.test(bundleId);
-  if (!isNetease) return null;
+  const player = detectPlayerFromBundleId(bundleId);
+  if (!player) return null;
 
   const artist = typeof data.artist === 'string' ? data.artist.trim() : '';
   const album = typeof data.album === 'string' ? data.album.trim() : '';
   const rawRate = Number(data.playbackRate);
-  const playing =
-    typeof data.playing === 'boolean'
-      ? data.playing
-      : Number.isFinite(rawRate) && rawRate > 0;
-  const playbackRate = playing
+  // Both Kugou (always) and NetEase (occasionally on macOS 26/27 resume) may report
+  // `playing: false` while actively playing with `playbackRate: 1`.
+  let playing = Boolean(data.playing) || (Number.isFinite(rawRate) && rawRate > 0);
+  let playbackRate = playing
     ? (Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1)
     : 0;
 
@@ -275,13 +290,28 @@ function parseMediaControlPayload(data, nowMs = Date.now()) {
     elapsedSec = baseElapsedSec;
   }
 
-  if (durationSec > 0) {
+  // On single-song repeat (especially Kugou Music), macOS MediaRemote often does not reset
+  // `timestampEpochMicros` when the track loops back to 0:00, so extrapolated `elapsedSec`
+  // keeps growing past `durationSec`. Wrap modulo `durationSec` so lyrics loop seamlessly!
+  if (playing && durationSec > 0 && elapsedSec > durationSec) {
+    if (!data.playing && elapsedSec > Math.max(durationSec * 12, 3600)) {
+      // Stale for >1h without any update and `playing: false` -> treat as stopped
+      playing = false;
+      playbackRate = 0;
+      elapsedSec = baseElapsedSec !== null ? Math.min(durationSec, baseElapsedSec) : 0;
+    } else {
+      elapsedSec = elapsedSec % durationSec;
+    }
+  } else if (durationSec > 0) {
     elapsedSec = Math.min(durationSec, elapsedSec);
   }
   elapsedSec = Math.max(0, Number(elapsedSec.toFixed(3)));
 
   return {
     source: 'media-control',
+    player,
+    bundleId: bundleId || (player === 'kugou' ? 'com.kugou.mac.Music' : 'com.netease.163music'),
+    timestampMs: timestampMs || 0,
     running: true,
     playing,
     playbackRate,
@@ -295,30 +325,17 @@ function parseMediaControlPayload(data, nowMs = Date.now()) {
   };
 }
 
-async function queryMediaControl() {
-  const bin = findMediaControlBinary();
-  const stdout = await execFileAsync(bin, ['get', '--no-artwork', '--micros', '--now']);
-  const nowMs = Date.now();
-  if (stdout && stdout.trim() && stdout.trim() !== 'null') {
-    try {
-      const parsed = parseMediaControlPayload(JSON.parse(stdout), nowMs);
-      if (parsed) return parsed;
-    } catch {
-      // Fall through to bundle-specific query.
-    }
-  }
-
-  // Fallback: query NetEase Cloud Music directly even if another app (e.g. browser) took Now Playing focus
-  const neteaseOut = await execFileAsync(bin, [
+async function queryMediaControlByBundle(bin, bundleId) {
+  const out = await execFileAsync(bin, [
     'get',
-    '--bundle-id=com.netease.163music',
+    `--bundle-id=${bundleId}`,
     '--no-artwork',
     '--micros',
     '--now',
   ]);
-  if (!neteaseOut || !neteaseOut.trim() || neteaseOut.trim() === 'null') return null;
+  if (!out || !out.trim() || out.trim() === 'null') return null;
   try {
-    const list = JSON.parse(neteaseOut);
+    const list = JSON.parse(out);
     const entry = Array.isArray(list) ? list[0] : list;
     return parseMediaControlPayload(entry, Date.now());
   } catch {
@@ -326,29 +343,93 @@ async function queryMediaControl() {
   }
 }
 
+function pickBestMediaCandidate(candidates, preferredBundleId = '') {
+  const valid = candidates.filter(Boolean);
+  if (valid.length === 0) return null;
+  // Whichever player is actively playing always wins ("谁在播放谁显示")
+  const playingOnes = valid.filter((c) => c.playing);
+  const pool = playingOnes.length > 0 ? playingOnes : valid;
+  pool.sort((a, b) => {
+    if (b.timestampMs !== a.timestampMs) return b.timestampMs - a.timestampMs;
+    const aPref = preferredBundleId && a.bundleId === preferredBundleId ? 1 : 0;
+    const bPref = preferredBundleId && b.bundleId === preferredBundleId ? 1 : 0;
+    return bPref - aPref;
+  });
+  return pool[0];
+}
+
+async function queryMediaControl() {
+  const bin = findMediaControlBinary();
+  const stdout = await execFileAsync(bin, ['get', '--no-artwork', '--micros', '--now']);
+  if (stdout === null) {
+    // media-control binary is unavailable / failed to execute
+    return { available: false, candidate: null };
+  }
+  const nowMs = Date.now();
+  let primaryCandidate = null;
+  if (stdout.trim() && stdout.trim() !== 'null') {
+    try {
+      primaryCandidate = parseMediaControlPayload(JSON.parse(stdout), nowMs);
+      // Fast path: if system Now Playing is NetEase or Kugou AND actively playing, show it immediately!
+      if (primaryCandidate && primaryCandidate.playing) {
+        return { available: true, candidate: primaryCandidate };
+      }
+    } catch {
+      // Fall through to bundle-specific queries.
+    }
+  }
+
+  // Query both NetEase Cloud Music and Kugou Music in parallel so whichever is playing wins
+  const [neteaseCand, kugouCand] = await Promise.all([
+    queryMediaControlByBundle(bin, SUPPORTED_BUNDLE_IDS.netease[0]),
+    queryMediaControlByBundle(bin, SUPPORTED_BUNDLE_IDS.kugou[0]),
+  ]);
+
+  return {
+    available: true,
+    candidate: pickBestMediaCandidate(
+      [primaryCandidate, neteaseCand, kugouCand],
+      primaryCandidate?.bundleId || '',
+    ),
+  };
+}
+
 async function isNeteaseProcessRunning() {
   const out = await execFileAsync('pgrep', ['-x', 'NeteaseMusic'], 1000);
   return Boolean(out && out.trim());
 }
 
+async function isKugouProcessRunning() {
+  const out = await execFileAsync('pgrep', ['-x', '酷狗音乐'], 1000);
+  return Boolean(out && out.trim());
+}
+
 async function detectNowPlaying() {
-  // 1. Prefer media-control (exact elapsedTime + play/pause state via macOS MediaRemote)
-  const mc = await queryMediaControl();
+  // 1. Prefer media-control (exact elapsedTime + play/pause state via macOS MediaRemote for both NetEase & Kugou)
+  const { available: mcAvailable, candidate: mc } = await queryMediaControl();
   if (mc) {
-    const localHist = readLocalNeteaseHistory();
-    if (localHist && localHist.title.toLowerCase() === mc.title.toLowerCase()) {
-      mc.songId = localHist.songId;
-      if (!mc.artist && localHist.artist) mc.artist = localHist.artist;
-      if (!mc.durationSec && localHist.durationSec) mc.durationSec = localHist.durationSec;
+    lastActivePlayer = mc.player || 'netease';
+    lastActiveBundleId = mc.bundleId || (lastActivePlayer === 'kugou' ? 'com.kugou.mac.Music' : 'com.netease.163music');
+    lastKnownPlaying = Boolean(mc.playing);
+    if (mc.player === 'netease') {
+      const localHist = readLocalNeteaseHistory();
+      if (localHist && localHist.title.toLowerCase() === mc.title.toLowerCase()) {
+        mc.songId = localHist.songId;
+        if (!mc.artist && localHist.artist) mc.artist = localHist.artist;
+        if (!mc.durationSec && localHist.durationSec) mc.durationSec = localHist.durationSec;
+      }
     }
     return mc;
   }
 
-  // 2. Native zero-dependency fallback: check NeteaseMusic process + local history file
-  const running = await isNeteaseProcessRunning();
-  if (!running) {
+  // When media-control IS available and returned neither NetEase nor Kugou, neither app is
+  // currently active in MediaRemote — do NOT fall back to NetEase's stale history file with
+  // fake `playing: true`, otherwise the lyrics pill never disappears when music stops/pauses!
+  if (mcAvailable) {
+    lastKnownPlaying = false;
     return {
-      source: 'none',
+      source: 'media-control-idle',
+      player: '',
       running: false,
       playing: false,
       elapsedSec: 0,
@@ -360,23 +441,49 @@ async function detectNowPlaying() {
     };
   }
 
-  const localHist = readLocalNeteaseHistory();
-  if (localHist) {
+  // 2. Fallback ONLY when media-control CLI is not installed on this machine
+  const [neteaseRunning, kugouRunning] = await Promise.all([
+    isNeteaseProcessRunning(),
+    isKugouProcessRunning(),
+  ]);
+  if (!neteaseRunning && !kugouRunning) {
     return {
-      source: 'netease-history',
-      running: true,
-      playing: true,
+      source: 'none',
+      player: '',
+      running: false,
+      playing: false,
       elapsedSec: 0,
-      durationSec: localHist.durationSec,
-      title: localHist.title,
-      artist: localHist.artist,
-      album: localHist.album,
-      songId: localHist.songId,
+      durationSec: 0,
+      title: '',
+      artist: '',
+      album: '',
+      songId: '',
     };
   }
 
+  if (neteaseRunning) {
+    const localHist = readLocalNeteaseHistory();
+    if (localHist) {
+      lastActivePlayer = 'netease';
+      lastActiveBundleId = 'com.netease.163music';
+      return {
+        source: 'netease-history',
+        player: 'netease',
+        running: true,
+        playing: true,
+        elapsedSec: 0,
+        durationSec: localHist.durationSec,
+        title: localHist.title,
+        artist: localHist.artist,
+        album: localHist.album,
+        songId: localHist.songId,
+      };
+    }
+  }
+
   return {
-    source: 'netease-idle',
+    source: kugouRunning && !neteaseRunning ? 'kugou-idle' : 'netease-idle',
+    player: kugouRunning && !neteaseRunning ? 'kugou' : 'netease',
     running: true,
     playing: false,
     elapsedSec: 0,
@@ -414,30 +521,56 @@ function pickBestNeteaseSong(songs, title, artist, durationSec) {
   if (!Array.isArray(songs) || songs.length === 0) return '';
   const normTitle = String(title || '').trim().toLowerCase();
   const normArtist = String(artist || '').trim().toLowerCase();
+  const artistTokens = normArtist
+    .split(/[\/,&、，]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
   let bestId = '';
   let bestScore = -Infinity;
   for (const song of songs) {
     if (!song || !song.id) continue;
     let score = 0;
     const sName = String(song.name || '').trim().toLowerCase();
-    if (sName === normTitle) score += 60;
+    const exactTitle = sName === normTitle;
+    if (exactTitle) score += 60;
     else if (normTitle && (sName.includes(normTitle) || normTitle.includes(sName))) score += 30;
+    else continue;
+
     const artists = Array.isArray(song.ar) ? song.ar : Array.isArray(song.artists) ? song.artists : [];
     const artistNames = artists.map((a) => String(a?.name || '').toLowerCase()).join(' ');
-    if (normArtist && artistNames.includes(normArtist)) score += 35;
+    const artistMatched =
+      !normArtist ||
+      artistNames.includes(normArtist) ||
+      artistTokens.some((tok) => artistNames.includes(tok));
+    if (normArtist) {
+      if (artistMatched) score += 45;
+      else score -= 45;
+    }
+
     const dtMs = Number(song.dt ?? song.duration ?? 0);
+    let durationClose = false;
     if (durationSec > 0 && Number.isFinite(dtMs) && dtMs > 0) {
       const diff = Math.abs(dtMs / 1000 - durationSec);
-      if (diff <= 3) score += 40;
-      else if (diff <= 10) score += 20;
-      else if (diff > 30) score -= 25;
+      if (diff <= 3) {
+        score += 40;
+        durationClose = true;
+      } else if (diff <= 10) {
+        score += 18;
+      } else if (diff > 25) {
+        score -= 35;
+      }
+    }
+
+    // Never return a totally unrelated song with a different artist when artist is known
+    if (normArtist && !artistMatched && !(exactTitle && durationClose)) {
+      continue;
     }
     if (score > bestScore) {
       bestScore = score;
       bestId = String(song.id);
     }
   }
-  return bestId || (songs[0]?.id ? String(songs[0].id) : '');
+  return bestScore >= 40 ? bestId : '';
 }
 
 async function queryNeteaseSongs(query) {
@@ -584,8 +717,78 @@ function putCache(key, entry) {
   lyricCache.set(key, { ...entry, fetchedAt: Date.now() });
 }
 
-async function fetchLyricsForTrack({ songId, title, artist, durationSec = 0, forceRefresh = false }) {
-  const cacheKey = songId ? `id:${songId}` : `q:${title.toLowerCase()}::${artist.toLowerCase()}`;
+async function fetchFromKugouApi(title, artist = '', durationSec = 0) {
+  if (!title) return null;
+  const durationMs = durationSec > 0 ? Math.round(durationSec * 1000) : '';
+  // Kugou's lyric search API expects `Artist - Title` (not `Title - Artist`)!
+  const keywords = Array.from(
+    new Set(
+      [
+        artist ? `${artist} - ${title}` : '',
+        artist ? `${title} ${artist}` : '',
+        String(title).trim(),
+      ].filter(Boolean),
+    ),
+  );
+
+  let candidates = [];
+  for (const keyword of keywords) {
+    const searchUrl = `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(keyword)}${durationMs ? `&duration=${durationMs}` : ''}`;
+    const searchRes = await fetchJsonWithTimeout(searchUrl, { Referer: 'https://www.kugou.com/' });
+    const list = Array.isArray(searchRes?.candidates) ? searchRes.candidates : [];
+    if (list.length > 0) {
+      candidates = list;
+      break;
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const normTitle = String(title).trim().toLowerCase();
+  const normArtist = String(artist || '').trim().toLowerCase();
+  let best = candidates[0];
+  let bestScore = -Infinity;
+  for (const cand of candidates.slice(0, 6)) {
+    if (!cand?.id || !cand?.accesskey) continue;
+    let score = Number(cand.score) || 0;
+    const sName = String(cand.song || '').trim().toLowerCase();
+    const aName = String(cand.singer || '').trim().toLowerCase();
+    if (sName === normTitle) score += 50;
+    else if (sName.includes(normTitle) || normTitle.includes(sName)) score += 20;
+    if (normArtist && aName.includes(normArtist)) score += 30;
+    if (durationSec > 0 && Number(cand.duration) > 0) {
+      const diff = Math.abs(Number(cand.duration) / 1000 - durationSec);
+      if (diff <= 2.5) score += 45;
+      else if (diff <= 6) score += 20;
+      else if (diff > 12) score -= 45;
+      else if (diff > 8) score -= 20;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  if (!best?.id || !best?.accesskey) return null;
+
+  const dlUrl = `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(best.id)}&accesskey=${encodeURIComponent(best.accesskey)}&fmt=lrc&charset=utf8`;
+  const dlRes = await fetchJsonWithTimeout(dlUrl, { Referer: 'https://www.kugou.com/' });
+  if (!dlRes || typeof dlRes.content !== 'string' || !dlRes.content.trim()) return null;
+  try {
+    const lrcText = Buffer.from(dlRes.content, 'base64').toString('utf8');
+    const lines = parseLrc(lrcText);
+    if (lines.length === 0) return null;
+    return { provider: 'kugou', synced: true, lines };
+  } catch {
+    return null;
+  }
+}
+
+/** @type {Map<string, 'auto' | 'kugou' | 'netease' | 'lrclib'>} */
+const preferredProviderByTrack = new Map();
+
+async function fetchLyricsForTrack({ songId, title, artist, durationSec = 0, player = 'netease', forceRefresh = false }) {
+  const prefKey = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+  const preferred = preferredProviderByTrack.get(prefKey) || 'auto';
+  const cacheKey = `${preferred}:${songId ? `id:${songId}` : `q:${player}:${prefKey}`}`;
   if (!forceRefresh) {
     const cached = lyricCache.get(cacheKey);
     if (cached) {
@@ -593,6 +796,39 @@ async function fetchLyricsForTrack({ songId, title, artist, durationSec = 0, for
       if (Date.now() - cached.fetchedAt < ttl) {
         return cached;
       }
+    }
+  }
+
+  // Honor explicit user-selected lyric provider when requested
+  if (preferred === 'kugou' && title) {
+    const kugou = await fetchFromKugouApi(title, artist, durationSec);
+    if (kugou) {
+      putCache(cacheKey, kugou);
+      return kugou;
+    }
+  } else if (preferred === 'netease' && title) {
+    const resolvedSongId = songId || (await searchNeteaseSongId(title, artist, durationSec));
+    if (resolvedSongId) {
+      const netease = await fetchFromNeteaseApi(resolvedSongId);
+      if (netease) {
+        putCache(cacheKey, netease);
+        return netease;
+      }
+    }
+  } else if (preferred === 'lrclib' && title) {
+    const lrclib = await fetchFromLrclib(title, artist, durationSec);
+    if (lrclib) {
+      putCache(cacheKey, lrclib);
+      return lrclib;
+    }
+  }
+
+  // When Kugou Music is playing, try Kugou Lyric API first (handles Kugou-exclusive tracks seamlessly)
+  if (player === 'kugou' && title) {
+    const kugou = await fetchFromKugouApi(title, artist, durationSec);
+    if (kugou) {
+      putCache(cacheKey, kugou);
+      return kugou;
     }
   }
 
@@ -619,7 +855,16 @@ async function fetchLyricsForTrack({ songId, title, artist, durationSec = 0, for
     }
   }
 
-  // 3. Fallback to open-source LRCLIB (exact + fuzzy search)
+  // 3. Cross-fallback to Kugou Lyric API if NetEase didn't have it
+  if (player !== 'kugou' && title) {
+    const kugouFallback = await fetchFromKugouApi(title, artist, durationSec);
+    if (kugouFallback) {
+      putCache(cacheKey, kugouFallback);
+      return kugouFallback;
+    }
+  }
+
+  // 4. Fallback to open-source LRCLIB (exact + fuzzy search)
   const lrclib = await fetchFromLrclib(title, artist, durationSec);
   if (lrclib) {
     putCache(cacheKey, lrclib);
@@ -639,20 +884,35 @@ async function runPlaybackCommand(command) {
     next: 'next-track',
     prev: 'previous-track',
   };
-  const mcCmd = mcMap[command];
+  let mcCmd = mcMap[command];
   if (!mcCmd) return false;
 
-  const mcBin = findMediaControlBinary();
-  const mcOut = await execFileAsync(mcBin, [mcCmd], 1500);
-  if (mcOut !== null) return true;
+  // Kugou Music's MediaRemote supportedCommands only exposes Play (0), Pause (1),
+  // NextTrack (4), and PreviousTrack (5) — it ignores TogglePlayPause (2)!
+  if (command === 'playpause' && lastActivePlayer === 'kugou') {
+    mcCmd = lastKnownPlaying ? 'pause' : 'play';
+  }
 
-  // AppleScript fallback for NetEase Cloud Music menu shortcuts (Cmd+P / Cmd+Right / Cmd+Left)
+  const mcBin = findMediaControlBinary();
+  // Note: media-control control commands do NOT accept --bundle-id (only `get` does).
+  const mcOut = await execFileAsync(mcBin, [mcCmd], 1500);
+  if (mcOut !== null) {
+    if (mcCmd === 'play') lastKnownPlaying = true;
+    else if (mcCmd === 'pause') lastKnownPlaying = false;
+    else if (mcCmd === 'toggle-play-pause') lastKnownPlaying = !lastKnownPlaying;
+    return true;
+  }
+
+  // AppleScript fallback targeting the currently active music app (Kugou or NetEase)
+  const targetProcess = lastActivePlayer === 'kugou' ? '酷狗音乐' : 'NeteaseMusic';
   const keyScript =
     command === 'playpause' || command === 'play' || command === 'pause'
-      ? 'tell application "System Events" to tell process "NeteaseMusic" to keystroke "p" using command down'
+      ? (lastActivePlayer === 'kugou'
+          ? `tell application "System Events" to tell process "${targetProcess}" to key code 49`
+          : `tell application "System Events" to tell process "${targetProcess}" to keystroke "p" using command down`)
       : command === 'next'
-        ? 'tell application "System Events" to tell process "NeteaseMusic" to key code 124 using command down'
-        : 'tell application "System Events" to tell process "NeteaseMusic" to key code 123 using command down';
+        ? `tell application "System Events" to tell process "${targetProcess}" to key code 124 using command down`
+        : `tell application "System Events" to tell process "${targetProcess}" to key code 123 using command down`;
 
   const osaOut = await execFileAsync('osascript', ['-e', keyScript], 1500);
   return osaOut !== null;
@@ -848,6 +1108,7 @@ async function getLiveLyricsSnapshot() {
       playing: false,
       playbackRate: 0,
       source: nowPlaying.source,
+      player: nowPlaying.player || '',
       syncedTimeline: nowPlaying.source === 'media-control',
       track: null,
       lines: [],
@@ -863,6 +1124,7 @@ async function getLiveLyricsSnapshot() {
     title: nowPlaying.title,
     artist: nowPlaying.artist,
     durationSec: nowPlaying.durationSec,
+    player: nowPlaying.player || 'netease',
   });
 
   const responseNowMs = Date.now();
@@ -886,6 +1148,7 @@ async function getLiveLyricsSnapshot() {
     playing: nowPlaying.playing,
     playbackRate,
     source: nowPlaying.source,
+    player: nowPlaying.player || 'netease',
     provider: lyricData.provider,
     synced: lyricData.synced,
     syncedTimeline: nowPlaying.source === 'media-control',
@@ -903,6 +1166,67 @@ async function getLiveLyricsSnapshot() {
     nextLine: matched.next,
     fetchedAtMs: responseNowMs,
   };
+}
+
+const artworkCache = new Map();
+const MAX_ARTWORK_CACHE = 16;
+
+async function fetchCurrentArtworkDataUrl(bundleId = '') {
+  const bin = findMediaControlBinary();
+  const args = bundleId ? ['get', `--bundle-id=${bundleId}`] : ['get'];
+  const stdout = await execFileAsync(bin, args, 2200);
+  if (!stdout || !stdout.trim() || stdout.trim() === 'null') return '';
+  try {
+    const parsed = JSON.parse(stdout);
+    const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (!entry || typeof entry.artworkData !== 'string' || !entry.artworkData.trim()) return '';
+    const mime = typeof entry.artworkMimeType === 'string' && entry.artworkMimeType.startsWith('image/')
+      ? entry.artworkMimeType
+      : 'image/jpeg';
+    return `data:${mime};base64,${entry.artworkData.trim()}`;
+  } catch {
+    return '';
+  }
+}
+
+async function getCachedArtwork(trackKey, bundleId = '') {
+  if (!trackKey) return '';
+  if (artworkCache.has(trackKey)) return artworkCache.get(trackKey);
+  const dataUrl = await fetchCurrentArtworkDataUrl(bundleId);
+  if (artworkCache.size >= MAX_ARTWORK_CACHE) {
+    const oldest = artworkCache.keys().next().value;
+    if (oldest !== undefined) artworkCache.delete(oldest);
+  }
+  artworkCache.set(trackKey, dataUrl);
+  return dataUrl;
+}
+
+async function seekPlayback(positionSec) {
+  const pos = Number(positionSec);
+  if (!Number.isFinite(pos) || pos < 0) return false;
+  const bin = findMediaControlBinary();
+  const out = await execFileAsync(bin, ['seek', pos.toFixed(2)], 1500);
+  return out !== null;
+}
+
+async function getSystemVolume() {
+  const out = await execFileAsync('osascript', ['-e', 'output volume of (get volume settings)'], 1000);
+  const num = Number(String(out || '').trim());
+  return Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : null;
+}
+
+async function setSystemVolume(level) {
+  const num = Math.max(0, Math.min(100, Math.round(Number(level))));
+  if (!Number.isFinite(num)) return false;
+  const out = await execFileAsync('osascript', ['-e', `set volume output volume ${num}`], 1000);
+  return out !== null;
+}
+
+async function openMusicApp(player) {
+  const appName = player === 'kugou' ? '酷狗音乐' : player === 'netease' ? 'NeteaseMusic' : '';
+  if (!appName) return false;
+  const out = await execFileAsync('open', ['-a', appName], 2000);
+  return out !== null;
 }
 
 function handleLyricsApi(request, response) {
@@ -928,6 +1252,28 @@ function handleLyricsApi(request, response) {
           const ok = await runPlaybackCommand(String(body.command || ''));
           return sendJson(response, 200, { result: { ok } });
         }
+        if (body.action === 'seek') {
+          const ok = await seekPlayback(body.positionSec);
+          return sendJson(response, 200, { result: { ok } });
+        }
+        if (body.action === 'get-volume') {
+          const volume = await getSystemVolume();
+          return sendJson(response, 200, { result: { volume } });
+        }
+        if (body.action === 'set-volume') {
+          const ok = await setSystemVolume(body.volume);
+          return sendJson(response, 200, { result: { ok } });
+        }
+        if (body.action === 'open-app') {
+          const ok = await openMusicApp(String(body.player || ''));
+          return sendJson(response, 200, { result: { ok } });
+        }
+        if (body.action === 'get-artwork') {
+          const key = String(body.trackKey || '').trim();
+          const bundleId = body.player === 'kugou' ? 'com.kugou.mac.Music' : body.player === 'netease' ? 'com.netease.163music' : '';
+          const dataUrl = await getCachedArtwork(key, bundleId);
+          return sendJson(response, 200, { result: { artworkUrl: dataUrl } });
+        }
         if (body.action === 'mic-pause') {
           const result = await pauseMusicForMic(body.token);
           return sendJson(response, 200, { result });
@@ -936,8 +1282,43 @@ function handleLyricsApi(request, response) {
           const result = await resumeMusicAfterMic(body.token, Boolean(body.immediate));
           return sendJson(response, 200, { result });
         }
+        if (body.action === 'lookup') {
+          const title = String(body.title || '').trim();
+          const artist = String(body.artist || '').trim();
+          const durationSec = Number(body.durationSec) || 0;
+          const prov = String(body.provider || 'auto').trim().toLowerCase();
+          if (!title) return sendJson(response, 200, { result: { provider: 'none', synced: false, lines: [] } });
+          if (['kugou', 'netease', 'lrclib'].includes(prov)) {
+            preferredProviderByTrack.set(`${title.toLowerCase()}::${artist.toLowerCase()}`, /** @type {'kugou'|'netease'|'lrclib'} */ (prov));
+          } else if (prov === 'auto') {
+            preferredProviderByTrack.delete(`${title.toLowerCase()}::${artist.toLowerCase()}`);
+          }
+          const result = await fetchLyricsForTrack({
+            songId: '',
+            title,
+            artist,
+            durationSec,
+            player: prov === 'kugou' ? 'kugou' : 'netease',
+            forceRefresh: Boolean(body.forceRefresh),
+          });
+          return sendJson(response, 200, { result });
+        }
+        if (body.action === 'switch-provider') {
+          const title = String(body.title || '').trim().toLowerCase();
+          const artist = String(body.artist || '').trim().toLowerCase();
+          const prov = String(body.provider || 'auto').trim().toLowerCase();
+          if (title && ['auto', 'kugou', 'netease', 'lrclib'].includes(prov)) {
+            const prefKey = `${title}::${artist}`;
+            if (prov === 'auto') preferredProviderByTrack.delete(prefKey);
+            else preferredProviderByTrack.set(prefKey, /** @type {'kugou'|'netease'|'lrclib'} */ (prov));
+          }
+          lyricCache.clear();
+          const snapshot = await getLiveLyricsSnapshot();
+          return sendJson(response, 200, { result: snapshot });
+        }
         if (body.action === 'clear-cache') {
           lyricCache.clear();
+          artworkCache.clear();
           return sendJson(response, 200, { result: { ok: true } });
         }
         return sendJson(response, 400, { error: 'Unsupported action' });
@@ -962,4 +1343,6 @@ module.exports = {
   findActiveLyricLine,
   parseNeteaseHistoryJson,
   parseMediaControlPayload,
+  detectPlayerFromBundleId,
+  pickBestMediaCandidate,
 };

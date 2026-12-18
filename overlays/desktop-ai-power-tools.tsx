@@ -165,11 +165,11 @@ export function AiMemoryModal({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-2xl"
+        className="jy-glass-modal jy-modal-in flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--card-border)] px-5 py-4">
@@ -229,7 +229,7 @@ export function AiMemoryModal({
               type="button"
               disabled={busy || !newContent.trim()}
               onClick={() => void handleAdd()}
-              className="rounded-xl bg-[var(--foreground)] px-3.5 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
+              className="rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90 disabled:opacity-40"
             >
               {isEn ? 'Add' : '添加记忆'}
             </button>
@@ -253,7 +253,7 @@ export function AiMemoryModal({
                   onClick={() => setFilterCat(cat)}
                   className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                     filterCat === cat
-                      ? 'border-[var(--foreground)] bg-[var(--foreground)] text-[var(--background)]'
+                      ? 'border-white/80 bg-white text-zinc-950'
                       : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]'
                   }`}
                 >
@@ -512,11 +512,11 @@ export function MultiModelArenaModal({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
-        className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] shadow-2xl"
+        className="jy-glass-modal jy-modal-in flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-[26px]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--card-border)] px-5 py-3.5">
@@ -596,7 +596,7 @@ export function MultiModelArenaModal({
                 type="button"
                 disabled={!prompt.trim() || selectedKeys.length === 0}
                 onClick={() => void handleRunArena()}
-                className="shrink-0 rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
+                className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90 disabled:opacity-40"
               >
                 {isEn ? 'Compare Now' : '开始并发对比'}
               </button>

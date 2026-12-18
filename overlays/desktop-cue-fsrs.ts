@@ -25,8 +25,10 @@ export interface CueFsrsConfig {
   dailyNewCap: number;
   /** Selected scientific review method. */
   reviewMethod: CueReviewMethod;
-  /** Max interval in days (default 90 for tighter exam-ready retention). */
+  /** Max interval in days (default 120 for tighter exam-ready retention). */
   maxIntervalDays: number;
+  /** Optional subject -> YYYY-MM-DD exam date map for exam-aware scheduling compression. */
+  subjectExamDates?: Record<string, string>;
 }
 
 export const DEFAULT_CUE_FSRS_CONFIG: CueFsrsConfig = {
@@ -35,6 +37,7 @@ export const DEFAULT_CUE_FSRS_CONFIG: CueFsrsConfig = {
   dailyNewCap: 8,
   reviewMethod: 'fsrs',
   maxIntervalDays: 120,
+  subjectExamDates: {},
 };
 
 export const CUE_FSRS_CONFIG_STORAGE_KEY = 'jackyun_cue_fsrs_config_v1';
@@ -102,6 +105,8 @@ export interface CueMemoryMetrics {
   urgencyScore: number;
   /** Human-readable memory status label. */
   memoryLabel: string;
+  /** Days remaining until this subject's configured exam date, if any (>= 0). */
+  examDaysRemaining?: number | null;
 }
 
 export interface FsrsScheduleResult {
@@ -115,6 +120,12 @@ export interface FsrsScheduleResult {
   grade: FsrsGrade;
   status: LearningStatus;
   scheduleReason: string;
+  /** True when this call replaced an earlier rating on the same calendar day without stacking reps/lapses. */
+  isSameDayRegrade: boolean;
+  /** Pre-today baseline snapshot to persist on StudyCue.fsrsTodayAnchor. */
+  todayAnchor: NonNullable<StudyCue['fsrsTodayAnchor']>;
+  /** True when nextReviewDate was capped by the subject's upcoming exam date. */
+  examCapped?: boolean;
 }
 
 export interface SmartCueQueueResult {
@@ -198,6 +209,34 @@ function stableHash(input: string): number {
     hash = Math.imul(hash, 16777619);
   }
   return Math.abs(hash);
+}
+
+export function getSubjectExamDate(
+  subjectName: string | undefined,
+  config: CueFsrsConfig = DEFAULT_CUE_FSRS_CONFIG,
+): string | null {
+  const dates = config.subjectExamDates;
+  if (!dates || !subjectName) return null;
+  const direct = dates[subjectName];
+  if (typeof direct === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(direct)) return direct;
+  const lower = subjectName.trim().toLowerCase();
+  for (const [k, v] of Object.entries(dates)) {
+    if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && k.trim().toLowerCase() === lower) {
+      return v;
+    }
+  }
+  return null;
+}
+
+export function getSubjectExamDaysRemaining(
+  subjectName: string | undefined,
+  todayYmd: string,
+  config: CueFsrsConfig = DEFAULT_CUE_FSRS_CONFIG,
+): number | null {
+  const examDate = getSubjectExamDate(subjectName, config);
+  if (!examDate) return null;
+  const diff = daysBetweenYmd(todayYmd, examDate);
+  return diff >= 0 ? diff : null;
 }
 
 /** FSRS power-law forgetting curve: R(t, S) = (1 + (19/81) * (t / S)) ^ (-0.5). */
@@ -407,14 +446,38 @@ export function evaluateCueMemory(
   const isWeakNow = cue.status === 'unclear' || cue.status === 'partial';
   const rThreshold = config.targetRetention + 0.02;
 
+  const examDate = getSubjectExamDate(cue.subjectName, config);
+  const examDaysRemaining = getSubjectExamDaysRemaining(cue.subjectName, today, config);
+  const examUrgencyBoost =
+    examDaysRemaining === null
+      ? 0
+      : examDaysRemaining <= 3
+        ? 36
+        : examDaysRemaining <= 7
+          ? 26
+          : examDaysRemaining <= 14
+            ? 16
+            : examDaysRemaining <= 30
+              ? 8
+              : 0;
+  const scheduledPastExam = Boolean(
+    examDate &&
+      examDaysRemaining !== null &&
+      examDaysRemaining <= 14 &&
+      cue.nextReviewDate &&
+      cue.nextReviewDate > examDate &&
+      retrievability < 0.94,
+  );
+
   const isMemorySafe =
     !suspended &&
     !isWeakNow &&
+    !scheduledPastExam &&
     (reviewedToday ||
       retrievability > rThreshold ||
       (nextReviewInFuture && retrievability >= config.targetRetention));
 
-  // Urgency score: lower retrievability + higher importance + leech = higher urgency
+  // Urgency score: lower retrievability + higher importance + leech + exam proximity = higher urgency
   const forgettingDrop = Math.max(0, 1 - retrievability);
   const overdueDays = cue.nextReviewDate ? Math.max(0, daysBetweenYmd(cue.nextReviewDate, today)) : 0;
   const urgencyScore =
@@ -423,6 +486,7 @@ export function evaluateCueMemory(
     (cue.reviewImportant ? 28 : 0) +
     (isLeech ? 22 : 0) +
     (cue.examStatus === 'tested' && retrievability < 0.92 ? 14 : 0) +
+    examUrgencyBoost +
     Math.min(20, overdueDays * 1.5);
 
   const pct = Math.round(retrievability * 100);
@@ -456,11 +520,23 @@ export function evaluateCueMemory(
     isMemorySafe,
     urgencyScore: round1(urgencyScore),
     memoryLabel,
+    examDaysRemaining,
   };
+}
+
+export interface FsrsReviewEvidence {
+  /** Marking-point coverage ratio in [0, 1] from Answer Card. */
+  markingCoverage?: number;
+  /** Active recall focus duration in seconds on this card. */
+  focusSeconds?: number;
+  /** Existing due counts per YYYY-MM-DD for ±1 day load balancing. */
+  scheduledCountsByDate?: Record<string, number>;
 }
 
 /**
  * FSRS-4.5 next-state scheduler for a given rating grade (1=Again, 2=Hard, 3=Good, 4=Easy).
+ * Supports clean same-day re-rating, objective performance calibration (marking-point coverage & recall time),
+ * exam-aware retention ramping + deadline capping, and ±1 day load balancing.
  */
 export function scheduleFsrsReview(
   cue: StudyCue,
@@ -468,11 +544,79 @@ export function scheduleFsrsReview(
   grade: FsrsGrade,
   reviewedAt: Date,
   config: CueFsrsConfig = DEFAULT_CUE_FSRS_CONFIG,
+  evidence?: FsrsReviewEvidence,
 ): FsrsScheduleResult {
   const reviewedDate = toDateKey(reviewedAt);
-  const prior = inferCueFsrsState(cue, cueHistory);
   const status = fsrsGradeToStatus(grade);
-  const isFirst = !cue.lastReviewedAt && prior.reps === 0;
+
+  const lastReviewedDate = cue.lastReviewedAt ? toDateKey(new Date(cue.lastReviewedAt)) : null;
+  const isSameDayRegrade = lastReviewedDate === reviewedDate;
+
+  // Determine the clean pre-today baseline so same-day re-rating replaces today's judgment
+  // instead of stacking reps/lapses or penalizing stability with elapsedDays === 0.
+  let baselineCue: StudyCue = cue;
+  let baselineHistory: CueReview[] = cueHistory;
+  let prior: { stability: number; difficulty: number; lapses: number; reps: number };
+  let todayAnchor: NonNullable<StudyCue['fsrsTodayAnchor']>;
+
+  if (isSameDayRegrade && cue.fsrsTodayAnchor && cue.fsrsTodayAnchor.date === reviewedDate) {
+    todayAnchor = cue.fsrsTodayAnchor;
+    prior = {
+      stability: todayAnchor.stability,
+      difficulty: todayAnchor.difficulty,
+      lapses: todayAnchor.lapses,
+      reps: todayAnchor.reps,
+    };
+    baselineHistory = cueHistory.filter((r) => toDateKey(new Date(r.reviewedAt)) < reviewedDate);
+    baselineCue = {
+      ...cue,
+      lastReviewedAt: todayAnchor.lastReviewedAt,
+      status: todayAnchor.status ?? cue.status,
+      fsrsStability: todayAnchor.stability,
+      fsrsDifficulty: todayAnchor.difficulty,
+      fsrsLapses: todayAnchor.lapses,
+      fsrsReps: todayAnchor.reps,
+    };
+  } else if (isSameDayRegrade) {
+    // Legacy card rated earlier today without fsrsTodayAnchor: reconstruct pre-today history
+    baselineHistory = cueHistory.filter((r) => toDateKey(new Date(r.reviewedAt)) < reviewedDate);
+    const latestBeforeToday = baselineHistory.toSorted((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
+    const reconstructedReps = Math.max(0, (cue.fsrsReps ?? cueHistory.length) - Math.max(1, cueHistory.length - baselineHistory.length));
+    const reconstructedLapses = Math.max(0, baselineHistory.filter((r) => r.status === 'unclear').length);
+    prior = {
+      stability: cue.fsrsStability ?? 2.8,
+      difficulty: cue.fsrsDifficulty ?? 5.0,
+      lapses: reconstructedLapses,
+      reps: reconstructedReps,
+    };
+    todayAnchor = {
+      date: reviewedDate,
+      stability: prior.stability,
+      difficulty: prior.difficulty,
+      lapses: prior.lapses,
+      reps: prior.reps,
+      lastReviewedAt: latestBeforeToday?.reviewedAt,
+      status: latestBeforeToday?.status,
+    };
+    baselineCue = {
+      ...cue,
+      lastReviewedAt: latestBeforeToday?.reviewedAt,
+      status: latestBeforeToday?.status ?? cue.status,
+    };
+  } else {
+    prior = inferCueFsrsState(cue, cueHistory);
+    todayAnchor = {
+      date: reviewedDate,
+      stability: prior.stability,
+      difficulty: prior.difficulty,
+      lapses: prior.lapses,
+      reps: prior.reps,
+      lastReviewedAt: cue.lastReviewedAt,
+      status: cue.status,
+    };
+  }
+
+  const isFirst = !baselineCue.lastReviewedAt && prior.reps === 0;
 
   let nextStability: number;
   let nextDifficulty: number;
@@ -485,12 +629,12 @@ export function scheduleFsrsReview(
     nextDifficulty = INIT_DIFFICULTY[grade];
     if (grade === 1) nextLapses += 1;
   } else {
-    const lastDate = cue.lastReviewedAt ? toDateKey(new Date(cue.lastReviewedAt)) : reviewedDate;
+    const lastDate = baselineCue.lastReviewedAt ? toDateKey(new Date(baselineCue.lastReviewedAt)) : reviewedDate;
     const elapsedDays = Math.max(0, daysBetweenYmd(lastDate, reviewedDate));
-    const latestPriorReview = cueHistory
+    const latestPriorReview = baselineHistory
       .toSorted((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
     const basePriorR = computePostReviewBaseRetention(
-      cue,
+      baselineCue,
       latestPriorReview,
       prior.stability,
       prior.lapses,
@@ -523,14 +667,13 @@ export function scheduleFsrsReview(
       const stabilityDecay = Math.pow(Math.max(1, prior.stability), -0.18);
       const retrievabilityGain = Math.exp(1.5 * (1 - R)) - 1;
 
-      // Guard against same-day rapid re-clicking inflating stability artificially
       const sameDayReview = elapsedDays === 0;
       const baseGrowth = sameDayReview
         ? grade === 4
           ? 1.25
           : grade === 3
-            ? 0.95
-            : 0.75
+            ? 1.0
+            : 0.85
         : 1 + difficultyFactor * stabilityDecay * (0.75 + retrievabilityGain * 2.1);
 
       const gradeMultiplier = grade === 2 ? 0.55 : grade === 4 ? 1.35 : 1.0;
@@ -553,8 +696,35 @@ export function scheduleFsrsReview(
     nextStability = Math.max(0.8, nextStability * 0.8);
   }
 
+  // Objective Performance Calibration (break metacognitive illusion via recall time & marking coverage)
+  const calibrationNotes: string[] = [];
+  const focusSec = evidence?.focusSeconds;
+  const coverage = evidence?.markingCoverage;
+  if (grade >= 3 && typeof focusSec === 'number' && Number.isFinite(focusSec) && focusSec > 0) {
+    if (focusSec <= 10 && (coverage === undefined || coverage >= 0.85)) {
+      nextStability = Math.min(config.maxIntervalDays, nextStability * 1.08);
+      calibrationNotes.push(`秒答流畅（${Math.round(focusSec)}s）+8% 稳定度`);
+    } else if (focusSec >= 45) {
+      nextStability = Math.max(0.8, nextStability * 0.85);
+      calibrationNotes.push(`提取耗时较长（${Math.round(focusSec)}s），保守增幅`);
+    }
+  }
+
   nextStability = round1(nextStability);
   nextDifficulty = round2(nextDifficulty);
+
+  // Exam-Aware Dynamic Target Retention: smoothly tighten from 0.90 -> 0.95 as exam approaches
+  const examDaysRemaining = getSubjectExamDaysRemaining(cue.subjectName, reviewedDate, config);
+  const effectiveTargetRetention =
+    examDaysRemaining === null
+      ? config.targetRetention
+      : examDaysRemaining <= 3
+        ? Math.max(config.targetRetention, 0.95)
+        : examDaysRemaining <= 7
+          ? Math.max(config.targetRetention, 0.94)
+          : examDaysRemaining <= 14
+            ? Math.max(config.targetRetention, 0.92)
+            : config.targetRetention;
 
   let intervalDays: number;
   if (grade === 1) {
@@ -562,12 +732,12 @@ export function scheduleFsrsReview(
   } else if (grade === 2) {
     intervalDays = Math.min(
       config.maxIntervalDays,
-      Math.max(1, Math.round(computeOptimalInterval(nextStability, config.targetRetention, config.maxIntervalDays) * 0.55)),
+      Math.max(1, Math.round(computeOptimalInterval(nextStability, effectiveTargetRetention, config.maxIntervalDays) * 0.55)),
     );
   } else {
     intervalDays = computeOptimalInterval(
       nextStability,
-      config.targetRetention,
+      effectiveTargetRetention,
       config.maxIntervalDays,
       `${cue.id}:${nextReps}`,
     );
@@ -576,10 +746,66 @@ export function scheduleFsrsReview(
     }
   }
 
+  // Marking-point miss correction: if learner missed key points on Answer Card yet clicked Good/Easy,
+  // conservatively compress interval to prevent overconfident forgetting.
+  if (grade >= 3 && typeof coverage === 'number' && Number.isFinite(coverage) && coverage < 0.8) {
+    const hardCap = Math.max(1, Math.round(intervalDays * 0.65));
+    if (hardCap < intervalDays) {
+      intervalDays = hardCap;
+      calibrationNotes.push(`答题卡有漏点（覆盖 ${Math.round(coverage * 100)}%），已保守缩短间隔`);
+    }
+  }
+
+  // Exam-Aware Scheduling: compress nextReviewDate to 1–2 days before the subject's upcoming exam
+  let examCapped = false;
+  let maxExamInterval = config.maxIntervalDays;
+  if (examDaysRemaining !== null && examDaysRemaining >= 2) {
+    const bufferDays = examDaysRemaining >= 4 ? 2 : 1;
+    maxExamInterval = Math.max(1, examDaysRemaining - bufferDays);
+    if (intervalDays > maxExamInterval) {
+      intervalDays = maxExamInterval;
+      examCapped = true;
+    }
+  }
+
+  // Flexible Load Balancing (±15–20% safe retention window, up to ±4 days, cap-aware & exam-safe)
+  let loadBalancedDelta = 0;
+  if (grade >= 2 && intervalDays >= 2 && evidence?.scheduledCountsByDate) {
+    const counts = evidence.scheduledCountsByDate;
+    const cap = config.dailyReviewCap > 0 ? config.dailyReviewCap : 25;
+    const maxBound = Math.min(config.maxIntervalDays, maxExamInterval);
+    const windowHalf = intervalDays === 2 ? 1 : Math.min(4, Math.max(1, Math.round(intervalDays * 0.18)));
+    const minDays = Math.max(1, intervalDays === 2 ? 2 : intervalDays - windowHalf);
+    const maxDays = Math.min(maxBound, intervalDays + windowHalf);
+    const baseDate = addDaysYmd(reviewedDate, intervalDays);
+    const baseLoad = counts[baseDate] ?? 0;
+
+    let bestDays = intervalDays;
+    let bestLoad = baseLoad;
+    for (let d = minDays; d <= maxDays; d += 1) {
+      if (d === intervalDays) continue;
+      const load = counts[addDaysYmd(reviewedDate, d)] ?? 0;
+      const closer = Math.abs(d - intervalDays) < Math.abs(bestDays - intervalDays);
+      if (load < bestLoad || (load === bestLoad && closer)) {
+        bestLoad = load;
+        bestDays = d;
+      }
+    }
+    const nearCap = baseLoad >= Math.floor(cap * 0.8);
+    if (bestDays !== intervalDays && ((nearCap && bestLoad < baseLoad) || baseLoad - bestLoad >= 2)) {
+      loadBalancedDelta = bestDays - intervalDays;
+      intervalDays = bestDays;
+    }
+  }
+
   const nextReviewDate = addDaysYmd(reviewedDate, intervalDays);
   const gradeLabel = grade === 1 ? '○ 忘了' : grade === 2 ? '△ 模糊' : grade === 3 ? '√ 想起' : '⚡ 秒过';
   const rText = retrievabilityBefore !== null ? `，当前保持率 ${Math.round(retrievabilityBefore * 100)}%` : '，首次建立记忆';
-  const scheduleReason = `FSRS 遗忘曲线 · ${gradeLabel}${rText} → 稳定度 S=${nextStability} 天（难度 ${nextDifficulty}），目标保持率 ${Math.round(config.targetRetention * 100)}%，安排 ${intervalDays} 天后（${nextReviewDate.slice(5)}）复习。`;
+  const regradeNote = isSameDayRegrade ? '（已按当日改判替换，未重复叠加次数）' : '';
+  const examNote = examCapped && examDaysRemaining !== null ? ` · 考前封顶（距考试 ${examDaysRemaining} 天）` : '';
+  const balanceNote = loadBalancedDelta !== 0 ? ` · 弹性削峰 ${loadBalancedDelta > 0 ? `+${loadBalancedDelta}` : loadBalancedDelta} 天` : '';
+  const calNote = calibrationNotes.length ? ` · ${calibrationNotes.join('；')}` : '';
+  const scheduleReason = `FSRS 遗忘曲线 · ${gradeLabel}${rText}${regradeNote} → 稳定度 S=${nextStability} 天（难度 ${nextDifficulty}），目标保持率 ${Math.round(effectiveTargetRetention * 100)}%，安排 ${intervalDays} 天后（${nextReviewDate.slice(5)}）复习${examNote}${balanceNote}${calNote}。`;
 
   return {
     stability: nextStability,
@@ -592,6 +818,9 @@ export function scheduleFsrsReview(
     grade,
     status,
     scheduleReason,
+    isSameDayRegrade,
+    todayAnchor,
+    examCapped,
   };
 }
 
@@ -718,7 +947,22 @@ export function buildSmartCueQueue(
   );
 
   const reviewCap = config.dailyReviewCap > 0 ? config.dailyReviewCap : Number.POSITIVE_INFINITY;
-  const newCap = Math.max(0, config.dailyNewCap);
+  const rawNewCap = Math.max(0, config.dailyNewCap);
+  // Peak-Aware New-Card Brake: throttle new cards when today or next 48h already face a review wave
+  const tomorrow = addDaysYmd(today, 1);
+  const dayAfter = addDaysYmd(today, 2);
+  let upcoming48hDue = 0;
+  for (const c of cues) {
+    if (isCueSuspended(c) || !c.nextReviewDate) continue;
+    if (c.nextReviewDate === tomorrow || c.nextReviewDate === dayAfter) upcoming48hDue += 1;
+  }
+  const effectiveReviewCap = Number.isFinite(reviewCap) ? reviewCap : 25;
+  const newCap =
+    forgettingDue.length >= Math.round(effectiveReviewCap * 1.4) || upcoming48hDue >= Math.round(effectiveReviewCap * 2.2)
+      ? 0
+      : forgettingDue.length >= effectiveReviewCap || upcoming48hDue >= Math.round(effectiveReviewCap * 1.5)
+        ? Math.max(1, Math.floor(rawNewCap / 2))
+        : rawNewCap;
 
   let selectedReviews: StudyCue[] = [];
   let selectedNew: StudyCue[] = [];
@@ -792,12 +1036,21 @@ export function loadCueFsrsConfig(): CueFsrsConfig {
       parsed.reviewMethod && parsed.reviewMethod in CUE_REVIEW_METHOD_META
         ? parsed.reviewMethod
         : DEFAULT_CUE_FSRS_CONFIG.reviewMethod;
+    const subjectExamDates: Record<string, string> = {};
+    if (parsed.subjectExamDates && typeof parsed.subjectExamDates === 'object') {
+      for (const [k, v] of Object.entries(parsed.subjectExamDates)) {
+        if (typeof k === 'string' && k.trim() && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+          subjectExamDates[k.trim()] = v;
+        }
+      }
+    }
     return {
       targetRetention,
       dailyReviewCap,
       dailyNewCap,
       reviewMethod,
       maxIntervalDays: DEFAULT_CUE_FSRS_CONFIG.maxIntervalDays,
+      subjectExamDates,
     };
   } catch {
     return DEFAULT_CUE_FSRS_CONFIG;
@@ -1013,6 +1266,9 @@ export interface UnitHeatmapCell {
   leeches: number;
   newCount: number;
   avgRetrievability: number | null; // 0..1
+  /** Predicted average retention on the subject's configured exam day (0..1), if an exam date is set. */
+  projectedExamRetention?: number | null;
+  examDaysRemaining?: number | null;
   riskLevel: 'critical' | 'warning' | 'healthy' | 'new';
 }
 
@@ -1039,6 +1295,9 @@ export function computeUnitRetentionHeatmap(
       newCount: number;
       rSum: number;
       rCount: number;
+      examRSum: number;
+      examRCount: number;
+      examDaysRemaining: number | null;
     }
   >();
 
@@ -1060,6 +1319,9 @@ export function computeUnitRetentionHeatmap(
         newCount: 0,
         rSum: 0,
         rCount: 0,
+        examRSum: 0,
+        examRCount: 0,
+        examDaysRemaining: getSubjectExamDaysRemaining(cue.subjectName, today, config),
       };
       groups.set(key, entry);
     }
@@ -1071,18 +1333,27 @@ export function computeUnitRetentionHeatmap(
     if (metrics?.retrievability !== null && metrics?.retrievability !== undefined) {
       entry.rSum += metrics.retrievability;
       entry.rCount += 1;
+      if (entry.examDaysRemaining !== null && entry.examDaysRemaining >= 0) {
+        const projected = computeRetrievability(
+          metrics.elapsedDays + entry.examDaysRemaining,
+          Math.max(0.5, metrics.stability),
+        );
+        entry.examRSum += projected;
+        entry.examRCount += 1;
+      }
     }
   }
 
   return [...groups.values()]
     .map((g): UnitHeatmapCell => {
       const avg = g.rCount > 0 ? round2(g.rSum / g.rCount) : null;
+      const projectedExamRetention = g.examRCount > 0 ? round2(g.examRSum / g.examRCount) : null;
       const riskLevel: UnitHeatmapCell['riskLevel'] =
         avg === null
           ? 'new'
-          : avg < 0.7 || g.leeches >= 3
+          : avg < 0.7 || (projectedExamRetention !== null && projectedExamRetention < 0.68) || g.leeches >= 3
             ? 'critical'
-            : avg < 0.86 || g.forgettingDue >= 4
+            : avg < 0.86 || (projectedExamRetention !== null && projectedExamRetention < 0.82) || g.forgettingDue >= 4
               ? 'warning'
               : 'healthy';
       return {
@@ -1094,6 +1365,8 @@ export function computeUnitRetentionHeatmap(
         leeches: g.leeches,
         newCount: g.newCount,
         avgRetrievability: avg,
+        projectedExamRetention,
+        examDaysRemaining: g.examDaysRemaining,
         riskLevel,
       };
     })

@@ -478,6 +478,15 @@ function handleUnifiedStorage(request, response) {
         case 'apply-import':
           result = applyUnifiedImport(dataDir, body.archive, body.currentLearningRaw);
           break;
+        case 'list-time-machine':
+          result = listTimeMachineSnapshots(dataDir);
+          break;
+        case 'create-time-machine':
+          result = createTimeMachineSnapshot(dataDir, body.reason === 'pre-restore' ? 'pre-restore' : 'manual');
+          break;
+        case 'restore-time-machine':
+          result = restoreTimeMachineSnapshot(dataDir, body.id, body.currentLearningRaw);
+          break;
         default:
           return sendJson(response, 400, { error: '不支持的数据操作' });
       }
@@ -490,10 +499,181 @@ function handleUnifiedStorage(request, response) {
   });
 }
 
+const TIME_MACHINE_RETENTION = 14;
+
+function getTimeMachineDir(dataDir) {
+  return join(dataDir, 'backups', 'time-machine');
+}
+
+function localDateKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function countCuesFromRaw(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return 0;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.cues)) return parsed.cues.length;
+    if (Array.isArray(parsed?.state?.cues)) return parsed.state.cues.length;
+  } catch {}
+  return 0;
+}
+
+function exportCompactTimeMachineArchive(dataDir, reason = 'daily-auto') {
+  const learningDb = openLearningDb(dataDir);
+  const focusDb = openFocusDb(dataDir);
+  const learningDbRaw = learningDb.exportWorkspaceJson();
+  const aiChatsData = openAiChatDb(dataDir).exportAllJson();
+  const moduleData = collectModuleData(dataDir);
+  const focusData = {
+    timetable: focusDb.listTimetable(),
+    rules: focusDb.listRules(),
+    settings: focusDb.getSettings(),
+  };
+  const offlineStudyData = collectOfflineStudyData(dataDir);
+  const createdAt = new Date().toISOString();
+  const dateKey = localDateKey();
+  return {
+    format: BACKUP_FORMAT,
+    timeMachineMeta: {
+      dateKey,
+      createdAt,
+      reason,
+      cueCount: countCuesFromRaw(learningDbRaw),
+      aiChatCount: Array.isArray(aiChatsData?.conversations) ? aiChatsData.conversations.length : 0,
+      timetableCount: Array.isArray(focusData.timetable) ? focusData.timetable.length : 0,
+    },
+    createdAt,
+    cueImages: null,
+    learningSnapshotRaw: null,
+    learningDbRaw,
+    focusData,
+    aiChatsData,
+    offlineStudyData,
+    moduleData,
+    companionInbox: exportInbox(dataDir),
+  };
+}
+
+function pruneTimeMachineSnapshots(dir) {
+  if (!fs.existsSync(dir)) return;
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => /^tm-[0-9]{4}-[0-9]{2}-[0-9]{2}.*\.json$/.test(name))
+    .map((name) => {
+      const fullPath = join(dir, name);
+      const stat = fs.statSync(fullPath);
+      return { name, fullPath, mtimeMs: stat.mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const stale of files.slice(TIME_MACHINE_RETENTION)) {
+    try { fs.unlinkSync(stale.fullPath); } catch {}
+  }
+}
+
+function listTimeMachineSnapshots(dataDir) {
+  const dir = getTimeMachineDir(dataDir);
+  if (!fs.existsSync(dir)) {
+    return { dir, retentionDays: TIME_MACHINE_RETENTION, snapshots: [] };
+  }
+  const snapshots = fs
+    .readdirSync(dir)
+    .filter((name) => /^tm-[0-9]{4}-[0-9]{2}-[0-9]{2}.*\.json$/.test(name))
+    .map((name) => {
+      const fullPath = join(dir, name);
+      const stat = fs.statSync(fullPath);
+      const id = name.replace(/\.json$/, '');
+      let meta = {
+        dateKey: id.slice(3, 13),
+        createdAt: new Date(stat.mtimeMs).toISOString(),
+        reason: 'daily-auto',
+        cueCount: 0,
+        aiChatCount: 0,
+        timetableCount: 0,
+      };
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        if (parsed?.timeMachineMeta && typeof parsed.timeMachineMeta === 'object') {
+          meta = { ...meta, ...parsed.timeMachineMeta };
+        } else {
+          meta.cueCount = countCuesFromRaw(parsed?.learningDbRaw);
+          meta.aiChatCount = Array.isArray(parsed?.aiChatsData?.conversations) ? parsed.aiChatsData.conversations.length : 0;
+        }
+      } catch {}
+      return {
+        id,
+        fileName: name,
+        sizeBytes: stat.size,
+        ...meta,
+      };
+    })
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return { dir, retentionDays: TIME_MACHINE_RETENTION, snapshots };
+}
+
+function createTimeMachineSnapshot(dataDir, reason = 'manual') {
+  const dir = getTimeMachineDir(dataDir);
+  ensurePrivateDirSync(dir);
+  const now = new Date();
+  const dateKey = localDateKey(now);
+  const stamp = reason === 'daily-auto'
+    ? `tm-${dateKey}`
+    : `tm-${dateKey}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}-${reason}`;
+  const archive = exportCompactTimeMachineArchive(dataDir, reason);
+  const filePath = join(dir, `${stamp}.json`);
+  const payload = JSON.stringify(archive);
+  atomicWriteFileSync(filePath, payload, { mode: 0o600 });
+  pruneTimeMachineSnapshots(dir);
+  return {
+    id: stamp,
+    fileName: `${stamp}.json`,
+    sizeBytes: Buffer.byteLength(payload, 'utf8'),
+    ...archive.timeMachineMeta,
+  };
+}
+
+function ensureDailyTimeMachineBackup(dataDir) {
+  if (!dataDir) return { skipped: true, reason: 'no-data-dir' };
+  const dir = getTimeMachineDir(dataDir);
+  const todayFile = join(dir, `tm-${localDateKey()}.json`);
+  if (fs.existsSync(todayFile)) {
+    pruneTimeMachineSnapshots(dir);
+    return { skipped: true, reason: 'already-exists' };
+  }
+  const created = createTimeMachineSnapshot(dataDir, 'daily-auto');
+  return { skipped: false, snapshot: created };
+}
+
+function restoreTimeMachineSnapshot(dataDir, id, currentLearningRaw) {
+  if (typeof id !== 'string' || !/^tm-[0-9]{4}-[0-9]{2}-[0-9]{2}[a-zA-Z0-9-]*$/.test(id)) {
+    throw new Error('无效的时光机快照编号');
+  }
+  const filePath = join(getTimeMachineDir(dataDir), `${id}.json`);
+  if (!fs.existsSync(filePath)) {
+    throw new Error('找不到指定的时光机快照');
+  }
+  const preRestore = createTimeMachineSnapshot(dataDir, 'pre-restore');
+  const archive = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  const restored = applyUnifiedImport(dataDir, archive, currentLearningRaw);
+  return {
+    restoredId: id,
+    preRestoreId: preRestore.id,
+    ...restored,
+  };
+}
+
 module.exports = {
   BACKUP_FORMAT,
+  TIME_MACHINE_RETENTION,
   exportUnifiedBackup,
   previewUnifiedImport,
   applyUnifiedImport,
+  listTimeMachineSnapshots,
+  createTimeMachineSnapshot,
+  ensureDailyTimeMachineBackup,
+  restoreTimeMachineSnapshot,
   handleUnifiedStorage,
 };

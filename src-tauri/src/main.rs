@@ -111,13 +111,52 @@ struct ObjcGlobalBlock {
 }
 
 #[cfg(target_os = "macos")]
-unsafe extern "C" fn noop_objc_block_invoke(_block: *mut std::ffi::c_void, _granted: bool, _err: *mut std::ffi::c_void) {}
+unsafe extern "C" fn noop_un_auth_block_invoke(_block: *mut std::ffi::c_void, _granted: i8, _err: *mut std::ffi::c_void) {}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn noop_av_auth_block_invoke(_block: *mut std::ffi::c_void, _granted: i8) {}
 
 #[cfg(target_os = "macos")]
 static NOOP_BLOCK_DESCRIPTOR: ObjcBlockDescriptor = ObjcBlockDescriptor {
     reserved: 0,
     size: std::mem::size_of::<ObjcGlobalBlock>(),
 };
+
+#[cfg(target_os = "macos")]
+static NOOP_UN_AUTH_BLOCK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+static NOOP_AV_AUTH_BLOCK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn get_noop_un_auth_block() -> *const ObjcGlobalBlock {
+    let ptr = *NOOP_UN_AUTH_BLOCK.get_or_init(|| {
+        let boxed = Box::new(ObjcGlobalBlock {
+            isa: unsafe { &_NSConcreteGlobalBlock as *const *const std::ffi::c_void as *const std::ffi::c_void },
+            flags: 1 << 28, // BLOCK_IS_GLOBAL — must live in static/leaked memory, NEVER on the stack
+            reserved: 0,
+            invoke: noop_un_auth_block_invoke as *const std::ffi::c_void,
+            descriptor: &NOOP_BLOCK_DESCRIPTOR,
+        });
+        Box::into_raw(boxed) as usize
+    });
+    ptr as *const ObjcGlobalBlock
+}
+
+#[cfg(target_os = "macos")]
+fn get_noop_av_auth_block() -> *const ObjcGlobalBlock {
+    let ptr = *NOOP_AV_AUTH_BLOCK.get_or_init(|| {
+        let boxed = Box::new(ObjcGlobalBlock {
+            isa: unsafe { &_NSConcreteGlobalBlock as *const *const std::ffi::c_void as *const std::ffi::c_void },
+            flags: 1 << 28, // BLOCK_IS_GLOBAL — must live in static/leaked memory, NEVER on the stack
+            reserved: 0,
+            invoke: noop_av_auth_block_invoke as *const std::ffi::c_void,
+            descriptor: &NOOP_BLOCK_DESCRIPTOR,
+        });
+        Box::into_raw(boxed) as usize
+    });
+    ptr as *const ObjcGlobalBlock
+}
 
 #[cfg(target_os = "macos")]
 fn macos_request_accessibility_prompt() {
@@ -156,17 +195,11 @@ fn macos_request_notifications_prompt() {
         let sel_req = sel_registerName(
             b"requestAuthorizationWithOptions:completionHandler:\0".as_ptr() as *const std::ffi::c_char,
         );
-        let block = ObjcGlobalBlock {
-            isa: &_NSConcreteGlobalBlock as *const *const std::ffi::c_void as *const std::ffi::c_void,
-            flags: 1 << 28, // BLOCK_IS_GLOBAL
-            reserved: 0,
-            invoke: noop_objc_block_invoke as *const std::ffi::c_void,
-            descriptor: &NOOP_BLOCK_DESCRIPTOR,
-        };
+        let block = get_noop_un_auth_block();
         let msg_req: extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, usize, *const ObjcGlobalBlock) =
             std::mem::transmute(objc_msgSend as *const ());
         // UNAuthorizationOptionBadge (1) | UNAuthorizationOptionSound (2) | UNAuthorizationOptionAlert (4) = 7
-        msg_req(center, sel_req, 7, &block);
+        msg_req(center, sel_req, 7, block);
     }
 }
 
@@ -180,20 +213,14 @@ fn macos_request_microphone_prompt() {
         let sel_req = sel_registerName(
             b"requestAccessForMediaType:completionHandler:\0".as_ptr() as *const std::ffi::c_char,
         );
-        let block = ObjcGlobalBlock {
-            isa: &_NSConcreteGlobalBlock as *const *const std::ffi::c_void as *const std::ffi::c_void,
-            flags: 1 << 28,
-            reserved: 0,
-            invoke: noop_objc_block_invoke as *const std::ffi::c_void,
-            descriptor: &NOOP_BLOCK_DESCRIPTOR,
-        };
+        let block = get_noop_av_auth_block();
         let msg_req: extern "C" fn(
             *mut std::ffi::c_void,
             *mut std::ffi::c_void,
             *mut std::ffi::c_void,
             *const ObjcGlobalBlock,
         ) = std::mem::transmute(objc_msgSend as *const ());
-        msg_req(cls, sel_req, AVMediaTypeAudio, &block);
+        msg_req(cls, sel_req, AVMediaTypeAudio, block);
     }
 }
 
@@ -231,6 +258,229 @@ impl Drop for Portal {
                 let _ = child.wait();
             }
         }
+    }
+}
+
+struct DesktopBootstrapState {
+    address: String,
+    secret: String,
+    data_dir: PathBuf,
+    shutting_down: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone)]
+struct SavedMainWindowState {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
+fn window_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("window-state.txt")
+}
+
+fn load_main_window_state(data_dir: &Path) -> Option<SavedMainWindowState> {
+    let raw = fs::read_to_string(window_state_path(data_dir)).ok()?;
+    let (mut x, mut y, mut width, mut height, mut maximized) = (None, None, None, None, false);
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k.trim() {
+            "x" => x = v.trim().parse::<f64>().ok(),
+            "y" => y = v.trim().parse::<f64>().ok(),
+            "width" => width = v.trim().parse::<f64>().ok(),
+            "height" => height = v.trim().parse::<f64>().ok(),
+            "maximized" => maximized = v.trim() == "1" || v.trim() == "true",
+            _ => {}
+        }
+    }
+    let state = SavedMainWindowState {
+        x: x?,
+        y: y?,
+        width: width?,
+        height: height?,
+        maximized,
+    };
+    if !state.x.is_finite()
+        || !state.y.is_finite()
+        || !state.width.is_finite()
+        || !state.height.is_finite()
+        || state.width < 1040.0
+        || state.height < 680.0
+        || state.width > 7680.0
+        || state.height > 4320.0
+    {
+        return None;
+    }
+    Some(state)
+}
+
+fn is_rect_visible_on_monitors(handle: &tauri::AppHandle, state: &SavedMainWindowState) -> bool {
+    let Ok(monitors) = handle.available_monitors() else {
+        return false;
+    };
+    for m in monitors {
+        let scale = m.scale_factor().max(1.0);
+        let mx = m.position().x as f64 / scale;
+        let my = m.position().y as f64 / scale;
+        let mw = m.size().width as f64 / scale;
+        let mh = m.size().height as f64 / scale;
+        let overlap_w = (state.x + state.width).min(mx + mw) - state.x.max(mx);
+        let overlap_h = (state.y + state.height).min(my + mh) - state.y.max(my);
+        if overlap_w >= 240.0 && overlap_h >= 180.0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn save_main_window_state(data_dir: &Path, win: &tauri::WebviewWindow) {
+    if win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let maximized = win.is_maximized().unwrap_or(false);
+    let scale = win.scale_factor().unwrap_or(1.0).max(1.0);
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    let Ok(size) = win.inner_size() else {
+        return;
+    };
+    let width = (size.width as f64 / scale).round();
+    let height = (size.height as f64 / scale).round();
+    if width < 1040.0 || height < 680.0 {
+        return;
+    }
+    let x = (pos.x as f64 / scale).round();
+    let y = (pos.y as f64 / scale).round();
+    let content = format!(
+        "x={x}\ny={y}\nwidth={width}\nheight={height}\nmaximized={}\n",
+        if maximized { 1 } else { 0 }
+    );
+    let target = window_state_path(data_dir);
+    let tmp = data_dir.join("window-state.txt.tmp");
+    if fs::write(&tmp, content).is_ok() {
+        let _ = fs::rename(&tmp, &target);
+    }
+}
+
+fn show_or_recreate_main_window(
+    handle: &tauri::AppHandle,
+    address: &str,
+    secret: &str,
+    data_dir: &Path,
+    next_path: Option<&str>,
+) {
+    let safe_next = next_path
+        .filter(|p| p.starts_with('/') && !p.starts_with("//"));
+
+    if let Some(win) = handle.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if let Some(p) = safe_next {
+            let escaped = p.replace('\\', "\\\\").replace('\'', "\\'");
+            let _ = win.eval(&format!(
+                "if (window.location.pathname + window.location.search !== '{escaped}') window.location.href = '{escaped}';"
+            ));
+        }
+        return;
+    }
+
+    let bootstrap_url = match safe_next {
+        Some(p) => format!(
+            "http://{address}/__desktop_bootstrap?token={secret}&next={}",
+            encode_uri_component(p)
+        ),
+        None => format!("http://{address}/__desktop_bootstrap?token={secret}"),
+    };
+    let Ok(parsed_url) = bootstrap_url.parse() else {
+        log_line(data_dir, "ERROR", "Failed to parse main window bootstrap URL");
+        return;
+    };
+
+    let nav_log_dir = data_dir.to_path_buf();
+    let saved_state = load_main_window_state(data_dir);
+    let mut main_builder = WebviewWindowBuilder::new(handle, "main", WebviewUrl::External(parsed_url))
+        .title("JackYun Desktop")
+        .min_inner_size(1040.0, 680.0);
+
+    if let Some(ref st) = saved_state {
+        main_builder = main_builder.inner_size(st.width, st.height);
+        if is_rect_visible_on_monitors(handle, st) {
+            main_builder = main_builder.position(st.x, st.y);
+        } else {
+            main_builder = main_builder.center();
+        }
+    } else {
+        main_builder = main_builder.inner_size(1380.0, 880.0).center();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        main_builder = main_builder
+            .title_bar_style(TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    let built = main_builder
+        .on_navigation(move |url| {
+            if url.scheme() == "about" || url.scheme() == "blob" || url.scheme() == "data" {
+                return true;
+            }
+            if url.scheme() == "http"
+                && (url.host_str() == Some("127.0.0.1") || url.host_str() == Some("localhost"))
+                && (url.port() == Some(active_port()) || url.port() == Some(3080))
+            {
+                return true;
+            }
+            if url.scheme() == "https" {
+                log_line(&nav_log_dir, "INFO", &format!("Opening external link in system browser: {}", url.as_str()));
+                let _ = Command::new("open").arg(url.as_str()).spawn();
+            }
+            false
+        })
+        .build();
+
+    if let Ok(win) = built {
+        if saved_state.as_ref().map(|s| s.maximized).unwrap_or(false) {
+            let _ = win.maximize();
+        }
+        let win_clone = win.clone();
+        let handle_clone = handle.clone();
+        let state_dir = data_dir.to_path_buf();
+        let last_saved_at = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(5)));
+        win.on_window_event(move |event| match event {
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                if let Ok(mut last) = last_saved_at.lock() {
+                    if last.elapsed() >= Duration::from_millis(600) {
+                        *last = Instant::now();
+                        save_main_window_state(&state_dir, &win_clone);
+                    }
+                }
+            }
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                save_main_window_state(&state_dir, &win_clone);
+                #[cfg(target_os = "macos")]
+                {
+                    let is_quitting = handle_clone
+                        .try_state::<DesktopBootstrapState>()
+                        .map(|s| s.shutting_down.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    if !is_quitting {
+                        // Standard macOS behavior: red X / Cmd+W hides main window so Dock click or menu instantly restores it
+                        api.prevent_close();
+                        let _ = win_clone.hide();
+                    }
+                }
+            }
+            _ => {}
+        });
+        let _ = win.show();
+        let _ = win.set_focus();
+    } else if let Err(err) = built {
+        log_line(data_dir, "ERROR", &format!("Failed to build main window: {err}"));
     }
 }
 
@@ -372,7 +622,7 @@ fn handle_window_command(
                             let escaped = msg.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', " ");
                             let ui_handle = app_handle.clone();
                             let _ = app_handle.run_on_main_thread(move || {
-                                if let Some(win) = ui_handle.get_webview_window("focus-guard").or_else(|| ui_handle.get_webview_window("main")) {
+                                if let Some(win) = ui_handle.get_webview_window("float-focus-guard").or_else(|| ui_handle.get_webview_window("main")) {
                                     let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('jackyun:focus-enforce-error', {{ detail: '{escaped}' }}));"));
                                 }
                             });
@@ -384,15 +634,13 @@ fn handle_window_command(
                 });
             }
         }
-        if let Some(win) = handle.get_webview_window("focus-guard") {
+        if let Some(win) = handle.get_webview_window("float-focus-guard") {
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_always_on_top(true);
             let _ = win.set_focus();
-        } else if let Some(win) = handle.get_webview_window("main") {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
+        } else {
+            show_or_recreate_main_window(handle, address, secret, data_dir, None);
         }
         return;
     }
@@ -490,17 +738,7 @@ fn handle_window_command(
 
     if cmd == "focus_main" {
         let next_path = extract_json_string(raw_json, "path");
-        if let Some(win) = handle.get_webview_window("main") {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
-            if let Some(p) = next_path {
-                if p.starts_with('/') && !p.starts_with("//") {
-                    let escaped = p.replace('\\', "\\\\").replace('\'', "\\'");
-                    let _ = win.eval(&format!("if (window.location.pathname + window.location.search !== '{escaped}') window.location.href = '{escaped}';"));
-                }
-            }
-        }
+        show_or_recreate_main_window(handle, address, secret, data_dir, next_path.as_deref());
         return;
     }
 
@@ -558,7 +796,9 @@ fn handle_window_command(
         let width = extract_json_f64(raw_json, "width").unwrap_or(396.0).clamp(min_width, 1400.0);
         let height = extract_json_f64(raw_json, "height").unwrap_or(48.0).clamp(44.0, 900.0);
         if is_island {
-            let expanded = height > 72.0;
+            // Expanded control center is always >= 348px tall; collapsed 1-line..3-line lyrics capsules are <= 100px.
+            // Keep Ghost Passthrough Mode active for ALL collapsed heights (narrow AND tall/wide).
+            let expanded = height >= 200.0;
             ISLAND_EXPANDED.store(expanded, Ordering::Relaxed);
             if expanded {
                 if let Some(win) = handle.get_webview_window(&id) {
@@ -568,18 +808,30 @@ fn handle_window_command(
         }
         if let Some(win) = handle.get_webview_window(&id) {
             let next_origin = if is_island {
-                match (win.current_monitor(), win.outer_position(), win.outer_size()) {
+                match (win.current_monitor().or_else(|_| handle.primary_monitor()), win.outer_position(), win.outer_size()) {
                     (Ok(Some(monitor)), Ok(origin), Ok(old)) => {
-                        let scale = monitor.scale_factor();
+                        let scale = monitor.scale_factor().max(1.0);
                         let area = monitor.work_area();
                         let w = (width * scale).round() as i32;
                         let h = (height * scale).round() as i32;
                         let right = area.position.x + area.size.width as i32;
                         let bottom = area.position.y + area.size.height as i32;
-                        let center_x = origin.x + old.width as i32 / 2;
+                        let near_top = origin.y <= area.position.y + (64.0 * scale).round() as i32;
                         let on_bottom = origin.y + old.height as i32 / 2 >= area.position.y + area.size.height as i32 / 2;
-                        let x = center_x - w / 2;
-                        let y = if on_bottom { origin.y + old.height as i32 - h } else { origin.y };
+                        let x = if near_top {
+                            // Top-bar Dynamic Island always stays dead-center horizontally on its monitor
+                            area.position.x + ((area.size.width as i32 - w) / 2).max(0)
+                        } else {
+                            let center_x = origin.x + old.width as i32 / 2;
+                            center_x - w / 2
+                        };
+                        let y = if near_top {
+                            area.position.y + (2.0 * scale).round() as i32
+                        } else if on_bottom {
+                            origin.y + old.height as i32 - h
+                        } else {
+                            origin.y
+                        };
                         Some(tauri::PhysicalPosition {
                             x: x.clamp(area.position.x, (right - w).max(area.position.x)),
                             y: y.clamp(area.position.y, (bottom - h).max(area.position.y)),
@@ -1121,38 +1373,14 @@ fn main() {
             };
 
             app.manage(Portal(Mutex::new(Some(child))));
+            app.manage(DesktopBootstrapState {
+                address: address.clone(),
+                secret: secret.clone(),
+                data_dir: data_dir.clone(),
+                shutting_down: Arc::clone(&shutting_down_setup),
+            });
 
-            let url = format!("http://{address}/__desktop_bootstrap?token={secret}");
-            let nav_log_dir = data_dir.clone();
-            let mut main_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
-                .title("JackYun Desktop")
-                .inner_size(1380.0, 880.0)
-                .min_inner_size(1040.0, 680.0)
-                .center();
-            #[cfg(target_os = "macos")]
-            {
-                main_builder = main_builder
-                    .title_bar_style(TitleBarStyle::Overlay)
-                    .hidden_title(true);
-            }
-            main_builder
-                .on_navigation(move |url| {
-                    if url.scheme() == "about" || url.scheme() == "blob" || url.scheme() == "data" {
-                        return true;
-                    }
-                    if url.scheme() == "http"
-                        && (url.host_str() == Some("127.0.0.1") || url.host_str() == Some("localhost"))
-                        && (url.port() == Some(active_port()) || url.port() == Some(3080))
-                    {
-                        return true;
-                    }
-                    if url.scheme() == "https" {
-                        log_line(&nav_log_dir, "INFO", &format!("Opening external link in system browser: {}", url.as_str()));
-                        let _ = Command::new("open").arg(url.as_str()).spawn();
-                    }
-                    false
-                })
-                .build()?;
+            show_or_recreate_main_window(&app.handle().clone(), &address, &secret, &data_dir, None);
 
             // Native macOS Application Menu Bar with real native keyboard shortcuts
             let nav_dashboard = MenuItemBuilder::with_id("nav_dashboard", "今日工作台").accelerator("CmdOrCtrl+1").build(app)?;
@@ -1220,7 +1448,10 @@ fn main() {
                 .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
                 .build()?;
 
+            let show_main_win = MenuItemBuilder::with_id("show_main", "显示主窗口").accelerator("CmdOrCtrl+0").build(app)?;
             let window_menu = SubmenuBuilder::new(app, "窗口")
+                .item(&show_main_win)
+                .separator()
                 .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
                 .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
                 .item(&PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?)
@@ -1252,17 +1483,19 @@ fn main() {
                     _ => None,
                 };
                 if let Some(route) = nav_target {
-                    if let Some(win) = handle.get_webview_window("main") {
-                        let _ = win.unminimize();
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                        let _ = win.eval(&format!("window.location.href = '{route}';"));
-                    }
+                    show_or_recreate_main_window(handle, &menu_addr, &menu_sec, &menu_ddir, Some(route));
                     return;
                 }
                 match id {
+                    "show_main" => {
+                        show_or_recreate_main_window(handle, &menu_addr, &menu_sec, &menu_ddir, None);
+                    }
                     "reload_win" => {
-                        if let Some(win) = handle.get_webview_window("main") {
+                        let focused = handle
+                            .webview_windows()
+                            .into_values()
+                            .find(|w| w.is_focused().unwrap_or(false));
+                        if let Some(win) = focused.or_else(|| handle.get_webview_window("main")) {
                             let _ = win.eval("window.location.reload();");
                         }
                     }
@@ -1536,16 +1769,33 @@ fn main() {
         .expect("Failed to start JackYun Desktop");
 
     app.run(move |handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            shutting_down.store(true, Ordering::SeqCst);
-            if let Some(portal) = handle.try_state::<Portal>() {
-                if let Ok(mut guard) = portal.0.lock() {
-                    if let Some(mut child) = guard.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+        match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                // Always restore/recreate the main window on macOS Dock click, even if the floating island is visible
+                if let Some(cfg) = handle.try_state::<DesktopBootstrapState>() {
+                    show_or_recreate_main_window(handle, &cfg.address, &cfg.secret, &cfg.data_dir, None);
+                } else if let Some(win) = handle.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            tauri::RunEvent::ExitRequested { .. } => {
+                shutting_down.store(true, Ordering::SeqCst);
+            }
+            tauri::RunEvent::Exit => {
+                shutting_down.store(true, Ordering::SeqCst);
+                if let Some(portal) = handle.try_state::<Portal>() {
+                    if let Ok(mut guard) = portal.0.lock() {
+                        if let Some(mut child) = guard.take() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
                     }
                 }
             }
+            _ => {}
         }
     });
 }

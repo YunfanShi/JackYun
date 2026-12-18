@@ -1212,22 +1212,36 @@ function confirmLessonAsBaseline(dataDir, options = {}) {
   const db = openFocusDb(dataDir);
   const store = loadStore(dataDir);
   const entries = db.listTimetable();
-  const entryId = text(options.entryId, 64);
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(options.dateYmd || ''))
+    ? String(options.dateYmd)
+    : localDateKey();
+  const derivedDow = (() => {
+    if (Number.isInteger(Number(options.dayOfWeek)) && Number(options.dayOfWeek) >= 0 && Number(options.dayOfWeek) <= 6) {
+      return Number(options.dayOfWeek);
+    }
+    const [y, m, d] = cleanDate.split('-').map(Number);
+    return new Date(y, m - 1, d, 12).getDay();
+  })();
+  const entryId = text(options.entryId, 96);
+  const startTime = text(options.startTime, 16);
   let target = entryId ? entries.find((e) => e.id === entryId) : null;
-  if (!target && Number.isInteger(Number(options.dayOfWeek)) && options.startTime) {
-    target = entries.find(
-      (e) => e.dayOfWeek === Number(options.dayOfWeek) && e.startTime === String(options.startTime).trim(),
-    ) || null;
+  if (!target && startTime) {
+    target = entries.find((e) => e.dayOfWeek === derivedDow && e.startTime === startTime) || null;
+  }
+  if (!target && entryId) {
+    // Fallback: locate via today's live timetable snapshot if entryId was an override/synthetic ID
+    const live = db.getLiveTimetableStatus(new Date(`${cleanDate}T12:00:00`));
+    const matchedLive = (live.todayLessons || []).find((l) => l.id === entryId);
+    if (matchedLive?.startTime) {
+      target = entries.find((e) => e.dayOfWeek === derivedDow && e.startTime === matchedLive.startTime) || null;
+    }
   }
   if (!target) {
     throw new SeiueApiError('未找到对应的基础课表节次。', 404);
   }
-  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(options.dateYmd || ''))
-    ? String(options.dateYmd)
-    : localDateKey();
-  const nextSubject = text(options.subject, 48) || target.subject;
-  const nextTeacher = options.teacher !== undefined ? text(options.teacher, 48) : target.teacher;
-  const nextRoom = options.room !== undefined ? text(options.room, 48) : target.room;
+  const nextSubject = text(options.subject, 120) || target.subject;
+  const nextTeacher = options.teacher !== undefined ? text(options.teacher, 80) : target.teacher;
+  const nextRoom = options.room !== undefined ? text(options.room, 80) : target.room;
 
   const updated = db.upsertTimetableEntry({
     ...target,
@@ -1236,10 +1250,16 @@ function confirmLessonAsBaseline(dataDir, options = {}) {
     room: nextRoom,
   });
   db.clearOverride(cleanDate, target.id);
+  if (entryId && entryId !== target.id) {
+    db.clearOverride(cleanDate, entryId);
+  }
 
   for (const [key, item] of Object.entries(store.slotChanges || {})) {
     if (!item || typeof item !== 'object') continue;
-    if (item.date === cleanDate && item.start === target.startTime) {
+    if (
+      (item.date === cleanDate && (item.start === target.startTime || (startTime && item.start === startTime))) ||
+      (entryId && (key === entryId || item.entryId === entryId))
+    ) {
       delete store.slotChanges[key];
     }
   }

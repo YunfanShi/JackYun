@@ -17,13 +17,23 @@ import {
 import { getSavedBuiltinWhisperModel, transcribeWithBuiltinWhisper } from '@/lib/learning/local-whisper-stt';
 import CueAiCoach from './cue-ai-coach';
 
+type SemanticPointStatus = 'full' | 'partial' | 'missed';
+
 interface SemanticDiffResult {
   score: number;
   summary: string;
   matchedQuotes: string[];
   wrongQuotes: Array<{ quote: string; fix: string }>;
   missingQuotes: string[];
-  points: Array<{ index: number; covered: boolean; similarity: number; reason: string; evidence: string }>;
+  points: Array<{
+    index: number;
+    covered: boolean;
+    status: SemanticPointStatus;
+    similarity: number;
+    reason: string;
+    evidence: string;
+    missingDetail?: string;
+  }>;
   modelUsed: string;
   elapsedMs: number;
 }
@@ -155,16 +165,21 @@ function buildFastSemanticCompareMessages(
     ? markingPoints.map((p, i) => `${i}: ${p}`).join('\n')
     : '（无单独得分点，请按参考答案核心要点评估）';
 
-  const system = `你是极速精准的阅卷与语义对比助手。直接输出严格合法的 JSON，不要任何 Markdown 代码块或多余解释。
-判断标准：按**语义等价**而非字面照抄（中英文同义表达、换句话说但意思正确均算命中！）。
+  const system = `你是宽容且精准的学科阅卷与语义对比助手。直接输出严格合法的 JSON，不要任何 Markdown 代码块或多余解释。
+核心判分原则（严禁死板字面匹配！）：
+1. **语义等价即满分（status = "full"）**：只要学生表达的核心含义与得分点一致——无论是换了同义词、用大白话解释、中英互译、主动/被动语态转换、还是公式等价变形——都必须判 "full"（covered: true, similarity >= 80），绝对不能因为措辞不同判错！
+2. **区分「部分答对」（status = "partial"）**：如果学生答出了该得分点的核心方向或一半内容，但缺少关键限定词、条件或后半句（例如答出要点但漏掉限定条件），判 "partial"（covered: false, similarity 45–75），并在 missingDetail 中用一句简短中文写出具体漏掉的那一小块。
+3. **未答到（status = "missed"）**：只有完全没提到该要点或核心结论写反时，才判 "missed"（covered: false, similarity < 45）。
+4. 总分 score（0–100）按所有得分点的加权平均（full=100%, partial=50%~65%, missed=0%）合理给分。
+
 JSON 结构如下：
 {
   "score": 0到100的整数(语义掌握度),
-  "summary": "1-2句中文点评，直接指出答对了什么、漏了什么或错了什么",
+  "summary": "1-2句中文点评，先肯定答对/部分答对的地方，再简洁指出具体漏了哪一小点",
   "matchedQuotes": ["从【学生作答】中原样摘录答对的核心短语(2-5个，必须精确出现在学生作答里)"],
-  "wrongQuotes": [{"quote": "从【学生作答】中原样摘录写错/混淆的短语", "fix": "简短纠正"}],
+  "wrongQuotes": [{"quote": "从【学生作答】中原样摘录确实写错/概念相反的短语（措辞不同但意思对的不要放进来）", "fix": "简短纠正"}],
   "missingQuotes": ["从【参考答案/得分点】中原样摘录学生遗漏的关键短语(2-5个，必须精确出现在参考答案或得分点里)"],
-  "points": [{"index": 0, "covered": true, "similarity": 90, "reason": "简短依据", "evidence": "学生作答中的对应片段"}]
+  "points": [{"index": 0, "status": "full|partial|missed", "covered": true, "similarity": 90, "reason": "简短依据", "evidence": "学生作答中的对应片段", "missingDetail": "仅 partial/missed 时填写具体缺哪一小块，full 时留空字符串"}]
 }`;
 
   const user = `/no_think
@@ -224,15 +239,42 @@ function parseSemanticDiff(
   const rawPoints = Array.isArray(obj.points) ? obj.points : [];
   const points = Array.from({ length: markingPointCount }, (_, index) => {
     const found = rawPoints.find((p) => p && typeof p === 'object' && Number((p as { index?: unknown }).index) === index) as
-      | { covered?: unknown; similarity?: unknown; reason?: unknown; evidence?: unknown }
+      | { status?: unknown; covered?: unknown; similarity?: unknown; reason?: unknown; evidence?: unknown; missingDetail?: unknown }
       | undefined;
-    const covered = found?.covered === true;
+    const rawStatus = typeof found?.status === 'string' ? found.status.trim().toLowerCase() : '';
+    const rawSim = Number(found?.similarity);
+    const hasSim = Number.isFinite(rawSim);
+    let status: SemanticPointStatus;
+    if (rawStatus === 'full' || rawStatus === 'partial' || rawStatus === 'missed') {
+      status = rawStatus;
+    } else if (found?.covered === true) {
+      status = hasSim && rawSim < 75 ? 'partial' : 'full';
+    } else if (hasSim && rawSim >= 45) {
+      status = rawSim >= 78 ? 'full' : 'partial';
+    } else {
+      status = 'missed';
+    }
+    const covered = status === 'full';
+    const similarity = Math.max(
+      0,
+      Math.min(100, Math.round(hasSim ? rawSim : status === 'full' ? 92 : status === 'partial' ? 58 : 15)),
+    );
+    const missingDetail = typeof found?.missingDetail === 'string' ? found.missingDetail.trim() : '';
     return {
       index,
       covered,
-      similarity: Math.max(0, Math.min(100, Math.round(Number(found?.similarity ?? (covered ? 90 : 20)) || 0))),
-      reason: typeof found?.reason === 'string' ? found.reason : covered ? '语义已覆盖' : '未提及该要点',
+      status,
+      similarity,
+      reason:
+        typeof found?.reason === 'string' && found.reason.trim()
+          ? found.reason.trim()
+          : status === 'full'
+            ? '语义等价命中'
+            : status === 'partial'
+              ? '答出了部分要点，细节待补全'
+              : '未提及该要点',
       evidence: typeof found?.evidence === 'string' ? found.evidence : '',
+      ...(missingDetail ? { missingDetail } : {}),
     };
   });
 
@@ -268,16 +310,17 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
   onCompareSubmit: (text: string) => void;
   onClose: () => void;
 }) {
-  const [text, setText] = useState(cardText);
-  const [compositionText, setCompositionText] = useState<string | null>(null);
+  const [hasText, setHasText] = useState(() => Boolean(cardText.trim()));
   const [historyMeta, setHistoryMeta] = useState<{ activeIndex: number; count: number }>({ activeIndex: 0, count: 1 });
   const historyRef = useRef<CueAnswerDraftHistory>({ text: cardText, versions: [{ text: cardText, savedAt: '' }], activeIndex: 0 });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hydrated = useRef(false);
-  const textLatestRef = useRef(text);
-  textLatestRef.current = text;
+  const textLatestRef = useRef(cardText);
+  const composingRef = useRef(false);
+  const comparisonInvalidatedRef = useRef(false);
   const hasComparisonRef = useRef(hasComparison);
   hasComparisonRef.current = hasComparison;
+  if (hasComparison) comparisonInvalidatedRef.current = false;
   const cardTextRef = useRef(cardText);
   cardTextRef.current = cardText;
 
@@ -288,6 +331,15 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceStreamRef = useRef<MediaStream | null>(null);
+
+  const syncDomValue = useCallback((nextValue: string) => {
+    textLatestRef.current = nextValue;
+    if (inputRef.current && inputRef.current.value !== nextValue) {
+      inputRef.current.value = nextValue;
+    }
+    const nextHas = Boolean(nextValue.trim());
+    setHasText((prev) => (prev === nextHas ? prev : nextHas));
+  }, [inputRef]);
 
   const syncHistoryMeta = useCallback((next: CueAnswerDraftHistory) => {
     setHistoryMeta((prev) =>
@@ -308,14 +360,19 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
       clearTimeout(persistTimer.current);
       persistTimer.current = null;
     }
+    const currentVal = inputRef.current ? inputRef.current.value.slice(0, 10_000) : textLatestRef.current;
+    if (currentVal !== historyRef.current.text) {
+      historyRef.current = { ...historyRef.current, text: currentVal };
+      textLatestRef.current = currentVal;
+    }
     const next = checkpointCueAnswerDraft(historyRef.current, new Date().toISOString());
     updateHistory(next, true);
     onDraftSync(next.text);
-  }, [updateHistory, onDraftSync]);
+  }, [inputRef, updateHistory, onDraftSync]);
 
   flushRef.current = checkpoint;
 
-  const saveDraft = useCallback((value: string) => {
+  const saveDraft = useCallback((value: string, writeDom = false) => {
     const sliced = value.slice(0, 10_000);
     const prevHistory = historyRef.current;
     const truncated = prevHistory.activeIndex < prevHistory.versions.length - 1;
@@ -328,10 +385,16 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
     };
     historyRef.current = next;
     if (truncated) syncHistoryMeta(next);
-    setText(sliced);
+    textLatestRef.current = sliced;
+    if (writeDom && inputRef.current && inputRef.current.value !== sliced) {
+      inputRef.current.value = sliced;
+    }
+    const nextHas = Boolean(sliced.trim());
+    setHasText((prev) => (prev === nextHas ? prev : nextHas));
 
-    // Only notify parent once if user starts editing away from an active comparison
-    if (hasComparisonRef.current && sliced !== cardTextRef.current) {
+    // Only notify parent AT MOST ONCE when editing away from an active comparison (never per keystroke!)
+    if (hasComparisonRef.current && !comparisonInvalidatedRef.current && sliced !== cardTextRef.current) {
+      comparisonInvalidatedRef.current = true;
       onDraftSync(sliced);
     }
 
@@ -340,17 +403,17 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
       persistTimer.current = null;
       const committed = checkpointCueAnswerDraft(historyRef.current, new Date().toISOString());
       updateHistory(committed, true);
-    }, Math.max(1200, CUE_ANSWER_DRAFT_HISTORY_DELAY));
-  }, [updateHistory, syncHistoryMeta, onDraftSync]);
+    }, Math.max(1500, CUE_ANSWER_DRAFT_HISTORY_DELAY));
+  }, [inputRef, updateHistory, syncHistoryMeta, onDraftSync]);
 
   useEffect(() => {
     if (hydrated.current) return;
     hydrated.current = true;
     const restored = readCueAnswerDraftHistory(sessionId, cueId, cardText);
     updateHistory(restored, false);
-    setText(restored.text);
+    syncDomValue(restored.text);
     if (restored.text !== cardText) onDraftSync(restored.text);
-  }, [sessionId, cueId, cardText, updateHistory, onDraftSync]);
+  }, [sessionId, cueId, cardText, updateHistory, syncDomValue, onDraftSync]);
 
   useEffect(() => {
     const flush = () => checkpoint();
@@ -366,12 +429,14 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
   }, [checkpoint, sessionId, cueId]);
 
   const acceptInput = (value: string, inserted?: string | null) => {
-    const result = cueAnswerInput(compositionText ?? text, value, inserted);
+    const result = cueAnswerInput(textLatestRef.current, value, inserted);
     if (result.close) {
+      if (inputRef.current) inputRef.current.value = result.text;
+      textLatestRef.current = result.text;
       checkpoint();
       onClose();
     } else {
-      saveDraft(result.text);
+      saveDraft(result.text, result.text !== value);
     }
   };
 
@@ -427,7 +492,7 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
             }
             const prev = textLatestRef.current.trim();
             const merged = prev ? `${prev}\n${cleaned}` : cleaned;
-            saveDraft(merged);
+            saveDraft(merged, true);
             onDraftSync(merged);
             setVoiceHint('✓ 语音已转写到作答区（可继续编辑或直接 AI 语义对照）');
             inputRef.current?.focus();
@@ -462,8 +527,6 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
     };
   }, []);
 
-  const displayText = compositionText ?? text;
-
   return (
     <>
       <label className="block text-sm">
@@ -489,16 +552,19 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
           rows={4}
           maxLength={10_000}
           className={styles.answerInput}
-          value={displayText}
-          onCompositionStart={() => setCompositionText(text)}
+          defaultValue={cardText}
+          onCompositionStart={() => { composingRef.current = true; }}
           onCompositionEnd={(event) => {
-            setCompositionText(null);
+            composingRef.current = false;
             acceptInput(event.currentTarget.value, event.data);
           }}
           onBlur={checkpoint}
           onChange={(event) => {
-            if (compositionText !== null || (event.nativeEvent as InputEvent).isComposing) {
-              setCompositionText(event.target.value);
+            if (composingRef.current || (event.nativeEvent as InputEvent).isComposing) {
+              const raw = event.target.value;
+              textLatestRef.current = raw;
+              const nextHas = Boolean(raw.trim());
+              setHasText((prev) => (prev === nextHas ? prev : nextHas));
             } else {
               acceptInput(event.target.value, (event.nativeEvent as InputEvent).data);
             }
@@ -517,7 +583,7 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
             if (persistTimer.current) { clearTimeout(persistTimer.current); persistTimer.current = null; }
             const next = moveCueAnswerDraftHistory(historyRef.current, -1);
             updateHistory(next);
-            setText(next.text);
+            syncDomValue(next.text);
             onDraftSync(next.text);
           }}
           className="min-h-10 rounded-xl border border-[var(--card-border)] px-3 text-xs font-semibold disabled:opacity-40"
@@ -533,7 +599,7 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
             if (persistTimer.current) { clearTimeout(persistTimer.current); persistTimer.current = null; }
             const next = moveCueAnswerDraftHistory(historyRef.current, 1);
             updateHistory(next);
-            setText(next.text);
+            syncDomValue(next.text);
             onDraftSync(next.text);
           }}
           className="min-h-10 rounded-xl border border-[var(--card-border)] px-3 text-xs font-semibold disabled:opacity-40"
@@ -543,13 +609,11 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
         <span className="text-xs text-[var(--muted-foreground)]">版本 {historyMeta.activeIndex + 1}/{historyMeta.count}</span>
         <button
           type="button"
-          disabled={!displayText.trim()}
+          disabled={!hasText}
           onClick={() => {
-            const finalValue = displayText;
-            if (compositionText !== null) {
-              setCompositionText(null);
-              saveDraft(finalValue);
-            }
+            const finalValue = (inputRef.current ? inputRef.current.value : textLatestRef.current).slice(0, 10_000);
+            composingRef.current = false;
+            saveDraft(finalValue);
             checkpoint();
             onCompareSubmit(finalValue);
           }}
@@ -570,11 +634,12 @@ const AnswerDraftComposer = memo(function AnswerDraftComposer({
   );
 });
 
-const CueAnswerCardPanel = memo(function CueAnswerCardPanel({ sessionId, cue, card, previousCards, legacyMemo, inputRef, onCompare, onCheck, onClose, initialTab = 'answer', onQuickRate }: {
+const CueAnswerCardPanel = memo(function CueAnswerCardPanel({ sessionId, cue, card, previousCards, legacyMemo, inputRef, onCompare, onCheck, onClose, initialTab = 'answer', onQuickRate, onRecordWeakPoints }: {
   sessionId: string; cue: StudyCue; card?: CueAnswerCard; previousCards: CueAnswerCard[]; legacyMemo?: string; inputRef: RefObject<HTMLTextAreaElement | null>;
   onCompare: (text: string) => void; onCheck: (index: number, checked: boolean) => void; onClose: () => void;
   initialTab?: 'answer' | 'coach';
   onQuickRate?: (status: LearningStatus, grade: FsrsGrade) => void;
+  onRecordWeakPoints?: (cueId: string, points: string[], source: 'answer-card' | 'ai-coach' | 'chatgpt' | 'manual') => void;
 }) {
   const [activeTab, setActiveTab] = useState<'answer' | 'coach'>(initialTab);
   // Synced draft text — only updated on blur/version-switch/compare/first-divergence, NOT on every keystroke!
@@ -730,13 +795,15 @@ const CueAnswerCardPanel = memo(function CueAnswerCardPanel({ sessionId, cue, ca
                     items: {
                       type: 'object',
                       additionalProperties: false,
-                      required: ['index', 'covered', 'similarity', 'reason', 'evidence'],
+                      required: ['index', 'status', 'covered', 'similarity', 'reason', 'evidence', 'missingDetail'],
                       properties: {
                         index: { type: 'integer' },
+                        status: { type: 'string', enum: ['full', 'partial', 'missed'] },
                         covered: { type: 'boolean' },
                         similarity: { type: 'integer' },
                         reason: { type: 'string' },
                         evidence: { type: 'string' },
+                        missingDetail: { type: 'string' },
                       },
                     },
                   },
@@ -759,6 +826,13 @@ const CueAnswerCardPanel = memo(function CueAnswerCardPanel({ sessionId, cue, ca
       if (controller.signal.aborted || latest.current !== key) return;
       setSemanticAi({ key, result });
       applyPoints(result.points);
+      if (onRecordWeakPoints) {
+        const missedFromPoints = result.points
+          .filter((p) => p.status !== 'full' && comparison.markingPoints[p.index])
+          .map((p) => (p.status === 'partial' && p.missingDetail ? `${comparison.markingPoints[p.index]}（缺：${p.missingDetail}）` : comparison.markingPoints[p.index]));
+        const combined = [...missedFromPoints, ...result.missingQuotes].slice(0, 4);
+        if (combined.length > 0) onRecordWeakPoints(cue.id, combined, 'answer-card');
+      }
     } catch (cause) {
       if (request.current === controller && latest.current === key) {
         if (controller.signal.reason === 'timeout') {
@@ -1012,23 +1086,56 @@ const CueAnswerCardPanel = memo(function CueAnswerCardPanel({ sessionId, cue, ca
           </div>
         </div>
 
-        {/* Marking Points MS Checklist */}
+        {/* Marking Points MS Checklist (3-tier: Full / Partial / Missed) */}
         {comparison.markingPoints.length > 0 && (
           <fieldset className="mt-4 space-y-2">
-            <legend className="text-sm font-semibold">
-              评分点自查 MS · {comparison.checkedPoints.length} / {comparison.markingPoints.length}
+            <legend className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+              <span>评分点自查 MS · {comparison.checkedPoints.length} / {comparison.markingPoints.length}</span>
+              {aiResult && (() => {
+                const fullCnt = aiResult.points.filter((p) => p.status === 'full').length;
+                const partialCnt = aiResult.points.filter((p) => p.status === 'partial').length;
+                const missedCnt = aiResult.points.filter((p) => p.status === 'missed').length;
+                return (
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">完全答对 {fullCnt}</span>
+                    {partialCnt > 0 && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-300">部分答对 {partialCnt}</span>}
+                    {missedCnt > 0 && <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-rose-700 dark:text-rose-300">未答到 {missedCnt}</span>}
+                  </span>
+                );
+              })()}
             </legend>
             {comparison.markingPoints.map((point, index) => {
-              const pt = aiResult?.points[index] ?? fallbackReport?.points[index];
+              const aiPt = aiResult?.points[index];
+              const fbPt = fallbackReport?.points[index];
+              const pt = aiPt ?? fbPt;
+              const status: SemanticPointStatus | null = aiPt
+                ? aiPt.status
+                : fbPt
+                  ? (fbPt.covered ? 'full' : fbPt.similarity >= 45 ? 'partial' : 'missed')
+                  : null;
               const checked = comparison.checkedPoints.includes(index);
+              const borderCls = checked || status === 'full'
+                ? 'border-emerald-500/40 bg-emerald-500/5'
+                : status === 'partial'
+                  ? 'border-amber-500/45 bg-amber-500/[0.07]'
+                  : 'border-[var(--card-border)]';
               return (
-                <label key={index} className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${checked ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-[var(--card-border)]'}`}>
+                <label key={index} className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${borderCls}`}>
                   <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-emerald-600" disabled={busy} checked={checked} onChange={(event) => onCheck(index, event.target.checked)} />
                   <span className="min-w-0 text-sm">
                     {markingPointLatexNodes[index]}
-                    {pt && (
-                      <span className={`mt-1.5 block text-xs ${pt.covered ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
-                        {pt.covered ? '✅ 语义命中' : '⚠️ 待补全'}（{pt.similarity}%）· {pt.reason}
+                    {pt && status && (
+                      <span
+                        className={`mt-1.5 block text-xs ${
+                          status === 'full'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : status === 'partial'
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {status === 'full' ? '✅ 完全答对（语义等价）' : status === 'partial' ? '△ 部分答对' : '○ 未答到'}（{pt.similarity}%）· {pt.reason}
+                        {aiPt?.missingDetail && status !== 'full' ? ` · 缺：${aiPt.missingDetail}` : ''}
                         {pt.evidence ? ` · 依据：「${pt.evidence}」` : ''}
                       </span>
                     )}

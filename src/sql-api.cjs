@@ -136,6 +136,9 @@ function handleSqlApi(request, response) {
             items: body.items,
           });
           break;
+        case 'task-merge-similar':
+          result = db.mergeSimilarTasks(body.date);
+          break;
         case 'task-smart-parse':
           result = db.smartParseTask(body.text, body.date);
           break;
@@ -189,6 +192,18 @@ function handleSqlApi(request, response) {
             query: body.query,
             limit: body.limit,
           });
+          break;
+        case 'exam-track-list':
+          result = db.listExamTracks({ includeArchived: Boolean(body.includeArchived) });
+          break;
+        case 'exam-track-upsert':
+          result = db.upsertExamTrack(body.track || body);
+          break;
+        case 'exam-track-bump-papers':
+          result = db.bumpExamTrackPapers(body.id, body.delta ?? 1);
+          break;
+        case 'exam-track-delete':
+          result = db.deleteExamTrack(body.id);
           break;
         case 'stats':
           result = db.getStats();

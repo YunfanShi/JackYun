@@ -420,8 +420,8 @@ export default function DesktopOnboardingWizard() {
         <header className="border-b border-[var(--card-border)] px-6 py-5">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--brand)]">
-                {isEn ? 'JackYun Desktop · First-Run Setup' : 'JackYun Desktop · 首次启动向导'}
+              <p className="text-xs font-medium text-[var(--muted-foreground)]">
+                {isEn ? 'JackYun · First-Run Setup' : 'JackYun · 首次启动向导'}
               </p>
               <h1 className="mt-1 text-xl font-bold tracking-tight">{stepTitles[step]}</h1>
             </div>
@@ -1027,7 +1027,7 @@ export default function DesktopOnboardingWizard() {
                 onClick={() => void finishOnboarding()}
                 className="rounded-xl bg-[var(--brand)] px-6 py-2.5 text-sm font-bold text-white shadow-sm dark:text-[#202124]"
               >
-                {isEn ? 'Enter JackYun Workspace →' : '立即进入 JackYun 工作台 →'}
+                {isEn ? 'Enter JackYun →' : '立即进入 JackYun →'}
               </button>
             )}
           </div>

@@ -78,6 +78,7 @@ function createFocusEngine(dataDirProvider) {
   let lastBrowserPingAt = 0;
   const lastLogByKey = new Map();
   let keepAwakeOwnedByFocus = false;
+  let suppressedScheduleKey = '';
 
   function getDb() {
     const dir = typeof dataDirProvider === 'function' ? dataDirProvider() : dataDirProvider;
@@ -113,8 +114,9 @@ function createFocusEngine(dataDirProvider) {
 
     if (settings.autoScheduleEnabled && liveTt.current) {
       const cur = liveTt.current;
+      const slotKey = `${liveTt.dateYmd}:${cur.id}`;
       const isExemptSubject = settings.exemptSubjects.includes(cur.subject);
-      if (cur.focusPolicy !== 'exempt' && !isExemptSubject) {
+      if (cur.focusPolicy !== 'exempt' && !isExemptSubject && suppressedScheduleKey !== slotKey) {
         return {
           active: true,
           source: 'schedule',
@@ -206,6 +208,7 @@ function createFocusEngine(dataDirProvider) {
     const settings = db.getSettings();
     const durMin = Number.isFinite(Number(minutes)) ? Math.max(0, Math.min(480, Math.round(Number(minutes)))) : 45;
     const now = Date.now();
+    suppressedScheduleKey = '';
     manualSession = {
       label: String(label || '深度专注').trim().slice(0, 60) || '深度专注',
       startedAtMs: now,
@@ -226,6 +229,7 @@ function createFocusEngine(dataDirProvider) {
 
   function stopManualFocus(force = false) {
     const db = getDb();
+    const settings = db.getSettings();
     if (manualSession && manualSession.strict && !force) {
       throw new Error('严格模式已开启：如需提前结束，请使用紧急解锁确认');
     }
@@ -233,8 +237,31 @@ function createFocusEngine(dataDirProvider) {
       db.addLog('session_end', manualSession.label, force ? '紧急解锁提前结束' : '手动结束专注', 'ended');
       manualSession = null;
     }
+    // Also stop active schedule-triggered auto-focus for the current class slot so
+    // clicking "停专注" in the Floating Island actually stops focus and persists across restarts.
+    const liveTt = db.getLiveTimetableStatus(new Date());
+    if (settings.autoScheduleEnabled && liveTt.current) {
+      if (settings.strictMode && !force) {
+        throw new Error('严格模式已开启：如需提前结束，请使用紧急解锁确认');
+      }
+      const cur = liveTt.current;
+      suppressedScheduleKey = `${liveTt.dateYmd}:${cur.id}`;
+      try {
+        db.setOverride({
+          dateYmd: liveTt.dateYmd,
+          entryId: cur.id,
+          subject: cur.subject,
+          room: cur.room || '',
+          focusPolicy: 'exempt',
+          canceled: false,
+        });
+      } catch {
+        // Keep in-memory suppression even if override write fails
+      }
+      db.addLog('session_end', `${cur.subject}（${cur.startTime}–${cur.endTime}）`, '手动停止当前课表专注', 'ended');
+    }
     const next = computeActiveFocus(db);
-    syncKeepAwake(next.active, db.getSettings());
+    syncKeepAwake(next.active, settings);
     return getStatus();
   }
 

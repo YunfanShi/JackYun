@@ -329,7 +329,7 @@ export function RagKnowledgeModal({
   return (
     <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-4 backdrop-blur-md" onClick={onClose}>
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-2xl dark:border-white/10 dark:bg-[#11151f]"
+        className="jy-glass-modal jy-modal-in flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] text-white"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -340,12 +340,12 @@ export function RagKnowledgeModal({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">本地知识库 · 混合向量 RAG</h2>
+                <h2 className="text-[15px] font-semibold text-white">本地知识库 · 混合向量 RAG</h2>
                 <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                   {status?.activeEngine?.startsWith('ollama:') ? `Ollama · ${status.ollamaEmbedModel}` : '本地 384D 语义向量 + BM25'}
                 </span>
               </div>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="text-[11px] text-white/55">
                 共 {status?.readyDocs ?? docs.length} 份就绪文档 · {status?.embeddedChunks ?? 0}/{status?.totalChunks ?? 0} 片段已向量化 · 100% 本地 SQLite 离线检索
               </p>
             </div>
@@ -357,7 +357,7 @@ export function RagKnowledgeModal({
               className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
                 ragEnabled
                   ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-500'
-                  : 'border border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-white/10 dark:bg-white/5 dark:text-zinc-300'
+                  : 'border border-white/[0.1] bg-white/[0.06] text-white/75 hover:bg-white/[0.12] hover:text-white'
               }`}
             >
               {ragEnabled ? '✓ 对话自动检索：开' : '对话自动检索：关'}
@@ -365,7 +365,7 @@ export function RagKnowledgeModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+              className="rounded-lg p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -373,8 +373,8 @@ export function RagKnowledgeModal({
         </div>
 
         {/* Tabs + Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/70 bg-zinc-50/70 px-5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-          <div className="flex items-center gap-1 rounded-lg bg-zinc-200/60 p-0.5 dark:bg-white/5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.03] px-5 py-2.5">
+          <div className="flex items-center gap-1 rounded-lg bg-white/[0.06] p-0.5 ring-1 ring-white/[0.08]">
             {([
               ['docs', '文档库'],
               ['search', '混合检索测试'],
@@ -386,8 +386,8 @@ export function RagKnowledgeModal({
                 onClick={() => setTab(key)}
                 className={`rounded-md px-3 py-1 text-xs font-medium transition ${
                   tab === key
-                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-white/15 dark:text-white'
-                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    ? 'bg-white text-zinc-950 shadow-sm'
+                    : 'text-white/60 hover:text-white'
                 }`}
               >
                 {label}
@@ -407,7 +407,7 @@ export function RagKnowledgeModal({
               type="button"
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
             >
               {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               导入文档 (PDF/Word/MD/TXT)
@@ -416,7 +416,7 @@ export function RagKnowledgeModal({
               type="button"
               disabled={embeddingAll}
               onClick={() => void handleEmbedAll(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/10"
+              className="inline-flex items-center gap-1 rounded-full border border-white/[0.1] bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-white/80 hover:bg-white/[0.12] hover:text-white disabled:opacity-50"
               title="重新计算全部文档片段的向量索引（如果刚安装了 Ollama nomic-embed-text 会自动切换）"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${embeddingAll ? 'animate-spin' : ''}`} />
@@ -456,7 +456,7 @@ export function RagKnowledgeModal({
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 py-12 text-center dark:border-white/15">
                   <BookOpen className="mb-2.5 h-8 w-8 text-zinc-400" />
                   <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">知识库还是空的</p>
-                  <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-1 max-w-sm text-xs text-white/55">
                     导入教材 PDF、课堂笔记 Markdown、EPQ 文献或代码文档，提问时 AI 会自动执行混合向量 + BM25 检索并标注精确出处页码。
                   </p>
                 </div>
@@ -469,7 +469,7 @@ export function RagKnowledgeModal({
                       className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition ${
                         checked
                           ? 'border-emerald-500/50 bg-emerald-500/[0.06]'
-                          : 'border-zinc-200/80 bg-white hover:border-zinc-300 dark:border-white/10 dark:bg-white/[0.02] dark:hover:border-white/20'
+                          : 'border-white/[0.09] bg-white/[0.04] hover:border-white/20 hover:bg-white/[0.07]'
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-3">
@@ -483,8 +483,8 @@ export function RagKnowledgeModal({
                         <FileText className="h-4 w-4 shrink-0 text-zinc-400" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">{doc.title}</span>
-                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-white/10 dark:text-zinc-400">
+                            <span className="truncate text-sm font-medium text-white">{doc.title}</span>
+                            <span className="rounded bg-white/[0.09] px-1.5 py-0.5 text-[10px] text-white/60">
                               {doc.chunkCount} 片段
                             </span>
                             {doc.status !== 'ready' && (
@@ -493,7 +493,7 @@ export function RagKnowledgeModal({
                               </span>
                             )}
                           </div>
-                          <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <p className="truncate text-[11px] text-white/55">
                             {doc.filename} · {(doc.charCount / 1000).toFixed(1)}k 字符 · {doc.category}
                           </p>
                         </div>
@@ -520,12 +520,12 @@ export function RagKnowledgeModal({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="输入自然语言问题或关键词，测试混合向量检索召回效果…"
-                  className="min-w-[220px] flex-1 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="min-w-[220px] flex-1 rounded-xl border border-white/[0.1] bg-white/[0.06] px-3.5 py-2 text-sm text-white placeholder:text-white/40 outline-none focus:border-emerald-400/60"
                 />
                 <select
                   value={searchMode}
                   onChange={(e) => setSearchMode(e.target.value as 'hybrid' | 'vector' | 'keyword')}
-                  className="rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-700 outline-none dark:border-white/10 dark:bg-white/5 dark:text-zinc-200"
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.06] px-3 py-2 text-xs text-white outline-none"
                 >
                   <option value="hybrid">混合 RRF (向量+BM25)</option>
                   <option value="vector">纯语义向量</option>
@@ -541,7 +541,7 @@ export function RagKnowledgeModal({
                 </button>
               </form>
               {searchMeta && (
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/55">
                   <span>命中 {hits.length} 条片段</span>
                   <span>·</span>
                   <span>耗时 {searchMeta.queryMs ?? 0} ms</span>
@@ -553,19 +553,19 @@ export function RagKnowledgeModal({
                 {hits.map((h, i) => (
                   <div
                     key={h.id}
-                    className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3.5 dark:border-white/10 dark:bg-white/[0.03]"
+                    className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3.5"
                   >
                     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <span className="font-semibold text-emerald-700 dark:text-emerald-300">
                         [{i + 1}] {h.citation}
                       </span>
-                      <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                      <div className="flex items-center gap-2 font-mono text-[10px] text-white/55">
                         <span>综合 {h.score.toFixed(2)}</span>
                         {typeof h.vectorScore === 'number' && <span>向量 {h.vectorScore.toFixed(2)}</span>}
                         {typeof h.bm25Score === 'number' && <span>BM25 {h.bm25Score.toFixed(2)}</span>}
                       </div>
                     </div>
-                    <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                    <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-white/80">
                       {h.content}
                     </p>
                   </div>
@@ -581,13 +581,13 @@ export function RagKnowledgeModal({
                   value={pasteTitle}
                   onChange={(e) => setPasteTitle(e.target.value)}
                   placeholder="文档标题（如：CAIE 9702 波动笔记）"
-                  className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.06] px-3.5 py-2 text-sm text-white placeholder:text-white/40 outline-none focus:border-emerald-400/60"
                 />
                 <input
                   value={pasteCategory}
                   onChange={(e) => setPasteCategory(e.target.value)}
                   placeholder="分类标签"
-                  className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.06] px-3.5 py-2 text-sm text-white placeholder:text-white/40 outline-none focus:border-emerald-400/60"
                 />
               </div>
               <textarea
@@ -595,7 +595,7 @@ export function RagKnowledgeModal({
                 onChange={(e) => setPasteText(e.target.value)}
                 rows={9}
                 placeholder="在此粘贴任意 Markdown、错题整理、论文段落或代码规范，保存后将自动切片并生成本地语义向量…"
-                className="w-full rounded-xl border border-zinc-200 bg-white p-3.5 text-sm leading-relaxed text-zinc-900 outline-none focus:border-emerald-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] p-3.5 text-sm leading-relaxed text-white placeholder:text-white/40 outline-none focus:border-emerald-400/60"
               />
               <div className="flex justify-end">
                 <button
@@ -759,7 +759,7 @@ export function PersonaMarketModal({
   return (
     <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-4 backdrop-blur-md" onClick={onClose}>
       <div
-        className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-2xl dark:border-white/10 dark:bg-[#11151f]"
+        className="jy-glass-modal jy-modal-in flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-[26px] text-white"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -769,10 +769,10 @@ export function PersonaMarketModal({
               <Sparkles className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h2 className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
+              <h2 className="text-[15px] font-semibold text-white">
                 {editing ? (editing === 'new' ? '创建自定义角色 (Custom GPT)' : `编辑角色 · ${editing.name}`) : '角色预设市场 · Explore GPTs'}
               </h2>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="text-[11px] text-white/55">
                 内置 12 套高频专业角色 + 无限自定义 Prompt / 开场问题 / 温度参数，本地 SQLite 持久保存
               </p>
             </div>
@@ -787,7 +787,7 @@ export function PersonaMarketModal({
                       onSelectPersona(null);
                       onClose();
                     }}
-                    className="rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                    className="rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/[0.12] hover:text-white"
                   >
                     恢复默认助手
                   </button>
@@ -795,7 +795,7 @@ export function PersonaMarketModal({
                 <button
                   type="button"
                   onClick={() => openEditor('new')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   创建角色
@@ -805,7 +805,7 @@ export function PersonaMarketModal({
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                className="rounded-lg border border-white/[0.1] bg-white/[0.05] px-3 py-1.5 text-xs text-white/75 hover:bg-white/[0.12] hover:text-white"
               >
                 返回市场
               </button>
@@ -813,7 +813,7 @@ export function PersonaMarketModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+              className="rounded-lg p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -837,7 +837,7 @@ export function PersonaMarketModal({
                   className={`flex h-8 w-8 items-center justify-center rounded-lg border text-base transition ${
                     formAvatar === emoji
                       ? 'border-violet-500 bg-violet-500/15'
-                      : 'border-zinc-200 hover:bg-zinc-100 dark:border-white/10 dark:hover:bg-white/10'
+                      : 'border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.12]'
                   }`}
                 >
                   {emoji}
@@ -851,7 +851,7 @@ export function PersonaMarketModal({
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="例如：CAIE 化学 9701 实验分析导师"
-                  className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] px-3.5 py-2 text-sm text-white placeholder:text-white/40 outline-none focus:border-violet-400/60"
                 />
               </div>
               <div>
@@ -859,7 +859,7 @@ export function PersonaMarketModal({
                 <select
                   value={formCategory}
                   onChange={(e) => setFormCategory(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] px-3 py-2 text-sm text-white placeholder:text-white/40 outline-none focus:border-violet-400/60"
                 >
                   {CATEGORY_PRESETS.map((c) => (
                     <option key={c} value={c}>{c}</option>
@@ -873,7 +873,7 @@ export function PersonaMarketModal({
                 value={formTagline}
                 onChange={(e) => setFormTagline(e.target.value)}
                 placeholder="简述这个角色擅长解决什么问题"
-                className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] px-3.5 py-2 text-sm text-white placeholder:text-white/40 outline-none focus:border-violet-400/60"
               />
             </div>
             <div>
@@ -883,7 +883,7 @@ export function PersonaMarketModal({
                 onChange={(e) => setFormPrompt(e.target.value)}
                 rows={5}
                 placeholder="详细设定 AI 的身份、思考框架、输出格式、语气与禁忌…"
-                className="w-full rounded-xl border border-zinc-200 bg-white p-3.5 text-sm leading-relaxed text-zinc-900 outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] p-3.5 text-sm leading-relaxed text-white placeholder:text-white/40 outline-none focus:border-violet-400/60"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -896,7 +896,7 @@ export function PersonaMarketModal({
                   onChange={(e) => setFormStarters(e.target.value)}
                   rows={3}
                   placeholder={'帮我分析这道题的得分点\n总结核心公式对比表'}
-                  className="w-full rounded-xl border border-zinc-200 bg-white p-3 text-xs leading-relaxed text-zinc-900 outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] p-3 text-xs leading-relaxed text-white placeholder:text-white/40 outline-none focus:border-violet-400/60"
                 />
               </div>
               <div>
@@ -919,7 +919,7 @@ export function PersonaMarketModal({
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300"
+                className="rounded-full border border-white/[0.1] bg-white/[0.06] px-4 py-2 text-xs font-medium text-white/75 hover:bg-white/[0.12] hover:text-white"
               >
                 取消
               </button>
@@ -937,14 +937,14 @@ export function PersonaMarketModal({
         ) : (
           <>
             {/* Search & Category Bar */}
-            <div className="space-y-2.5 border-b border-zinc-200/70 bg-zinc-50/70 px-5 py-3 dark:border-white/10 dark:bg-white/[0.02]">
+            <div className="space-y-2.5 border-b border-white/[0.08] bg-white/[0.03] px-5 py-3">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="搜索角色名称、学科、Prompt 关键词…"
-                  className="w-full rounded-xl border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-100"
+                  className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] py-2 pl-9 pr-3 text-sm text-white placeholder:text-white/40 outline-none focus:border-violet-400/60"
                 />
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -955,8 +955,8 @@ export function PersonaMarketModal({
                     onClick={() => setCategory(cat)}
                     className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                       category === cat
-                        ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
-                        : 'bg-zinc-200/70 text-zinc-600 hover:bg-zinc-200 dark:bg-white/8 dark:text-zinc-300 dark:hover:bg-white/15'
+                        ? 'bg-white text-zinc-950 font-semibold shadow-sm'
+                        : 'bg-white/[0.07] text-white/70 hover:bg-white/[0.14] hover:text-white'
                     }`}
                   >
                     {cat}
@@ -976,23 +976,23 @@ export function PersonaMarketModal({
                       className={`group flex flex-col justify-between rounded-2xl border p-4 transition ${
                         isActive
                           ? 'border-violet-500/60 bg-violet-500/[0.06] shadow-sm'
-                          : 'border-zinc-200/80 bg-white hover:border-zinc-300 hover:shadow-sm dark:border-white/10 dark:bg-white/[0.02] dark:hover:border-white/20'
+                          : 'border-white/[0.09] bg-white/[0.04] hover:border-white/20 hover:bg-white/[0.07]'
                       }`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2.5">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-xl dark:bg-white/8">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.09] text-xl">
                               {p.avatar || '✨'}
                             </div>
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <h3 className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">{p.name}</h3>
+                                <h3 className="truncate text-sm font-semibold text-white">{p.name}</h3>
                                 {isActive && (
                                   <span className="rounded-full bg-violet-600 px-1.5 py-0.5 text-[10px] font-medium text-white">使用中</span>
                                 )}
                               </div>
-                              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-white/55">
                                 <span>{p.category}</span>
                                 <span>·</span>
                                 <span>{p.isBuiltin ? '官方精选' : '自定义'}</span>
@@ -1010,7 +1010,7 @@ export function PersonaMarketModal({
                               type="button"
                               onClick={() => void handleAction('toggle-pin', p.id)}
                               className={`rounded-lg p-1.5 transition ${
-                                p.pinned ? 'text-amber-500' : 'text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/10'
+                                p.pinned ? 'text-amber-500' : 'text-white/50 hover:bg-white/10 hover:text-white'
                               }`}
                               title={p.pinned ? '取消置顶' : '置顶角色'}
                             >
@@ -1019,7 +1019,7 @@ export function PersonaMarketModal({
                             <button
                               type="button"
                               onClick={() => void handleAction('duplicate', p.id)}
-                              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                              className="rounded-lg p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
                               title="复制为自定义角色"
                             >
                               <Copy className="h-3.5 w-3.5" />
@@ -1027,7 +1027,7 @@ export function PersonaMarketModal({
                             <button
                               type="button"
                               onClick={() => openEditor(p)}
-                              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                              className="rounded-lg p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
                               title="编辑提示词"
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -1067,7 +1067,7 @@ export function PersonaMarketModal({
                           className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                             isActive
                               ? 'bg-violet-600 text-white'
-                              : 'bg-zinc-100 text-zinc-800 hover:bg-zinc-900 hover:text-white dark:bg-white/10 dark:text-zinc-100 dark:hover:bg-white dark:hover:text-zinc-900'
+                              : 'bg-white/[0.09] text-white hover:bg-white hover:text-zinc-950'
                           }`}
                         >
                           {isActive ? <Check className="h-3.5 w-3.5" /> : null}

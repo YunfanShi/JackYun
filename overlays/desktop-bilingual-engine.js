@@ -692,8 +692,50 @@
     }, effectiveDelay);
   }
 
+  var PACK_CACHE_KEY = '__jy_i18n_pack_v1';
+
+  function clearPendingMask() {
+    try {
+      if (document && document.documentElement && document.documentElement.dataset) {
+        delete document.documentElement.dataset.i18nPending;
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function applyPackData(data) {
+    if (data && data.zh2en && typeof data.zh2en === 'object') {
+      zh2en = Object.assign({}, data.zh2en, zh2en);
+    }
+    if (data && data.en2zh && typeof data.en2zh === 'object') {
+      en2zh = Object.assign({}, data.en2zh, en2zh);
+    }
+    packLoaded = true;
+    buildPhraseIndex();
+  }
+
   function loadStaticPack() {
     if (packLoaded || packLoading) return;
+    // Fast synchronous hydration from sessionStorage (0ms on subsequent loads/iframes)
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        var cachedRaw = sessionStorage.getItem(PACK_CACHE_KEY);
+        if (cachedRaw) {
+          var cached = JSON.parse(cachedRaw);
+          if (cached && cached.zh2en) {
+            applyPackData(cached);
+            if (currentLang === 'en' && document.body) {
+              sweepDom();
+            }
+            clearPendingMask();
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      // ignore storage errors
+    }
     packLoading = true;
     fetch(PACK_URL, { credentials: 'same-origin' })
       .then(function (res) {
@@ -702,19 +744,23 @@
       })
       .then(function (data) {
         packLoading = false;
-        packLoaded = true;
-        if (data && data.zh2en && typeof data.zh2en === 'object') {
-          zh2en = Object.assign({}, data.zh2en, zh2en);
+        applyPackData(data);
+        try {
+          if (typeof sessionStorage !== 'undefined' && data && data.zh2en) {
+            sessionStorage.setItem(PACK_CACHE_KEY, JSON.stringify(data));
+          }
+        } catch (e) {
+          // ignore quota errors
         }
-        if (data && data.en2zh && typeof data.en2zh === 'object') {
-          en2zh = Object.assign({}, data.en2zh, en2zh);
+        if (currentLang === 'en' && document.body) {
+          sweepDom();
         }
-        buildPhraseIndex();
-        scheduleSweep(10, true);
+        clearPendingMask();
       })
       .catch(function () {
         packLoading = false;
         buildPhraseIndex();
+        clearPendingMask();
       });
   }
 
@@ -724,7 +770,8 @@
     currentLang = normalized;
     syncHtmlLang(normalized);
     broadcastToIframes(normalized);
-    scheduleSweep(10, true);
+    if (document.body) sweepDom();
+    clearPendingMask();
   }
 
   function startObserver() {
@@ -734,10 +781,24 @@
       // Default Chinese UI does not need continuous DOM sweeps on every keystroke/mutation
       // unless the user has switched to English in this session.
       if (currentLang === 'zh' && !hasUsedEn) return;
+      var typing = isTypingActive();
       if (pendingRoots && mutations && mutations.length > 0 && !pendingFullSweep) {
         var addedAny = false;
         for (var i = 0; i < mutations.length; i++) {
-          var target = mutations[i].target;
+          var m = mutations[i];
+          if (m.addedNodes && m.addedNodes.length > 0) {
+            for (var j = 0; j < m.addedNodes.length; j++) {
+              var added = m.addedNodes[j];
+              if (added && (added.nodeType === 1 || added.nodeType === 3)) {
+                var aEl = added.nodeType === 1 ? added : added.parentElement;
+                if (aEl && aEl.tagName !== 'INPUT' && aEl.tagName !== 'TEXTAREA' && !aEl.isContentEditable) {
+                  pendingRoots.add(aEl);
+                  addedAny = true;
+                }
+              }
+            }
+          }
+          var target = m.target;
           var el = target && target.nodeType === 1 ? target : (target && target.parentElement);
           if (!el) continue;
           if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) continue;
@@ -748,14 +809,26 @@
           }
           pendingRoots.add(el);
           addedAny = true;
-          if (pendingRoots.size > 25) {
+          if (pendingRoots.size > 30) {
             pendingFullSweep = true;
             break;
           }
         }
-        if (addedAny) scheduleSweep(90, false);
+        if (addedAny) {
+          // Translate synchronously inside the MutationObserver microtask (BEFORE browser paint!)
+          // so route transitions & newly mounted React trees never flash Chinese.
+          if (currentLang === 'en' && !typing && packLoaded) {
+            runPendingSweep();
+          } else {
+            scheduleSweep(typing ? 250 : 16, false);
+          }
+        }
       } else {
-        scheduleSweep(90, true);
+        if (currentLang === 'en' && !typing && packLoaded) {
+          runPendingSweep();
+        } else {
+          scheduleSweep(typing ? 250 : 16, true);
+        }
       }
     });
     observer.observe(document.body, {
@@ -809,6 +882,8 @@
   });
 
   // Start loading the static local pack immediately
+  currentLang = getLang();
+  if (currentLang === 'en') hasUsedEn = true;
   loadStaticPack();
 
   function boot() {
@@ -816,11 +891,17 @@
     if (currentLang === 'en') hasUsedEn = true;
     syncHtmlLang(currentLang);
     startObserver();
-    scheduleSweep(50);
+    if (currentLang === 'en') {
+      sweepDom();
+      if (packLoaded) clearPendingMask();
+    } else {
+      clearPendingMask();
+    }
     setTimeout(function () {
       currentLang = getLang();
-      sweepDom();
-    }, 350);
+      if (currentLang === 'en') sweepDom();
+      clearPendingMask();
+    }, 180);
   }
 
   if (document.readyState === 'loading') {

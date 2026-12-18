@@ -5,13 +5,25 @@ const STORE = 'values';
 
 function openLocalData(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('本机 IndexedDB 打开超时，请刷新或重试。'));
+    }, 8000);
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const request = indexedDB.open(DATABASE, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE, { keyPath: 'key' });
     };
-    request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); resolve(request.result); };
-    request.onerror = () => reject(request.error ?? new Error('本机 IndexedDB 无法打开。'));
-    request.onblocked = () => reject(new Error('本机 IndexedDB 正在被其他页面占用。'));
+    request.onsuccess = () => done(() => { request.result.onversionchange = () => request.result.close(); resolve(request.result); });
+    request.onerror = () => done(() => reject(request.error ?? new Error('本机 IndexedDB 无法打开。')));
+    request.onblocked = () => done(() => reject(new Error('本机 IndexedDB 正在被其他页面占用。')));
   });
 }
 

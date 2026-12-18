@@ -13,6 +13,7 @@ import {
 } from './desktop-tasks-modals';
 import { clearDesktopAiContext, dispatchDesktopAiContext } from '@/lib/desktop-ai-context';
 import { DesktopTasksQuickAdd } from './desktop-tasks-quick-add';
+import DesktopExamTracksPanel from './desktop-exam-tracks-panel';
 import {
   ACTIVE_FOCUS_STORAGE_KEY,
   CATEGORY_META_EN,
@@ -61,7 +62,15 @@ export default function DesktopTasksPage() {
   const [toast, setToast] = useState('');
 
   // Navigation & Multi-View State
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    if (typeof window !== 'undefined') {
+      const v = new URLSearchParams(window.location.search).get('view');
+      if (v === 'exams' || v === 'matrix' || v === 'schedule' || v === 'kanban' || v === 'list') {
+        return v;
+      }
+    }
+    return 'list';
+  });
   const [smartList, setSmartList] = useState<SmartListKey>('today');
   const [filterCourseKey, setFilterCourseKey] = useState<string>('');
   const [filterTag, setFilterTag] = useState<string>('');
@@ -1326,6 +1335,27 @@ export default function DesktopTasksPage() {
             → 今日
           </button>
         )}
+        {task.status !== 'done' && (() => {
+          const isImp = task.priorityTier === 'must' || task.priorityTier === 'should';
+          const isUrg = Boolean(task.isUrgent);
+          const qMeta = isImp && isUrg
+            ? { label: isEn ? 'Q1 Urgent' : '重要紧急', cls: 'border-rose-500/30 bg-rose-500/10 text-rose-500', next: { priorityTier: 'should' as PriorityTier, isUrgent: false } }
+            : isImp && !isUrg
+              ? { label: isEn ? 'Q2 Focus' : '重要不紧急', cls: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400', next: { priorityTier: 'could' as PriorityTier, isUrgent: true } }
+              : !isImp && isUrg
+                ? { label: isEn ? 'Q3 Quick' : '紧急不重要', cls: 'border-sky-500/30 bg-sky-500/10 text-sky-500', next: { priorityTier: 'could' as PriorityTier, isUrgent: false } }
+                : { label: isEn ? 'Q4 Later' : '不重要不紧急', cls: 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]', next: { priorityTier: 'must' as PriorityTier, isUrgent: true } };
+          return (
+            <button
+              type="button"
+              title={isEn ? 'Click to switch Eisenhower quadrant' : '点击一键切换四象限优先级'}
+              onClick={() => void updateTask(task.id, qMeta.next, isEn ? 'Priority updated' : '已切换优先级象限')}
+              className={`whitespace-nowrap rounded-lg border px-1.5 py-1 text-[10px] font-medium transition-opacity hover:opacity-85 ${qMeta.cls}`}
+            >
+              {qMeta.label}
+            </button>
+          );
+        })()}
         <button
           type="button"
           title="再刷一份（复制任务）"
@@ -1702,6 +1732,7 @@ export default function DesktopTasksPage() {
               { id: 'matrix', label: isEn ? 'Matrix' : '四象限', icon: 'grid_view' },
               { id: 'schedule', label: isEn ? 'Timeline' : '课表日程', icon: 'view_timeline' },
               { id: 'kanban', label: isEn ? 'Board' : '看板', icon: 'view_kanban' },
+              { id: 'exams', label: isEn ? 'Exams' : '考试追踪', icon: 'event_upcoming' },
             ] as Array<{ id: ViewMode; label: string; icon: string }>).map((v) => (
               <button
                 key={v.id}
@@ -2270,7 +2301,7 @@ export default function DesktopTasksPage() {
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <button
                     type="button"
-                    onClick={() => void updateTask(task.id, { scopeBucket: 'today', date: selectedDate, priorityTier: 'must', incrementPostpone: true }, '已排入今日必做')}
+                    onClick={() => void updateTask(task.id, { scopeBucket: 'today', date: selectedDate, incrementPostpone: true }, '已排入今日清单')}
                     className="rounded-lg bg-rose-500/15 px-2.5 py-1 font-medium text-rose-500 hover:bg-rose-500/25"
                   >
                     → 今日必做
@@ -2488,6 +2519,36 @@ export default function DesktopTasksPage() {
                 <span className="material-icons-round text-sm">checklist</span>
                 <span>{multiSelectMode ? `退出批量选择 (${selectedTaskIds.length})` : '批量选择任务'}</span>
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const httpRes = await fetch('/__desktop/v1/sql', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ action: 'task-merge-similar', date: selectedDate }),
+                    });
+                    const payload = (await httpRes.json()) as { result?: { mergedGroups: number; removedCount: number } };
+                    const res = payload.result || { mergedGroups: 0, removedCount: 0 };
+                    await loadState(selectedDate);
+                    if (res.removedCount > 0) {
+                      showToast(
+                        isEn
+                          ? `Merged ${res.mergedGroups} similar task group(s) (-${res.removedCount} duplicates).`
+                          : `已合并 ${res.mergedGroups} 组同类待办（精简 ${res.removedCount} 条重复项）`,
+                      );
+                    } else {
+                      showToast(isEn ? 'No duplicate or mergeable tasks found.' : '当前没有可合并的同类待办。');
+                    }
+                  } catch {
+                    showToast(isEn ? 'Merge failed.' : '合并失败，请重试。');
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--foreground)]/30"
+              >
+                <span className="material-icons-round text-sm">merge_type</span>
+                <span>{isEn ? 'Merge Similar' : '合并同类待办'}</span>
+              </button>
               {multiSelectMode && (
                 <button
                   type="button"
@@ -2528,6 +2589,15 @@ export default function DesktopTasksPage() {
             <div className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] py-16 text-center text-xs text-[var(--muted-foreground)]">
               正在读取本机 SQLite 任务与课表…
             </div>
+          ) : viewMode === 'exams' ? (
+            /* ==================== VIEW 5: EXAM LONG-TERM TRACKING (考试长期任务) ==================== */
+            <DesktopExamTracksPanel
+              isEn={isEn}
+              selectedDate={selectedDate}
+              subjectSuggestions={Array.from(new Set((ttCtx?.courses || []).map((c) => c.shortName).filter(Boolean)))}
+              onTaskCreated={() => void loadState(selectedDate)}
+              onNotify={(msg) => showToast(msg)}
+            />
           ) : viewMode === 'list' ? (
             /* ==================== VIEW 1: TICKTICK LIST VIEW ==================== */
             <div className="space-y-4">

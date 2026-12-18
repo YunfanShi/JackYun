@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import CueDashboard from '@/components/modules/schedule/cue-dashboard';
+import DesktopExamRiskRadar from '@/components/modules/dashboard/desktop-exam-risk-radar';
 import { OPEN_GUIDE_FLOAT_EVENT, OPEN_PLUGIN_LAUNCHER_EVENT, PLUGINS_CHANGED_EVENT } from '@/components/layout/desktop-plugin-host';
 import type { DesktopPluginRecord } from '@/components/layout/desktop-plugin-sdk-frame';
 import { useLanguage } from '@/components/language-provider';
@@ -1071,11 +1072,7 @@ export default function DesktopDashboardPage() {
         <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
-              <div className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.14em] text-[var(--muted-foreground)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                <span>{isEn ? 'DATA-DRIVEN STUDY FOCUS' : '基于你真实数据的今日精准突破'}</span>
-              </div>
-              <h2 className="mt-1.5 text-base font-semibold tracking-tight text-[var(--foreground)]">
+              <h2 className="text-base font-semibold tracking-tight text-[var(--foreground)]">
                 {insights.focusTarget && insights.focusTarget.weak > 0
                   ? (isEn
                     ? `Top priority: ${insights.focusTarget.subject} (${insights.focusTarget.weak} weak · ${insights.focusTarget.due} due)`
@@ -1158,6 +1155,9 @@ export default function DesktopDashboardPage() {
         </section>
       )}
 
+      {/* Exam Risk Radar: Countdown × Retention × Tasks */}
+      <DesktopExamRiskRadar />
+
       {/* Centerpiece: Today's CUE Review Overview */}
       <section className="overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--card-border)] px-6 py-4">
@@ -1176,8 +1176,7 @@ export default function DesktopDashboardPage() {
       <section>
         <div className="mb-4 flex items-end justify-between">
           <div>
-            <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--muted-foreground)]">{t.workspaceSectionLabel}</p>
-            <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-[var(--foreground)]">{t.workspaceSectionTitle}</h2>
+            <h2 className="text-lg font-semibold tracking-[-0.02em] text-[var(--foreground)]">{t.workspaceSectionTitle}</h2>
           </div>
           <span className="text-xs text-[var(--muted-foreground)]">{WORKSPACE_TOOLS.length} {t.workspaceCountSuffix}</span>
         </div>
