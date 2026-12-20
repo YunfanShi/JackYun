@@ -25,13 +25,13 @@ const GITHUB_BRANCH = process.env.JACKYUN_PLUGIN_BRANCH || 'main';
 const PLUGIN_DEFAULTS = {
   'jackyun-scanner': {
     id: 'jackyun-scanner',
-    name: 'JackYun Scanner · 4K 试卷扫描',
+    name: 'JackYun Scanner',
     description: 'Apple Silicon 原生 Swift/Metal 文档扫描软件：专配 DJI Osmo Pocket 4 与 iPhone 共享相机，空格即扫，本地 Vision OCR 可搜索 PDF，联动 Google Drive 自动上传与无限快捷归档路径。',
     version: '1.0.0',
     platforms: ['macos'],
     capabilities: ['ui', 'storage', 'command', 'native-app', 'cloud-sync'],
     permissions: ['native-app-launch', 'google-drive', 'filesystem-export', 'camera-device', 'module-storage'],
-    ui: { title: 'JackYun Scanner · 4K 试卷扫描', entry: 'index.html', surface: 'workspace', icon: 'document_scanner', accent: '#60a5fa', category: 'native-software' },
+    ui: { title: 'JackYun Scanner', entry: 'index.html', surface: 'workspace', icon: 'document_scanner', accent: '#60a5fa', category: 'native-software' },
     nativeApp: {
       kind: 'macos-app',
       appPath: '/Applications/JackYun Scanner.app',
