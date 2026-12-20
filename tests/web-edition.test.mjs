@@ -141,12 +141,13 @@ test('Android and Web Edition project scaffolds exist with aligned 0.4.5 metadat
   const mainActivityPath = path.join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'top', 'jackyun', 'android', 'MainActivity.kt');
   assert.equal(fs.existsSync(mainActivityPath), true);
   const mainActivity = fs.readFileSync(mainActivityPath, 'utf8');
-  for (const token of ['jackyun.top', 'portal-shell', 'syncTheme', 'saveExportedFile', 'pushBytesToMacLan', 'currentDeviceClass', 'openMacConnectHub']) {
+  for (const token of ['jackyun.top', 'portal-shell', 'syncTheme', 'saveExportedFile', 'pushBytesToMacLan', 'currentDeviceClass', 'openMacConnectHub', 'onShowCustomView', 'showMacInboxDialog', 'checkForUpdatesFromGitHub']) {
     assert.ok(mainActivity.includes(token), `MainActivity.kt missing ${token}`);
   }
   assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'www', 'offline.html')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'www', 'macos-mobile-design.css')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'res', 'xml', 'file_paths.xml')), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'res', 'xml', 'shortcuts.xml')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'res', 'values-v28', 'styles.xml')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'Dockerfile')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'docker-compose.yml')), true);

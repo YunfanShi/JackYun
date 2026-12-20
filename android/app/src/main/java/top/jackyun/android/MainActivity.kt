@@ -28,6 +28,7 @@ import android.util.Base64
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -41,12 +42,14 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -61,7 +64,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -74,14 +80,16 @@ import java.util.concurrent.Executors
  * JackYun Android — Flagship Full-Portal Native Shell (macOS Desktop Parity).
  *
  * - Exact Obsidian & Alabaster visual parity with macOS Desktop (dynamic system bar theme sync,
- *   branded Obsidian splash overlay, bundled macOS responsive CSS fallback).
+ *   branded Obsidian splash overlay, bundled macOS responsive CSS fallback, algorithmic darkening).
  * - Multi-device adaptation across compact phones, punch-hole/notch phones, foldables,
  *   portrait/landscape tablets, and split-screen multi-window with zero WebView reload.
- * - Full Android <-> macOS Desktop interop:
+ * - Full-screen video playback (onShowCustomView/onHideCustomView) with immersive system bars.
+ * - App Shortcuts (jackyun://open/cue|tasks|ai and jackyun://mac-hub).
+ * - Full Bidirectional Android <-> macOS Desktop interop:
  *   1) Native blob:/data: export interception saved to Downloads/JackYun/ via MediaStore
- *   2) Direct LAN LocalDrop push to macOS Desktop (port 45818 + 6-digit PIN)
+ *   2) Direct LAN LocalDrop push & inbox pull with macOS Desktop (port 45818 + 6-digit PIN)
  *   3) System Share Sheet (FileProvider) & incoming ACTION_SEND share target
- *   4) One-tap switcher between Official Cloud Portal and LAN Mac/Web server
+ *   4) In-app GitHub Release update checker & 1-tap APK download
  */
 class MainActivity : AppCompatActivity() {
 
@@ -90,10 +98,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var splashOverlay: FrameLayout
 
+    private var customVideoView: View? = null
+    private var customVideoCallback: WebChromeClient.CustomViewCallback? = null
+
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastBackPressedMs: Long = 0L
     private var keepAwakeEnabled: Boolean = false
     private var splashDismissed: Boolean = false
+    private var activeThemeName: String = "dark"
 
     private var safeTopPx: Int = 0
     private var safeBottomPx: Int = 0
@@ -123,6 +135,19 @@ class MainActivity : AppCompatActivity() {
             .appendPath("assets")
             .appendPath("www")
             .appendPath("offline.html")
+            .build()
+            .toString()
+    }
+
+    private val githubLatestReleaseApiUrl: String by lazy {
+        Uri.Builder()
+            .scheme("https")
+            .authority("api.github.com")
+            .appendPath("repos")
+            .appendPath("YunfanShi")
+            .appendPath("JackYun")
+            .appendPath("releases")
+            .appendPath("latest")
             .build()
             .toString()
     }
@@ -242,9 +267,12 @@ class MainActivity : AppCompatActivity() {
             safeRightPx = (sysBars.right / density).toInt()
             imeBottomPx = (ime.bottom / density).toInt()
 
-            // Apply top/left/right system bar padding cleanly; let bottom adjust with IME
-            val bottomPad = maxOf(sysBars.bottom, ime.bottom)
-            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            if (customVideoView != null) {
+                view.setPadding(0, 0, 0, 0)
+            } else {
+                val bottomPad = maxOf(sysBars.bottom, ime.bottom)
+                view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            }
             pushDeviceLayoutToWeb()
             insets
         }
@@ -260,17 +288,30 @@ class MainActivity : AppCompatActivity() {
         configureDownloads()
         configureBackNavigation()
 
-        val launchUrl = intent?.dataString?.takeIf { isValidHttpUrl(it) } ?: resolveTargetUrl()
-        loadPortalUrl(launchUrl)
+        val initialUrl = resolveLaunchUrl(intent)
+        loadPortalUrl(initialUrl)
+        handleShortcutActions(intent)
         handleIncomingShareIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val deepLink = intent.dataString
-        if (!deepLink.isNullOrBlank() && isValidHttpUrl(deepLink)) {
-            loadPortalUrl(deepLink)
+        val uri = intent.data
+        if (uri != null) {
+            if (uri.scheme == "jackyun") {
+                if (uri.host == "mac-hub") {
+                    showMacConnectHubDialog()
+                    return
+                }
+                val target = resolveLaunchUrl(intent)
+                loadPortalUrl(target)
+                return
+            }
+            val raw = uri.toString()
+            if (isValidHttpUrl(raw)) {
+                loadPortalUrl(raw)
+            }
         }
         handleIncomingShareIntent(intent)
     }
@@ -288,6 +329,30 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         ioExecutor.shutdownNow()
+    }
+
+    private fun resolveLaunchUrl(intent: Intent?): String {
+        val uri = intent?.data
+        if (uri != null) {
+            if (uri.scheme == "jackyun" && uri.host == "open") {
+                val seg = uri.pathSegments.firstOrNull()?.trim().orEmpty()
+                if (seg.isNotEmpty() && Regex("^[a-zA-Z0-9_-]{1,32}$").matches(seg)) {
+                    val base = resolveTargetUrl().trimEnd('/')
+                    val baseUri = Uri.parse(base)
+                    return baseUri.buildUpon().path("/$seg").build().toString()
+                }
+            }
+            val raw = uri.toString()
+            if (isValidHttpUrl(raw)) return raw
+        }
+        return resolveTargetUrl()
+    }
+
+    private fun handleShortcutActions(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme == "jackyun" && uri.host == "mac-hub") {
+            rootContainer.postDelayed({ showMacConnectHubDialog() }, 350L)
+        }
     }
 
     private fun buildObsidianSplashOverlay(): FrameLayout {
@@ -347,6 +412,7 @@ class MainActivity : AppCompatActivity() {
     private fun applySystemBarTheme(themeName: String) {
         runOnUiThread {
             val normalized = themeName.lowercase().trim()
+            activeThemeName = normalized
             val isLight = normalized == "light"
             val bgHex = when (normalized) {
                 "light" -> LIGHT_BG
@@ -452,6 +518,10 @@ class MainActivity : AppCompatActivity() {
             userAgentString = "$userAgentString JackYunAndroid/${BuildConfig.VERSION_NAME} Device/${currentDeviceClass()}"
         }
 
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, true)
+        }
+
         webView.addJavascriptInterface(JackYunBridge(), "JackYunAndroid")
 
         webView.webViewClient = object : WebViewClient() {
@@ -520,6 +590,32 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                if (customVideoView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customVideoView = view
+                customVideoCallback = callback
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                rootContainer.setPadding(0, 0, 0, 0)
+                rootContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+
+            override fun onHideCustomView() {
+                exitCustomVideoFullscreen()
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
                     val grants = request.resources
@@ -570,13 +666,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun exitCustomVideoFullscreen() {
+        val view = customVideoView ?: return
+        rootContainer.removeView(view)
+        customVideoView = null
+        customVideoCallback?.onCustomViewHidden()
+        customVideoCallback = null
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        applySystemBarTheme(activeThemeName)
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
     private fun injectMacOsParityAndBridges(view: WebView) {
         pushDeviceLayoutToWeb()
         val encodedCss = Base64.encodeToString(bundledDesignCss.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val js = """
             (function() {
               try {
-                // 1. Ensure macOS Obsidian & Multi-Device CSS is always active
                 if (!document.getElementById('jy-android-macos-css') && '$encodedCss') {
                   var cssText = decodeURIComponent(escape(atob('$encodedCss')));
                   var style = document.createElement('style');
@@ -585,7 +692,6 @@ class MainActivity : AppCompatActivity() {
                   document.head.appendChild(style);
                 }
 
-                // 2. Ensure ambient fluid backdrop exists even on older servers
                 var shell = document.querySelector('[data-portal-shell]');
                 if (shell && !shell.querySelector('.jy-portal-fluid-backdrop')) {
                   var bd = document.createElement('div');
@@ -595,7 +701,6 @@ class MainActivity : AppCompatActivity() {
                   shell.insertBefore(bd, shell.firstChild);
                 }
 
-                // 3. Live theme observer -> Android status/navigation bar sync
                 if (!window.__jyThemeObserverInstalled) {
                   window.__jyThemeObserverInstalled = true;
                   var syncNow = function() {
@@ -611,7 +716,6 @@ class MainActivity : AppCompatActivity() {
                   });
                 }
 
-                // 4. Intercept blob:/data: exports so JSON/CUE/Notes downloads save to Downloads/JackYun & can push to Mac
                 if (!window.__jyBlobDownloadHooked) {
                   window.__jyBlobDownloadHooked = true;
                   document.addEventListener('click', function(ev) {
@@ -645,33 +749,40 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "正在导出文件到下载目录…", Toast.LENGTH_SHORT).show()
                 return@setDownloadListener
             }
-            try {
-                val uri = Uri.parse(url)
-                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                val request = DownloadManager.Request(uri).apply {
-                    setMimeType(mimeType)
-                    addRequestHeader("User-Agent", userAgent)
-                    val cookies = CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrEmpty()) {
-                        addRequestHeader("Cookie", cookies)
-                    }
-                    setTitle(fileName)
-                    setDescription("JackYun 正在下载文件")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "JackYun/$fileName")
+            enqueueDownload(url, URLUtil.guessFileName(url, contentDisposition, mimeType), mimeType, userAgent)
+        }
+    }
+
+    private fun enqueueDownload(url: String, fileName: String, mimeType: String?, userAgent: String? = null) {
+        try {
+            val uri = Uri.parse(url)
+            val request = DownloadManager.Request(uri).apply {
+                if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
+                if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                val cookies = CookieManager.getInstance().getCookie(url)
+                if (!cookies.isNullOrEmpty()) {
+                    addRequestHeader("Cookie", cookies)
                 }
-                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(request)
-                Toast.makeText(this, "已开始下载：$fileName", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                openExternalIntent(Uri.parse(url))
+                setTitle(fileName)
+                setDescription("JackYun 正在下载文件")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "JackYun/$fileName")
             }
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.enqueue(request)
+            Toast.makeText(this, "已开始下载：$fileName", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            openExternalIntent(Uri.parse(url))
         }
     }
 
     private fun configureBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (customVideoView != null) {
+                    exitCustomVideoFullscreen()
+                    return
+                }
                 if (webView.canGoBack()) {
                     webView.goBack()
                     return
@@ -798,7 +909,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveExportedBytes(fileName: String, mimeType: String, bytes: ByteArray): File {
         val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_").ifBlank { "jackyun-export.json" }
-        // 1. Save to public Downloads/JackYun via MediaStore (Android 10+) or direct Downloads dir
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
@@ -816,10 +926,9 @@ class MainActivity : AppCompatActivity() {
                 FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
             }
         } catch (_: Exception) {
-            // Fall through to cache file for sharing/Mac push
+            // Fall through to cache copy
         }
 
-        // 2. Also keep a copy in cache/exports for instant FileProvider sharing & Mac LocalDrop upload
         val exportDir = File(cacheDir, "exports").apply { mkdirs() }
         val cachedFile = File(exportDir, safeName)
         FileOutputStream(cachedFile).use { it.write(bytes) }
@@ -933,6 +1042,129 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showMacInboxDialog() {
+        val macBase = normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        val macPin = prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty().trim()
+        if (macBase.isEmpty() || !Regex("^\\d{6}$").matches(macPin)) {
+            Toast.makeText(this, "请先填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(this, "正在获取 Mac LocalDrop 收件箱…", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            try {
+                val conn = (URL("$macBase/lan/files").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 10000
+                    setRequestProperty("X-JackYun-Pin", macPin)
+                }
+                val code = conn.responseCode
+                val body = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
+                conn.disconnect()
+                if (code !in 200..299) {
+                    runOnUiThread { Toast.makeText(this, "获取失败（HTTP $code），请检查配对码", Toast.LENGTH_LONG).show() }
+                    return@execute
+                }
+                val drops = JSONObject(body).optJSONArray("drops") ?: JSONArray()
+                val labels = mutableListOf<String>()
+                val items = mutableListOf<JSONObject>()
+                for (i in 0 until drops.length()) {
+                    val obj = drops.optJSONObject(i) ?: continue
+                    items.add(obj)
+                    val kind = obj.optString("kind")
+                    val title = if (kind == "text") "📝 ${obj.optString("text").take(42)}" else "📄 ${obj.optString("name")}"
+                    labels.add(title)
+                }
+                runOnUiThread {
+                    if (items.isEmpty()) {
+                        Toast.makeText(this, "Mac LocalDrop 暂无传输记录", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Mac 发来的文件与文字（点击下载/复制）")
+                        .setItems(labels.toTypedArray()) { _, which ->
+                            val selected = items[which]
+                            if (selected.optString("kind") == "text") {
+                                val text = selected.optString("text")
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("JackYun Mac", text))
+                                performHaptic("success")
+                                Toast.makeText(this, "已复制 Mac 文本到剪贴板", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val id = URLEncoder.encode(selected.optString("id"), "UTF-8")
+                                val name = selected.optString("name", "mac-file")
+                                val mime = selected.optString("mime", "application/octet-stream")
+                                val dlUrl = "$macBase/lan/files/download/$id?pin=${URLEncoder.encode(macPin, "UTF-8")}"
+                                enqueueDownload(dlUrl, name, mime)
+                            }
+                        }
+                        .setNegativeButton("关闭", null)
+                        .show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "连接 Mac 失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun checkForUpdatesFromGitHub() {
+        Toast.makeText(this, "正在检查 GitHub 最新版本…", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            try {
+                val conn = (URL(githubLatestReleaseApiUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 10000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "JackYunAndroid/${BuildConfig.VERSION_NAME}")
+                }
+                val code = conn.responseCode
+                val body = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
+                conn.disconnect()
+                if (code !in 200..299) {
+                    runOnUiThread { Toast.makeText(this, "检查更新失败（HTTP $code）", Toast.LENGTH_SHORT).show() }
+                    return@execute
+                }
+                val json = JSONObject(body)
+                val latestTag = json.optString("tag_name").removePrefix("v").trim()
+                val assets = json.optJSONArray("assets") ?: JSONArray()
+                var apkUrl = ""
+                var apkName = "JackYun-Android-$latestTag-universal.apk"
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkName = name
+                        apkUrl = asset.optString("browser_download_url")
+                        break
+                    }
+                }
+                runOnUiThread {
+                    if (latestTag.isEmpty() || latestTag == BuildConfig.VERSION_NAME) {
+                        Toast.makeText(this, "当前已是最新版本（v${BuildConfig.VERSION_NAME}）", Toast.LENGTH_SHORT).show()
+                    } else if (apkUrl.isNotEmpty()) {
+                        AlertDialog.Builder(this)
+                            .setTitle("发现新版本 v$latestTag")
+                            .setMessage("当前版本：v${BuildConfig.VERSION_NAME}\n最新版本：v$latestTag\n是否立即下载最新 APK 安装包？")
+                            .setPositiveButton("立即下载 APK") { _, _ ->
+                                enqueueDownload(apkUrl, apkName, "application/vnd.android.package-archive")
+                            }
+                            .setNegativeButton("稍后", null)
+                            .show()
+                    } else {
+                        Toast.makeText(this, "发现新版本 v$latestTag，请前往 GitHub Releases 查看", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "检查更新失败：${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun showMacConnectHubDialog() {
         runOnUiThread {
             val bgCard = GradientDrawable().apply {
@@ -944,7 +1176,7 @@ class MainActivity : AppCompatActivity() {
             }
             val container = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dpToPx(20), dpToPx(18), dpToPx(20), dpToPx(12))
+                setPadding(dpToPx(20), dpToPx(18), dpToPx(20), dpToPx(14))
             }
 
             fun makeLabel(text: String): TextView = TextView(this).apply {
@@ -967,6 +1199,23 @@ class MainActivity : AppCompatActivity() {
                     cornerRadius = dpToPx(12).toFloat()
                     setStroke(dpToPx(1), Color.parseColor("#2B3040"))
                 }
+            }
+
+            fun makeActionButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+                text = label
+                isAllCaps = false
+                setTextColor(Color.parseColor("#F5F5F7"))
+                textSize = 13f
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1C2030"))
+                    cornerRadius = dpToPx(12).toFloat()
+                    setStroke(dpToPx(1), Color.parseColor("#2F364B"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dpToPx(8) }
+                setOnClickListener { onClick() }
             }
 
             val header = TextView(this).apply {
@@ -998,17 +1247,57 @@ class MainActivity : AppCompatActivity() {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             )
 
+            val keepAwakeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dpToPx(12), 0, dpToPx(4))
+            }
+            val keepAwakeLabel = TextView(this).apply {
+                text = "专注防息屏（保持屏幕常亮）"
+                setTextColor(Color.parseColor("#E4E6EE"))
+                textSize = 13.5f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val keepAwakeSwitch = Switch(this).apply {
+                isChecked = keepAwakeEnabled
+                setOnCheckedChangeListener { _, isChecked ->
+                    keepAwakeEnabled = isChecked
+                    prefs.edit().putBoolean(KEY_KEEP_AWAKE, isChecked).apply()
+                    if (isChecked) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    performHaptic("light")
+                }
+            }
+            keepAwakeRow.addView(keepAwakeLabel)
+            keepAwakeRow.addView(keepAwakeSwitch)
+
             container.addView(header)
             container.addView(sub)
-            container.addView(makeLabel("1. Mac 局域网 LocalDrop 地址（端口 45818，用于数据/文件/音乐互通）"))
+            container.addView(makeLabel("1. Mac 局域网 LocalDrop 地址（端口 45818，文件/文字/数据双向互通）"))
             container.addView(macUrlInput)
             container.addView(makeLabel("Mac 6 位配对码"))
             container.addView(macPinInput)
-            container.addView(makeLabel("2. 工作台服务器地址（留空使用官方云端 Portal，或填局域网 Web 地址）"))
+            container.addView(makeLabel("2. 工作台服务器地址（留空默认官方云端，或填局域网 Web 地址）"))
             container.addView(portalUrlInput)
+            container.addView(keepAwakeRow)
+
+            var dialogRef: AlertDialog? = null
+            container.addView(makeActionButton("📥 查看 Mac 发来的文件与文字（LocalDrop 收件箱）") {
+                prefs.edit()
+                    .putString(KEY_MAC_LAN_URL, macUrlInput.text.toString().trim().trimEnd('/'))
+                    .putString(KEY_MAC_LAN_PIN, macPinInput.text.toString().trim())
+                    .apply()
+                dialogRef?.dismiss()
+                showMacInboxDialog()
+            })
+            container.addView(makeActionButton("🔄 检查 GitHub 最新 APK 更新") {
+                dialogRef?.dismiss()
+                checkForUpdatesFromGitHub()
+            })
+
             scroll.addView(container)
 
-            AlertDialog.Builder(this)
+            dialogRef = AlertDialog.Builder(this)
                 .setView(scroll)
                 .setPositiveButton("保存并应用") { _, _ ->
                     val newMacUrl = macUrlInput.text.toString().trim().trimEnd('/')
@@ -1022,9 +1311,8 @@ class MainActivity : AppCompatActivity() {
                         else if (isValidHttpUrl(newPortalUrl)) putString(KEY_SERVER_URL, newPortalUrl)
                     }.apply()
 
-                    val target = resolveTargetUrl()
                     Toast.makeText(this, "已保存设置", Toast.LENGTH_SHORT).show()
-                    loadPortalUrl(target)
+                    loadPortalUrl(resolveTargetUrl())
                 }
                 .setNeutralButton("打开 Mac LocalDrop") { _, _ ->
                     val rawMac = macUrlInput.text.toString().trim().trimEnd('/')
@@ -1041,10 +1329,11 @@ class MainActivity : AppCompatActivity() {
                         loadPortalUrl(dest)
                     }
                 }
-                .setNegativeButton("导出本机数据") { _, _ ->
+                .setNegativeButton("导出数据到 Mac") { _, _ ->
                     triggerWebExportToMac()
                 }
-                .show()
+                .create()
+            dialogRef.show()
         }
     }
 
@@ -1156,6 +1445,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun haptic(style: String) {
             performHaptic(style)
+        }
+
+        @JavascriptInterface
+        fun checkForUpdates() {
+            checkForUpdatesFromGitHub()
+        }
+
+        @JavascriptInterface
+        fun openMacInbox() {
+            showMacInboxDialog()
         }
 
         @JavascriptInterface

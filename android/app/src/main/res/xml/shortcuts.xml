@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="cue_review"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_cue_short"
+        android:shortcutLongLabel="@string/shortcut_cue_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="jackyun://open/cue"
+            android:targetPackage="top.jackyun.android"
+            android:targetClass="top.jackyun.android.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="tasks_schedule"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_tasks_short"
+        android:shortcutLongLabel="@string/shortcut_tasks_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="jackyun://open/tasks"
+            android:targetPackage="top.jackyun.android"
+            android:targetClass="top.jackyun.android.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="ai_assistant"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_ai_short"
+        android:shortcutLongLabel="@string/shortcut_ai_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="jackyun://open/ai"
+            android:targetPackage="top.jackyun.android"
+            android:targetClass="top.jackyun.android.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="mac_hub"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_mac_short"
+        android:shortcutLongLabel="@string/shortcut_mac_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="jackyun://mac-hub"
+            android:targetPackage="top.jackyun.android"
+            android:targetClass="top.jackyun.android.MainActivity" />
+    </shortcut>
+</shortcuts>

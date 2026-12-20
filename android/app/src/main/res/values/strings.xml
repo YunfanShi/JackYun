@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">JackYun</string>
+    <string name="shortcut_cue_short">CUE 复习</string>
+    <string name="shortcut_cue_long">开始今日 CUE 间隔复习</string>
+    <string name="shortcut_tasks_short">任务与课表</string>
+    <string name="shortcut_tasks_long">打开任务与今日课表</string>
+    <string name="shortcut_ai_short">AI 助手</string>
+    <string name="shortcut_ai_long">打开 JackYun AI 助手</string>
+    <string name="shortcut_mac_short">Mac 互联</string>
+    <string name="shortcut_mac_long">打开 Mac 局域网快传与数据导出</string>
 </resources>
