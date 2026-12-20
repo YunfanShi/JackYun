@@ -133,7 +133,7 @@ test('Web Edition enforces JACKYUN_WEB_PASSCODE and unlocks via /__web_login', (
   assert.ok(String(okLogin.headers['set-cookie'] || '').startsWith('jackyun_desktop_session='));
 });
 
-test('Android and Web Edition project scaffolds exist with aligned 0.4.5 metadata', () => {
+test('Android and Web Edition project scaffolds exist with aligned 0.4.5 metadata and Mac interop', () => {
   const gradlePath = path.join(repoRoot, 'android', 'app', 'build.gradle.kts');
   assert.equal(fs.existsSync(gradlePath), true);
   const gradle = fs.readFileSync(gradlePath, 'utf8');
@@ -141,9 +141,36 @@ test('Android and Web Edition project scaffolds exist with aligned 0.4.5 metadat
   const mainActivityPath = path.join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'top', 'jackyun', 'android', 'MainActivity.kt');
   assert.equal(fs.existsSync(mainActivityPath), true);
   const mainActivity = fs.readFileSync(mainActivityPath, 'utf8');
-  assert.ok(mainActivity.includes('jackyun.top'));
-  assert.ok(mainActivity.includes('portal-shell'));
+  for (const token of ['jackyun.top', 'portal-shell', 'syncTheme', 'saveExportedFile', 'pushBytesToMacLan', 'currentDeviceClass', 'openMacConnectHub']) {
+    assert.ok(mainActivity.includes(token), `MainActivity.kt missing ${token}`);
+  }
   assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'www', 'offline.html')), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'www', 'macos-mobile-design.css')), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'res', 'xml', 'file_paths.xml')), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'res', 'values-v28', 'styles.xml')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'Dockerfile')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'docker-compose.yml')), true);
+});
+
+test('macOS unified-backup natively accepts Android/Web jackyun-cross-device-export-v1 archives', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const { previewUnifiedImport } = req(path.join(repoRoot, 'src', 'unified-backup.cjs'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jackyun-interop-test-'));
+  try {
+    const preview = previewUnifiedImport(tmpDir, {
+      format: 'jackyun-cross-device-export-v1',
+      sourcePlatform: 'android',
+      exportedAt: new Date().toISOString(),
+      cues: [{ id: 'c1', question: '2+2', answer: '4' }],
+      localStorage: { theme: 'dark', lang: 'zh' },
+    });
+    assert.equal(preview.valid, true);
+    assert.equal(preview.sourceKind, 'cross-device-export');
+    assert.equal(preview.learningDbCueCount, 1);
+    assert.equal(preview.moduleSummary.length, 1);
+    assert.equal(preview.moduleSummary[0].keyCount, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

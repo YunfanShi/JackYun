@@ -5,18 +5,28 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.text.InputType
+import android.util.Base64
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -33,8 +43,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -44,27 +56,52 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
 
 /**
- * JackYun Android — Formal Full-Portal Native Shell.
+ * JackYun Android — Flagship Full-Portal Native Shell (macOS Desktop Parity).
  *
- * Uses the exact same architecture as JackYun macOS Desktop:
- * wraps the full JackYun Web Portal / PWA with persistent session cookies,
- * offline cache fallback, mobile safe-area & touch adaptations, and native
- * Android integrations (file/camera picker, DownloadManager, keep-screen-on,
- * notifications, share sheet, and LAN/self-hosted server switcher).
+ * - Exact Obsidian & Alabaster visual parity with macOS Desktop (dynamic system bar theme sync,
+ *   branded Obsidian splash overlay, bundled macOS responsive CSS fallback).
+ * - Multi-device adaptation across compact phones, punch-hole/notch phones, foldables,
+ *   portrait/landscape tablets, and split-screen multi-window with zero WebView reload.
+ * - Full Android <-> macOS Desktop interop:
+ *   1) Native blob:/data: export interception saved to Downloads/JackYun/ via MediaStore
+ *   2) Direct LAN LocalDrop push to macOS Desktop (port 45818 + 6-digit PIN)
+ *   3) System Share Sheet (FileProvider) & incoming ACTION_SEND share target
+ *   4) One-tap switcher between Official Cloud Portal and LAN Mac/Web server
  */
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
+    private lateinit var splashOverlay: FrameLayout
+
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastBackPressedMs: Long = 0L
     private var keepAwakeEnabled: Boolean = false
+    private var splashDismissed: Boolean = false
+
+    private var safeTopPx: Int = 0
+    private var safeBottomPx: Int = 0
+    private var safeLeftPx: Int = 0
+    private var safeRightPx: Int = 0
+    private var imeBottomPx: Int = 0
+
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val prefs by lazy {
         getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
@@ -88,6 +125,14 @@ class MainActivity : AppCompatActivity() {
             .appendPath("offline.html")
             .build()
             .toString()
+    }
+
+    private val bundledDesignCss: String by lazy {
+        try {
+            assets.open("www/macos-mobile-design.css").bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -119,26 +164,38 @@ class MainActivity : AppCompatActivity() {
         private const val PORTAL_HOST = "jackyun.top"
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_MAC_LAN_URL = "mac_lan_url"
+        private const val KEY_MAC_LAN_PIN = "mac_lan_pin"
+        private const val KEY_KEEP_AWAKE = "keep_awake"
         private const val CHANNEL_ID = "jackyun_focus_channel"
-        private const val BG_COLOR = "#0A0A0C"
+        private const val OBSIDIAN_BG = "#09090D"
+        private const val GRAY_BG = "#14161D"
+        private const val LIGHT_BG = "#F1F4FA"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = Color.parseColor(BG_COLOR)
-        window.navigationBarColor = Color.parseColor(BG_COLOR)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        applySystemBarTheme("dark")
         createNotificationChannel()
         requestRuntimePermissionsIfNeeded()
 
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor(BG_COLOR))
+        keepAwakeEnabled = prefs.getBoolean(KEY_KEEP_AWAKE, false)
+        if (keepAwakeEnabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(OBSIDIAN_BG))
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor(BG_COLOR))
+            setBackgroundColor(Color.parseColor(OBSIDIAN_BG))
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
         }
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -147,29 +204,52 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        root.addView(
+        splashOverlay = buildObsidianSplashOverlay()
+
+        rootContainer.addView(
             webView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        root.addView(
+        rootContainer.addView(
             progressBar,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                dpToPx(3),
+                dpToPx(2),
                 Gravity.TOP
             )
         )
+        rootContainer.addView(
+            splashOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
 
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val sysBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+
+            safeTopPx = (sysBars.top / density).toInt()
+            safeBottomPx = (sysBars.bottom / density).toInt()
+            safeLeftPx = (sysBars.left / density).toInt()
+            safeRightPx = (sysBars.right / density).toInt()
+            imeBottomPx = (ime.bottom / density).toInt()
+
+            // Apply top/left/right system bar padding cleanly; let bottom adjust with IME
+            val bottomPad = maxOf(sysBars.bottom, ime.bottom)
+            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            pushDeviceLayoutToWeb()
             insets
         }
 
-        setContentView(root)
+        setContentView(rootContainer)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -182,19 +262,164 @@ class MainActivity : AppCompatActivity() {
 
         val launchUrl = intent?.dataString?.takeIf { isValidHttpUrl(it) } ?: resolveTargetUrl()
         loadPortalUrl(launchUrl)
+        handleIncomingShareIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val deepLink = intent.dataString
         if (!deepLink.isNullOrBlank() && isValidHttpUrl(deepLink)) {
             loadPortalUrl(deepLink)
         }
+        handleIncomingShareIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        pushDeviceLayoutToWeb()
     }
 
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        ioExecutor.shutdownNow()
+    }
+
+    private fun buildObsidianSplashOverlay(): FrameLayout {
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(OBSIDIAN_BG))
+        }
+        val stack = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dpToPx(76), dpToPx(76)).apply {
+                bottomMargin = dpToPx(16)
+            }
+        }
+        val title = TextView(this).apply {
+            text = "JackYun"
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 22f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        val subtitle = TextView(this).apply {
+            text = "Obsidian Study Workspace · v${BuildConfig.VERSION_NAME}"
+            setTextColor(Color.parseColor("#8E92A4"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dpToPx(6), 0, 0)
+        }
+        stack.addView(logo)
+        stack.addView(title)
+        stack.addView(subtitle)
+        overlay.addView(
+            stack,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+        return overlay
+    }
+
+    private fun dismissSplashOverlay() {
+        if (splashDismissed) return
+        splashDismissed = true
+        runOnUiThread {
+            splashOverlay.animate()
+                .alpha(0f)
+                .setDuration(240L)
+                .withEndAction { splashOverlay.visibility = View.GONE }
+                .start()
+        }
+    }
+
+    private fun applySystemBarTheme(themeName: String) {
+        runOnUiThread {
+            val normalized = themeName.lowercase().trim()
+            val isLight = normalized == "light"
+            val bgHex = when (normalized) {
+                "light" -> LIGHT_BG
+                "gray" -> GRAY_BG
+                else -> OBSIDIAN_BG
+            }
+            val colorInt = Color.parseColor(bgHex)
+            window.statusBarColor = colorInt
+            window.navigationBarColor = colorInt
+            if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(colorInt)
+            if (::webView.isInitialized) webView.setBackgroundColor(colorInt)
+
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightStatusBars = isLight
+            controller.isAppearanceLightNavigationBars = isLight
+        }
+    }
+
+    private fun currentDeviceClass(): String {
+        val cfg = resources.configuration
+        val widthDp = cfg.screenWidthDp
+        val smallestDp = cfg.smallestScreenWidthDp
+        return when {
+            smallestDp >= 600 || widthDp >= 900 -> "tablet"
+            widthDp >= 600 -> "foldable"
+            widthDp <= 380 -> "phone-compact"
+            else -> "phone"
+        }
+    }
+
+    private fun currentOrientationName(): String {
+        return if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            "landscape"
+        } else {
+            "portrait"
+        }
+    }
+
+    private fun pushDeviceLayoutToWeb() {
+        if (!::webView.isInitialized) return
+        val deviceClass = currentDeviceClass()
+        val orientation = currentOrientationName()
+        val widthDp = resources.configuration.screenWidthDp
+        val heightDp = resources.configuration.screenHeightDp
+        val js = """
+            (function() {
+              try {
+                var root = document.documentElement;
+                root.setAttribute('data-jy-platform', 'android');
+                root.setAttribute('data-jy-device', '$deviceClass');
+                root.setAttribute('data-jy-orientation', '$orientation');
+                root.style.setProperty('--jy-safe-top', '${safeTopPx}px');
+                root.style.setProperty('--jy-safe-bottom', '${safeBottomPx}px');
+                root.style.setProperty('--jy-safe-left', '${safeLeftPx}px');
+                root.style.setProperty('--jy-safe-right', '${safeRightPx}px');
+                root.style.setProperty('--jy-ime-height', '${imeBottomPx}px');
+                window.__JACKYUN_ANDROID__ = {
+                  platform: 'android',
+                  architecture: 'portal-shell',
+                  version: '${BuildConfig.VERSION_NAME}',
+                  versionCode: ${BuildConfig.VERSION_CODE},
+                  deviceClass: '$deviceClass',
+                  orientation: '$orientation',
+                  widthDp: $widthDp,
+                  heightDp: $heightDp
+                };
+                window.dispatchEvent(new CustomEvent('jackyun:android-layout', { detail: window.__JACKYUN_ANDROID__ }));
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
     private fun configureCookies() {
@@ -224,7 +449,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 WebSettings.LOAD_CACHE_ELSE_NETWORK
             }
-            userAgentString = "$userAgentString JackYunAndroid/${BuildConfig.VERSION_NAME}"
+            userAgentString = "$userAgentString JackYunAndroid/${BuildConfig.VERSION_NAME} Device/${currentDeviceClass()}"
         }
 
         webView.addJavascriptInterface(JackYunBridge(), "JackYunAndroid")
@@ -252,12 +477,18 @@ class MainActivity : AppCompatActivity() {
                 return openExternalIntent(uri)
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                super.onPageCommitVisible(view, url)
+                dismissSplashOverlay()
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 progressBar.visibility = View.GONE
+                dismissSplashOverlay()
                 CookieManager.getInstance().flush()
                 if (url != null && !url.startsWith(offlineFallbackUrl)) {
-                    injectMobileAdaptations(view)
+                    injectMacOsParityAndBridges(view)
                 }
             }
 
@@ -272,6 +503,7 @@ class MainActivity : AppCompatActivity() {
                 if (failingUrl.startsWith(offlineFallbackUrl)) return
                 runOnUiThread {
                     progressBar.visibility = View.GONE
+                    dismissSplashOverlay()
                     webView.loadUrl(offlineFallbackUrl)
                 }
             }
@@ -338,8 +570,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun injectMacOsParityAndBridges(view: WebView) {
+        pushDeviceLayoutToWeb()
+        val encodedCss = Base64.encodeToString(bundledDesignCss.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val js = """
+            (function() {
+              try {
+                // 1. Ensure macOS Obsidian & Multi-Device CSS is always active
+                if (!document.getElementById('jy-android-macos-css') && '$encodedCss') {
+                  var cssText = decodeURIComponent(escape(atob('$encodedCss')));
+                  var style = document.createElement('style');
+                  style.id = 'jy-android-macos-css';
+                  style.textContent = cssText;
+                  document.head.appendChild(style);
+                }
+
+                // 2. Ensure ambient fluid backdrop exists even on older servers
+                var shell = document.querySelector('[data-portal-shell]');
+                if (shell && !shell.querySelector('.jy-portal-fluid-backdrop')) {
+                  var bd = document.createElement('div');
+                  bd.className = 'jy-portal-fluid-backdrop';
+                  bd.setAttribute('aria-hidden', 'true');
+                  bd.innerHTML = '<div class="jy-portal-fluid-orb jy-portal-fluid-orb-a"></div><div class="jy-portal-fluid-orb jy-portal-fluid-orb-b"></div><div class="jy-portal-fluid-orb jy-portal-fluid-orb-c"></div>';
+                  shell.insertBefore(bd, shell.firstChild);
+                }
+
+                // 3. Live theme observer -> Android status/navigation bar sync
+                if (!window.__jyThemeObserverInstalled) {
+                  window.__jyThemeObserverInstalled = true;
+                  var syncNow = function() {
+                    var t = document.documentElement.getAttribute('data-theme') || 'dark';
+                    if (window.JackYunAndroid && window.JackYunAndroid.syncTheme) {
+                      window.JackYunAndroid.syncTheme(t);
+                    }
+                  };
+                  syncNow();
+                  new MutationObserver(syncNow).observe(document.documentElement, {
+                    attributes: true,
+                    attributeFilter: ['data-theme']
+                  });
+                }
+
+                // 4. Intercept blob:/data: exports so JSON/CUE/Notes downloads save to Downloads/JackYun & can push to Mac
+                if (!window.__jyBlobDownloadHooked) {
+                  window.__jyBlobDownloadHooked = true;
+                  document.addEventListener('click', function(ev) {
+                    var a = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+                    if (!a) return;
+                    var href = a.getAttribute('href') || '';
+                    if (!href.startsWith('blob:') && !href.startsWith('data:')) return;
+                    if (!window.JackYunAndroid || !window.JackYunAndroid.saveExportedFile) return;
+                    ev.preventDefault();
+                    var name = a.getAttribute('download') || ('jackyun-export-' + Date.now() + '.json');
+                    fetch(href).then(function(r) { return r.blob(); }).then(function(blob) {
+                      var reader = new FileReader();
+                      reader.onloadend = function() {
+                        var res = String(reader.result || '');
+                        var b64 = res.indexOf(',') >= 0 ? res.slice(res.indexOf(',') + 1) : res;
+                        window.JackYunAndroid.saveExportedFile(name, blob.type || 'application/octet-stream', b64);
+                      };
+                      reader.readAsDataURL(blob);
+                    }).catch(function() {});
+                  }, true);
+                }
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
     private fun configureDownloads() {
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                Toast.makeText(this, "正在导出文件到下载目录…", Toast.LENGTH_SHORT).show()
+                return@setDownloadListener
+            }
             try {
                 val uri = Uri.parse(url)
                 val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
@@ -353,11 +658,11 @@ class MainActivity : AppCompatActivity() {
                     setTitle(fileName)
                     setDescription("JackYun 正在下载文件")
                     setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "JackYun/$fileName")
                 }
                 val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 dm.enqueue(request)
-                Toast.makeText(this, "开始下载：$fileName", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已开始下载：$fileName", Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
                 openExternalIntent(Uri.parse(url))
             }
@@ -406,7 +711,9 @@ class MainActivity : AppCompatActivity() {
         val customHost = Uri.parse(prefs.getString(KEY_SERVER_URL, "").orEmpty()).host?.lowercase()
         if (!customHost.isNullOrEmpty() && h == customHost) return true
 
-        // Keep common OAuth / SSO sign-in flows inside the app session
+        val macHost = Uri.parse(normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())).host?.lowercase()
+        if (!macHost.isNullOrEmpty() && h == macHost) return true
+
         val authDomains = listOf(
             "supabase.co",
             "github.com",
@@ -426,75 +733,358 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun injectMobileAdaptations(view: WebView) {
-        val versionName = BuildConfig.VERSION_NAME
-        val versionCode = BuildConfig.VERSION_CODE
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        if (mime.startsWith("text/")) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            if (sharedText.isEmpty()) return
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle("收到分享内容")
+                    .setMessage(sharedText.take(200))
+                    .setPositiveButton("直接发送到 Mac (LocalDrop)") { _, _ ->
+                        pushTextToMacLan(sharedText)
+                    }
+                    .setNeutralButton("复制并进入 JackYun") { _, _ ->
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("JackYun", sharedText))
+                        Toast.makeText(this, "已复制到剪贴板，可在笔记或任务中粘贴", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        } else {
+            val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            } ?: return
+            val displayName = resolveDisplayName(streamUri)
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle("收到分享文件：$displayName")
+                    .setMessage("可以直接通过局域网 LocalDrop 发送给你的 Mac 桌面端。")
+                    .setPositiveButton("直接发送到 Mac") { _, _ ->
+                        ioExecutor.execute {
+                            try {
+                                val bytes = contentResolver.openInputStream(streamUri)?.use { it.readBytes() }
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    pushBytesToMacLan(displayName, mime.ifBlank { "application/octet-stream" }, bytes)
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    Toast.makeText(this, "读取文件失败：${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                return cursor.getString(idx) ?: "shared-file"
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
+    }
+
+    private fun saveExportedBytes(fileName: String, mimeType: String, bytes: ByteArray): File {
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_").ifBlank { "jackyun-export.json" }
+        // 1. Save to public Downloads/JackYun via MediaStore (Android 10+) or direct Downloads dir
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/JackYun")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                }
+            } else {
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "JackYun")
+                dir.mkdirs()
+                FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
+            }
+        } catch (_: Exception) {
+            // Fall through to cache file for sharing/Mac push
+        }
+
+        // 2. Also keep a copy in cache/exports for instant FileProvider sharing & Mac LocalDrop upload
+        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+        val cachedFile = File(exportDir, safeName)
+        FileOutputStream(cachedFile).use { it.write(bytes) }
+        return cachedFile
+    }
+
+    private fun shareFileViaSheet(file: File, mimeType: String) {
+        runOnUiThread {
+            try {
+                val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType.ifBlank { "application/octet-stream" }
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "分享 ${file.name}"))
+            } catch (e: Exception) {
+                Toast.makeText(this, "分享失败：${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun normalizeLanUrl(raw: String): String {
+        val clean = raw.trim().trimEnd('/')
+        if (clean.isEmpty()) return ""
+        if (isValidHttpUrl(clean)) return clean
+        return Uri.Builder().scheme("http").encodedAuthority(clean).build().toString()
+    }
+
+    private fun pushBytesToMacLan(fileName: String, mimeType: String, bytes: ByteArray) {
+        val macBase = normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        val macPin = prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty().trim()
+        if (macBase.isEmpty() || !Regex("^\\d{6}$").matches(macPin)) {
+            runOnUiThread {
+                Toast.makeText(this, "请先在「Mac 互联中心」填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_LONG).show()
+                showMacConnectHubDialog()
+            }
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val conn = (URL("$macBase/lan/files/upload").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 8000
+                    readTimeout = 20000
+                    setRequestProperty("X-JackYun-Pin", macPin)
+                    setRequestProperty("X-File-Name", URLEncoder.encode(fileName, "UTF-8"))
+                    setRequestProperty("Content-Type", mimeType.ifBlank { "application/octet-stream" })
+                }
+                conn.outputStream.use { it.write(bytes) }
+                val code = conn.responseCode
+                conn.disconnect()
+                runOnUiThread {
+                    if (code in 200..299) {
+                        performHaptic("success")
+                        Toast.makeText(this, "已成功发送到 Mac 桌面端：$fileName", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "发送到 Mac 失败（HTTP $code），请检查配对码", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "无法连接 Mac（${e.message}），请确认在同一 Wi-Fi 并已开启局域网快传", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun pushTextToMacLan(text: String) {
+        val macBase = normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        val macPin = prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty().trim()
+        if (macBase.isEmpty() || !Regex("^\\d{6}$").matches(macPin)) {
+            runOnUiThread {
+                Toast.makeText(this, "请先在「Mac 互联中心」填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_LONG).show()
+                showMacConnectHubDialog()
+            }
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject().apply {
+                    put("text", text)
+                    put("from", "JackYun Android")
+                }.toString().toByteArray(Charsets.UTF_8)
+                val conn = (URL("$macBase/lan/files/text").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 8000
+                    readTimeout = 15000
+                    setRequestProperty("X-JackYun-Pin", macPin)
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(payload) }
+                val code = conn.responseCode
+                conn.disconnect()
+                runOnUiThread {
+                    if (code in 200..299) {
+                        performHaptic("success")
+                        Toast.makeText(this, "已发送文本到 Mac 桌面端 LocalDrop", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "发送失败（HTTP $code），请检查配对码", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "无法连接 Mac：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun showMacConnectHubDialog() {
+        runOnUiThread {
+            val bgCard = GradientDrawable().apply {
+                setColor(Color.parseColor("#11131A"))
+                cornerRadius = dpToPx(20).toFloat()
+            }
+            val scroll = ScrollView(this).apply {
+                background = bgCard
+            }
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dpToPx(20), dpToPx(18), dpToPx(20), dpToPx(12))
+            }
+
+            fun makeLabel(text: String): TextView = TextView(this).apply {
+                this.text = text
+                setTextColor(Color.parseColor("#A1A8BD"))
+                textSize = 12f
+                setPadding(0, dpToPx(10), 0, dpToPx(4))
+            }
+
+            fun makeInput(value: String, hintText: String, inputTypeFlags: Int): EditText = EditText(this).apply {
+                setText(value)
+                hint = hintText
+                inputType = inputTypeFlags
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setHintTextColor(Color.parseColor("#63697D"))
+                textSize = 14f
+                setPadding(dpToPx(12), dpToPx(10), dpToPx(12), dpToPx(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#191C26"))
+                    cornerRadius = dpToPx(12).toFloat()
+                    setStroke(dpToPx(1), Color.parseColor("#2B3040"))
+                }
+            }
+
+            val header = TextView(this).apply {
+                text = "JackYun Mac 互联与原生中心"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                textSize = 18f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val sub = TextView(this).apply {
+                text = "设备形态：${currentDeviceClass()} (${currentOrientationName()}) · v${BuildConfig.VERSION_NAME}"
+                setTextColor(Color.parseColor("#7D859B"))
+                textSize = 12f
+                setPadding(0, dpToPx(4), 0, dpToPx(6))
+            }
+
+            val macUrlInput = makeInput(
+                prefs.getString(KEY_MAC_LAN_URL, "").orEmpty(),
+                "例如 192.168.1.10:45818",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            )
+            val macPinInput = makeInput(
+                prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty(),
+                "Mac 桌面端 6 位配对码",
+                InputType.TYPE_CLASS_NUMBER
+            )
+            val portalUrlInput = makeInput(
+                prefs.getString(KEY_SERVER_URL, "").orEmpty(),
+                "留空默认官方云端 ($defaultPortalUrl)",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            )
+
+            container.addView(header)
+            container.addView(sub)
+            container.addView(makeLabel("1. Mac 局域网 LocalDrop 地址（端口 45818，用于数据/文件/音乐互通）"))
+            container.addView(macUrlInput)
+            container.addView(makeLabel("Mac 6 位配对码"))
+            container.addView(macPinInput)
+            container.addView(makeLabel("2. 工作台服务器地址（留空使用官方云端 Portal，或填局域网 Web 地址）"))
+            container.addView(portalUrlInput)
+            scroll.addView(container)
+
+            AlertDialog.Builder(this)
+                .setView(scroll)
+                .setPositiveButton("保存并应用") { _, _ ->
+                    val newMacUrl = macUrlInput.text.toString().trim().trimEnd('/')
+                    val newMacPin = macPinInput.text.toString().trim()
+                    val newPortalUrl = portalUrlInput.text.toString().trim().trimEnd('/')
+
+                    prefs.edit().apply {
+                        putString(KEY_MAC_LAN_URL, newMacUrl)
+                        putString(KEY_MAC_LAN_PIN, newMacPin)
+                        if (newPortalUrl.isEmpty()) remove(KEY_SERVER_URL)
+                        else if (isValidHttpUrl(newPortalUrl)) putString(KEY_SERVER_URL, newPortalUrl)
+                    }.apply()
+
+                    val target = resolveTargetUrl()
+                    Toast.makeText(this, "已保存设置", Toast.LENGTH_SHORT).show()
+                    loadPortalUrl(target)
+                }
+                .setNeutralButton("打开 Mac LocalDrop") { _, _ ->
+                    val rawMac = macUrlInput.text.toString().trim().trimEnd('/')
+                    val rawPin = macPinInput.text.toString().trim()
+                    prefs.edit()
+                        .putString(KEY_MAC_LAN_URL, rawMac)
+                        .putString(KEY_MAC_LAN_PIN, rawPin)
+                        .apply()
+                    val base = normalizeLanUrl(rawMac)
+                    if (base.isEmpty()) {
+                        Toast.makeText(this, "请先输入 Mac 局域网 LocalDrop 地址", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val dest = if (rawPin.isNotEmpty()) "$base/?pin=$rawPin" else base
+                        loadPortalUrl(dest)
+                    }
+                }
+                .setNegativeButton("导出本机数据") { _, _ ->
+                    triggerWebExportToMac()
+                }
+                .show()
+        }
+    }
+
+    private fun triggerWebExportToMac() {
         val js = """
             (function() {
               try {
-                window.__JACKYUN_ANDROID__ = {
-                  platform: 'android',
-                  version: '$versionName',
-                  versionCode: $versionCode
-                };
-                document.documentElement.classList.add('jackyun-android-shell');
-                if (!document.getElementById('jackyun-android-mobile-css')) {
-                  var style = document.createElement('style');
-                  style.id = 'jackyun-android-mobile-css';
-                  style.textContent = [
-                    'html, body { overscroll-behavior-y: contain; -webkit-tap-highlight-color: transparent; max-width: 100vw; overflow-x: clip; }',
-                    'button, a, [role="button"] { touch-action: manipulation; }',
-                    'input, textarea, select { font-size: max(16px, 1em); }'
-                  ].join('\n');
-                  document.head.appendChild(style);
+                var snap = window.__JACKYUN_EXPORT_SNAPSHOT__ ? window.__JACKYUN_EXPORT_SNAPSHOT__() : null;
+                if (!snap) {
+                  var dump = {};
+                  for (var i = 0; i < localStorage.length; i++) {
+                    var k = localStorage.key(i);
+                    if (k && !k.startsWith('sb-')) dump[k] = localStorage.getItem(k);
+                  }
+                  snap = {
+                    fileName: 'jackyun-android-export-' + new Date().toISOString().slice(0,10) + '.json',
+                    json: JSON.stringify({ format: 'jackyun-cross-device-export-v1', sourcePlatform: 'android', exportedAt: new Date().toISOString(), localStorage: dump }, null, 2)
+                  };
+                }
+                var b64 = btoa(unescape(encodeURIComponent(snap.json)));
+                if (window.JackYunAndroid && window.JackYunAndroid.saveExportedFile) {
+                  window.JackYunAndroid.saveExportedFile(snap.fileName, 'application/json', b64);
                 }
               } catch (e) {}
             })();
         """.trimIndent()
-        view.evaluateJavascript(js, null)
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
-    private fun showServerSwitcherDialog() {
+    private fun performHaptic(style: String) {
         runOnUiThread {
-            val container = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dpToPx(20), dpToPx(14), dpToPx(20), dpToPx(4))
+            val code = when (style.lowercase()) {
+                "success", "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+                "error", "reject" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS
+                "medium" -> HapticFeedbackConstants.LONG_PRESS
+                else -> HapticFeedbackConstants.KEYBOARD_TAP
             }
-            val hint = TextView(this).apply {
-                text = "默认连接官方云端 JackYun Portal（与网页版 / macOS 云端完全同步）。留空即恢复官方地址，也可输入局域网自托管 Web 地址。"
-                textSize = 13f
-            }
-            val input = EditText(this).apply {
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                setText(prefs.getString(KEY_SERVER_URL, "").orEmpty())
-                this.hint = defaultPortalUrl
-            }
-            container.addView(hint)
-            container.addView(input)
-
-            AlertDialog.Builder(this)
-                .setTitle("JackYun 服务器设置")
-                .setView(container)
-                .setPositiveButton("保存并连接") { _, _ ->
-                    val raw = input.text.toString().trim().trimEnd('/')
-                    if (raw.isEmpty()) {
-                        prefs.edit().remove(KEY_SERVER_URL).apply()
-                        Toast.makeText(this, "已恢复官方云端 JackYun", Toast.LENGTH_SHORT).show()
-                        loadPortalUrl(defaultPortalUrl)
-                    } else if (isValidHttpUrl(raw)) {
-                        prefs.edit().putString(KEY_SERVER_URL, raw).apply()
-                        Toast.makeText(this, "正在连接：$raw", Toast.LENGTH_SHORT).show()
-                        loadPortalUrl(raw)
-                    } else {
-                        Toast.makeText(this, "请输入以 http:// 或 https:// 开头的有效地址", Toast.LENGTH_LONG).show()
-                    }
-                }
-                .setNeutralButton("恢复官方默认") { _, _ ->
-                    prefs.edit().remove(KEY_SERVER_URL).apply()
-                    loadPortalUrl(defaultPortalUrl)
-                }
-                .setNegativeButton("取消", null)
-                .show()
+            webView.performHapticFeedback(code)
         }
     }
 
@@ -549,16 +1139,65 @@ class MainActivity : AppCompatActivity() {
                 put("version", BuildConfig.VERSION_NAME)
                 put("versionCode", BuildConfig.VERSION_CODE)
                 put("sdkInt", Build.VERSION.SDK_INT)
+                put("deviceClass", currentDeviceClass())
+                put("orientation", currentOrientationName())
                 put("portalUrl", resolveTargetUrl())
                 put("customServerUrl", prefs.getString(KEY_SERVER_URL, "").orEmpty())
+                put("macLanUrl", prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
                 put("keepAwake", keepAwakeEnabled)
             }.toString()
         }
 
         @JavascriptInterface
-        fun getServerUrl(): String {
-            return resolveTargetUrl()
+        fun syncTheme(theme: String) {
+            applySystemBarTheme(theme)
         }
+
+        @JavascriptInterface
+        fun haptic(style: String) {
+            performHaptic(style)
+        }
+
+        @JavascriptInterface
+        fun saveExportedFile(fileName: String, mimeType: String, base64Data: String): Boolean {
+            return try {
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                val cachedFile = saveExportedBytes(fileName, mimeType, bytes)
+                runOnUiThread {
+                    performHaptic("success")
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("导出成功：${cachedFile.name}")
+                        .setMessage("文件已保存到手机「下载 / JackYun」目录。你可以立即通过局域网发送到 Mac 桌面端，或调用系统分享。")
+                        .setPositiveButton("直接发送到 Mac") { _, _ ->
+                            pushBytesToMacLan(cachedFile.name, mimeType, bytes)
+                        }
+                        .setNeutralButton("系统分享") { _, _ ->
+                            shareFileViaSheet(cachedFile, mimeType)
+                        }
+                        .setNegativeButton("完成", null)
+                        .show()
+                }
+                true
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun openMacConnectHub() {
+            showMacConnectHubDialog()
+        }
+
+        @JavascriptInterface
+        fun openNativeSettings() {
+            showMacConnectHubDialog()
+        }
+
+        @JavascriptInterface
+        fun getServerUrl(): String = resolveTargetUrl()
 
         @JavascriptInterface
         fun connectServer(url: String): Boolean {
@@ -581,13 +1220,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun openNativeSettings() {
-            showServerSwitcherDialog()
-        }
-
-        @JavascriptInterface
         fun setKeepAwake(enabled: Boolean) {
             keepAwakeEnabled = enabled
+            prefs.edit().putBoolean(KEY_KEEP_AWAKE, enabled).apply()
             runOnUiThread {
                 if (enabled) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

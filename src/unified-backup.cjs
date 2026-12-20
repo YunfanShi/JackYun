@@ -98,6 +98,26 @@ function normalizeArchive(archive) {
       moduleData: archive.moduleData && typeof archive.moduleData === 'object' ? archive.moduleData : {},
     };
   }
+  if (archive.format === 'jackyun-cross-device-export-v1') {
+    const cues = Array.isArray(archive.cues) ? archive.cues : [];
+    const learningRaw = cues.length > 0 ? JSON.stringify({ cues }) : null;
+    const moduleData = {};
+    if (archive.localStorage && typeof archive.localStorage === 'object') {
+      moduleData['cross-device-prefs'] = Object.entries(archive.localStorage)
+        .filter(([k, v]) => typeof k === 'string' && k.length > 0 && typeof v === 'string')
+        .map(([key, value]) => ({ key, value }));
+    }
+    return {
+      sourceKind: 'cross-device-export',
+      createdAt: archive.exportedAt || null,
+      cueImages: null,
+      learningSnapshotRaw: learningRaw,
+      learningDbRaw: learningRaw,
+      focusData: null,
+      aiChatsData: null,
+      moduleData,
+    };
+  }
   if (Array.isArray(archive.images)) {
     return {
       sourceKind: 'cue-images-only',
