@@ -138,8 +138,12 @@ test('Android and Web Edition project scaffolds exist with aligned 0.4.5 metadat
   assert.equal(fs.existsSync(gradlePath), true);
   const gradle = fs.readFileSync(gradlePath, 'utf8');
   assert.ok(gradle.includes('versionName = "0.4.5"'));
-  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'top', 'jackyun', 'android', 'MainActivity.kt')), true);
-  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'www', 'index.html')), true);
+  const mainActivityPath = path.join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'top', 'jackyun', 'android', 'MainActivity.kt');
+  assert.equal(fs.existsSync(mainActivityPath), true);
+  const mainActivity = fs.readFileSync(mainActivityPath, 'utf8');
+  assert.ok(mainActivity.includes('jackyun.top'));
+  assert.ok(mainActivity.includes('portal-shell'));
+  assert.equal(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'assets', 'www', 'offline.html')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'Dockerfile')), true);
   assert.equal(fs.existsSync(path.join(repoRoot, 'web', 'docker-compose.yml')), true);
 });

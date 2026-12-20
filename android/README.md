@@ -1,26 +1,24 @@
 # JackYun Android Edition
 
-JackYun Android 版采用 **双模式架构（离线本地 + 局域网/自托管全功能直连）**，让你在手机和平板上随时随地使用 JackYun。
+JackYun Android 正式版采用与 **macOS 桌面端完全一致的架构思路**：原生 Android 应用外壳内嵌完整 **JackYun Portal（PWA）**，在手机和平板屏幕上提供与桌面端、网页端 **100% 一致的完整功能与云端/本地同步体验**，并补齐 Android 原生系统能力。
 
-## 双模式体验
+## 核心特性
 
-1. **离线移动工作台（开箱即用）**
-   - 内置 Obsidian Fluid Glass 移动端界面，完全离线运行、数据保存在本机。
-   - 包含：**CUE 智能记忆卡（间隔重复复习）**、**任务清单**、**Markdown 笔记库**、**番茄专注 + 环境音合成器**、**AI 对话（兼容 OpenAI / 局域网 Ollama）**、**GitHub 插件市场**（直接从 `YunfanShi/JackYun` 下载与更新插件）、**JSON 全量备份/恢复**。
-2. **连接 JackYun Web / macOS 服务（100% 完整功能）**
-   - 在「设置 → 连接服务器」中输入局域网或公网 JackYun Web 地址，立即切换到完整 Next.js + SQLite + RAG + 音乐 + Google Drive 同步工作台。
-   - 若网络断开，应用会自动回退至离线模式，保障学习不中断。
-
-## 从 GitHub Release 安装
-
-在 GitHub Releases 下载 `JackYun-Android-0.4.5-universal.apk` 直接安装到 Android 7.0+ (API 24+) 设备。
+- **完整 JackYun Portal 体验**：默认直接加载完整工作台（`jackyun.top/dashboard`），包含 CUE 智能复习、任务与课表、Markdown 笔记、词汇、记忆、音乐、AI 工作台、GitHub 插件市场（`/plugins`）以及完整账号同步。
+- **Android 原生外壳增强**：
+  - 持久化登录 Cookie 与 PWA 离线缓存（断网时自动使用本地缓存继续访问）
+  - 移动端视口与安全区（Safe Area）自动适配、硬件返回键与页面历史无缝联动
+  - 原生文件上传 / 相机 / 麦克风权限、系统 `DownloadManager` 下载器
+  - 原生系统通知、学习专注屏幕常亮（`setKeepScreenOn`）、系统分享面板
+  - 支持随时切换为自托管 / 局域网 JackYun Web 服务器地址
+- **无额外维护负担**：网页端更新后，Android 端即刻同步获得最新功能与界面。
 
 ## 从源码构建 APK
 
-需要 JDK 17、Android SDK (API 35) 与 Gradle 8.10+：
+在 Android Studio 中直接打开 `android/` 目录，或运行：
 
 ```bash
 cd android
 gradle assembleRelease
-# 输出路径：android/app/build/outputs/apk/release/app-release.apk
+# 输出：android/app/build/outputs/apk/release/app-release.apk
 ```

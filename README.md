@@ -14,16 +14,16 @@ JackYun 将**间隔重复记忆（CUE / FSRS）**、**滴答清单级任务与�
 
 | 核心能力 | macOS 桌面端 (`.dmg`) | Web 网页版 (`tar.gz` / Docker) | Android 客户端 (`.apk`) |
 | --- | --- | --- | --- |
-| **运行形态** | Tauri 2 + 内置便携 Node 原生应用 | 跨平台自托管 Web / PWA（支持任意浏览器） | 原生 Android 壳（离线工作台 + 服务器直连双模式） |
-| **CUE 智能记忆卡（FSRS）** | 完整支持（含图片批改 / AI 出题） | 完整支持 | 离线完整支持；连服务器同步全量数据 |
-| **任务工作台与课表** | 完整支持（含自然语言录入 + 系统通知） | 完整支持 | 离线完整支持；连服务器同步全量数据 |
-| **Markdown 笔记与 RAG 知识库** | 完整支持（本地目录 + 向量检索） | 完整支持 | 离线 Markdown 编辑搜索；连服务器享完整 RAG |
-| **AI 工作台（本地 / 云端）** | Ollama / LM Studio / OpenAI / MCP / STT & TTS | Ollama / LM Studio / OpenAI / MCP | 离线直连 OpenAI / 局域网 Ollama；连服务器享完整 Agent |
-| **番茄专注与环境音** | 完整支持 + 系统级应用/网站防分心 + 灵动岛 | 完整支持（专注计时 + 环境音） | 完整支持（番茄计时 + Web Audio 白/粉噪 + 原生通知） |
-| **本地音乐与双源歌词** | 完整支持（含桌面灵动岛歌词） | 完整支持 | 连接服务器即可同步播放 |
-| **GitHub 插件市场与一键更新** | 完整支持（含原生宿主插件） | 完整支持（Web / 跨平台插件） | 完整支持（Android / Web 兼容插件沙盒运行） |
-| **同步与备份** | Google Drive 双向同步 / Time Machine / LAN 同步 | Google Drive 双向同步 / Time Machine / LAN 同步 | JSON 导入导出 + 局域网/公网直连 Web 版 |
-| **适用场景** | Apple Silicon Mac 主力深度学习与工作 | Windows / Linux / NAS / iPad / 局域网共享 | Android 手机和平板随时随地离线复习与记录 |
+| **运行形态** | Tauri 2 + 内置便携 Node 原生应用 | Vercel 线上 Portal + 自托管 Web / PWA | 原生 Android Portal 外壳（与 macOS 同源套壳架构） |
+| **CUE 智能记忆卡（FSRS）** | 完整支持（含图片批改 / AI 出题） | 完整支持 | 完整支持（与网页版 / macOS 云端实时同步） |
+| **任务工作台与课表** | 完整支持（含自然语言录入 + 系统通知） | 完整支持 | 完整支持（含移动端触控与安全区适配） |
+| **Markdown 笔记与 RAG 知识库** | 完整支持（本地目录 + 向量检索） | 完整支持 | 完整支持（同源 Portal 全功能） |
+| **AI 工作台（本地 / 云端）** | Ollama / LM Studio / OpenAI / MCP / STT & TTS | 完整支持 | 完整支持（支持切换连接局域网自托管服务） |
+| **番茄专注与环境音** | 完整支持 + 系统级应用/网站防分心 + 灵动岛 | 完整支持 | 完整支持 + Android 原生防息屏与系统通知 |
+| **音乐与双源歌词** | 完整支持（含桌面灵动岛歌词） | 完整支持 | 完整支持 |
+| **GitHub 插件市场与一键更新** | 完整支持（含原生宿主插件） | 完整支持（GitHub 直连插件目录） | 完整支持（同源 Portal 插件市场） |
+| **同步与备份** | Google Drive 双向同步 / Time Machine / LAN 同步 | 云端实时同步 + 离线缓存恢复 | 持久化登录态 + 离线缓存 + 支持切局域网服务 |
+| **适用场景** | Apple Silicon Mac 主力深度学习与工作 | Windows / Linux / iPad / 任意浏览器即开即用 | Android 手机与平板原生 App 体验，全功能云端同步 |
 
 ---
 
@@ -94,8 +94,8 @@ npm run start:web
 
 ### Android 客户端（Android 7.0+ / API 24+）
 1. 在 GitHub Releases 下载 `JackYun-Android-0.4.5-universal.apk` 并安装。
-2. **离线模式**：安装后即可直接使用 CUE 记忆卡、任务、笔记、番茄专注、AI 对话与 GitHub 插件市场。
-3. **完整模式**：在底部「连接」页输入你的 JackYun Web 或局域网服务器地址，即可无缝切换至完整版工作台；断网时自动回退离线模式。
+2. **与 macOS 同源套壳架构**：打开即进入完整 JackYun Portal（功能、界面与云端数据与网页版 / macOS 100% 一致），并针对手机屏幕进行了安全区、触控防误触、手势返回与沉浸式深色状态栏适配。
+3. **原生能力增强**：内置持久 Cookie 登录态、PWA 离线缓存恢复、系统 `DownloadManager` 文件下载、相机/文件上传、专注防息屏（`FLAG_KEEP_SCREEN_ON`）、原生通知与系统分享，并支持一键切换到局域网自托管服务器。
 
 ---
 
@@ -122,7 +122,7 @@ JackYun/
 ├── website/jackyun-portal/ # Next.js 16 前端门户源码
 ├── overlays/               # 桌面端与 Web 端增强 UI 组件及 Companion 浏览器扩展
 ├── web/                    # Web 网页版 PWA Manifest、Dockerfile、docker-compose 与部署文档
-├── android/                # Android 原生 Kotlin + WebView 双模式工程与离线移动工作台
+├── android/                # Android 原生 Kotlin 全功能 Portal 外壳工程（与 macOS 同源架构）
 ├── plugins/                # 独立官方插件目录（12 款插件源码 + manifest.json + registry.json）
 ├── scripts/                # 构建、打包（macOS / Web / 插件）、版本同步与发版脚本
 ├── tests/                  # 自动化单元测试与回归测试
