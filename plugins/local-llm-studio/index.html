@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Local LLM Studio</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: #09090b; color: #f4f4f5;
+      height: 100vh; display: flex; flex-direction: column;
+    }
+    .wrap { max-width: 980px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+    .top {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 16px; border-radius: 16px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, input {
+      background: #18181b; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;
+      padding: 7px 10px; color: #f4f4f5; font-size: 12px; outline: none;
+    }
+    select:focus, input:focus { border-color: rgba(255,255,255,0.28); }
+    button {
+      border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
+      padding: 7px 13px; font-size: 12px; font-weight: 600; cursor: pointer;
+      background: #1c1c21; color: #f4f4f5; transition: background 0.15s ease;
+    }
+    button:hover { background: #27272a; }
+    button.primary { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+    button.primary:hover { background: #e4e4e7; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .servers { display: flex; flex-wrap: wrap; gap: 8px; }
+    .srv-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 11px; border-radius: 999px; font-size: 11px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08); color: #a1a1aa;
+    }
+    .srv-pill.online { color: #f4f4f5; border-color: rgba(52,211,153,0.35); background: rgba(16,185,129,0.08); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #52525b; }
+    .srv-pill.online .dot { background: #34d399; }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+    .preset { padding: 5px 11px; font-size: 11px; font-weight: 500; background: #111113; color: #a1a1aa; border-radius: 999px; }
+    .preset.active { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+    .chat {
+      flex: 1; min-height: 250px; overflow-y: auto;
+      padding: 18px; border-radius: 16px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .msg {
+      max-width: 82%; padding: 12px 15px; border-radius: 14px;
+      font-size: 13px; line-height: 1.65; white-space: pre-wrap;
+    }
+    .msg.user { align-self: flex-end; background: #f4f4f5; color: #09090b; font-weight: 500; }
+    .msg.assistant { align-self: flex-start; background: #18181b; border: 1px solid rgba(255,255,255,0.07); color: #e4e4e7; }
+    .composer {
+      display: flex; gap: 8px; padding: 10px; border-radius: 16px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .composer input { flex: 1; border: 0; background: transparent; font-size: 13px; padding: 6px 8px; }
+    .status { font-size: 11px; color: #8b8b94; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Local LLM Studio</div>
+        <div id="status" class="status">由 JackYun 桌面兼容层直连本机模型 · 无需手动配置 CORS</div>
+      </div>
+      <div class="controls">
+        <select id="modelSelect" style="min-width:210px"><option value="">正在自动扫描本机模型…</option></select>
+        <input id="customPort" type="number" placeholder="自定义端口" style="width:96px" />
+        <button id="probeBtn" type="button">重新扫描</button>
+        <button id="clearBtn" type="button">清空</button>
+      </div>
+    </div>
+
+    <div class="servers" id="servers"></div>
+
+    <div class="presets" id="presets">
+      <button type="button" class="preset active" data-sys="你是耐心的 A-Level（数学、物理、计算机）导师，请用清晰步骤和公式讲解。">A-Level 导师</button>
+      <button type="button" class="preset" data-sys="你是雅思写作与阅读考官，请给出结构化批改建议与地道替换表达。">IELTS 批改</button>
+      <button type="button" class="preset" data-sys="请帮助我拆解错题原因、提炼核心考点，并生成 2 道举一反三练习题。">错题拆解</button>
+      <button type="button" class="preset" data-sys="你是资深系统工程师，请给出简洁、可直接运行的代码与架构建议。">代码助手</button>
+    </div>
+
+    <div id="chat" class="chat"></div>
+
+    <form id="form" class="composer">
+      <input id="prompt" placeholder="输入问题，按回车发送给本机大模型（全程离线，不经过云端）…" autocomplete="off" />
+      <button id="sendBtn" class="primary" type="submit">发送</button>
+    </form>
+  </div>
+  <script>
+    (function () {
+      var modelEl = document.getElementById('modelSelect');
+      var customPortEl = document.getElementById('customPort');
+      var probeBtn = document.getElementById('probeBtn');
+      var clearBtn = document.getElementById('clearBtn');
+      var serversEl = document.getElementById('servers');
+      var chatEl = document.getElementById('chat');
+      var statusEl = document.getElementById('status');
+      var formEl = document.getElementById('form');
+      var promptEl = document.getElementById('prompt');
+      var sendBtn = document.getElementById('sendBtn');
+
+      var systemPrompt = document.querySelector('.preset.active').getAttribute('data-sys');
+      var history = [];
+      var modelMap = Object.create(null);
+
+      function renderChat() {
+        chatEl.innerHTML = '';
+        if (!history.length) {
+          var empty = document.createElement('div');
+          empty.className = 'status';
+          empty.style.margin = 'auto';
+          empty.textContent = '只要本机启动了 LM Studio、Ollama 或 llama.cpp，JackYun 会自动发现并直连，完全无需配置 CORS。';
+          chatEl.appendChild(empty);
+          return;
+        }
+        history.forEach(function (m) {
+          var div = document.createElement('div');
+          div.className = 'msg ' + m.role;
+          div.textContent = m.content;
+          chatEl.appendChild(div);
+        });
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+
+      function saveConfig() {
+        window.JackYunDesktop.storage.set('llm_cfg_v2', {
+          selectedKey: modelEl.value,
+          customPort: customPortEl.value.trim(),
+          history: history.slice(-20),
+        }).catch(function () {});
+      }
+
+      function discover(savedKey) {
+        statusEl.textContent = '正在通过桌面后端自动探测本机 LM Studio / Ollama / llama.cpp…';
+        var portNum = Number(customPortEl.value.trim()) || undefined;
+        window.JackYunDesktop.ai.discover(portNum).then(function (res) {
+          var servers = (res && Array.isArray(res.servers)) ? res.servers : [];
+          serversEl.innerHTML = '';
+          modelEl.innerHTML = '';
+          modelMap = Object.create(null);
+          var count = 0;
+
+          servers.forEach(function (srv) {
+            var pill = document.createElement('div');
+            pill.className = 'srv-pill' + (srv.online ? ' online' : '');
+            var dot = document.createElement('span');
+            dot.className = 'dot';
+            var label = document.createElement('span');
+            label.textContent = srv.name + ' :' + srv.port + (srv.online ? (' · ' + srv.models.length + ' 模型') : ' · 未启动');
+            pill.appendChild(dot);
+            pill.appendChild(label);
+            serversEl.appendChild(pill);
+
+            var list = Array.isArray(srv.modelDetails) && srv.modelDetails.length
+              ? srv.modelDetails
+              : (Array.isArray(srv.models) ? srv.models.map(function (id) { return { id: id, state: 'unknown', kind: 'chat' }; }) : []);
+
+            if (srv.online && list.length) {
+              list.forEach(function (item) {
+                var modelId = item.id;
+                var stateTag = item.state === 'loaded' ? '[已加载] ' : item.state === 'not-loaded' ? '[未加载] ' : '';
+                var key = srv.port + '|' + srv.protocol + '|' + modelId;
+                modelMap[key] = { port: srv.port, protocol: srv.protocol, model: modelId, serverName: srv.name };
+                var opt = document.createElement('option');
+                opt.value = key;
+                opt.textContent = stateTag + srv.name + ' · ' + modelId;
+                modelEl.appendChild(opt);
+                count += 1;
+              });
+            }
+          });
+
+          if (count === 0) {
+            var opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '未检测到已加载的本地模型';
+            modelEl.appendChild(opt);
+            statusEl.innerHTML = '未检测到运行中的本地模型，请按 3 步排查：① 打开 <b>LM Studio</b>（左侧 Developer → 点击 <b>Start Server</b>，端口 1234）或终端运行 <code>ollama serve</code>；② 确认已<b>加载至少 1 个模型</b>；③ 点击右上角<b>「重新扫描」</b>。';
+          } else {
+            if (savedKey && modelMap[savedKey]) modelEl.value = savedKey;
+            statusEl.textContent = '已通过零 CORS 桌面桥接就绪 · 发现 ' + count + ' 个可用本地模型';
+          }
+        }).catch(function (err) {
+          statusEl.textContent = '扫描失败：' + err.message;
+        });
+      }
+
+      probeBtn.onclick = function () { discover(modelEl.value); };
+      clearBtn.onclick = function () {
+        history = [];
+        renderChat();
+        saveConfig();
+      };
+
+      document.querySelectorAll('.preset').forEach(function (btn) {
+        btn.onclick = function () {
+          systemPrompt = btn.getAttribute('data-sys');
+          document.querySelectorAll('.preset').forEach(function (b) { b.classList.toggle('active', b === btn); });
+        };
+      });
+
+      formEl.onsubmit = function (e) {
+        e.preventDefault();
+        var text = promptEl.value.trim();
+        var chosen = modelMap[modelEl.value];
+        if (!text) return;
+        if (!chosen) { statusEl.textContent = '请先启动 LM Studio / Ollama 并点击「重新扫描」'; return; }
+        promptEl.value = '';
+        history.push({ role: 'user', content: text });
+        renderChat();
+        sendBtn.disabled = true;
+        statusEl.textContent = chosen.serverName + ' · ' + chosen.model + ' 正在本机推理…';
+
+        window.JackYunDesktop.ai.chat({
+          port: chosen.port,
+          protocol: chosen.protocol,
+          model: chosen.model,
+          messages: [{ role: 'system', content: systemPrompt }].concat(history.slice(-16)),
+          temperature: 0.7,
+        }).then(function (r) {
+          var reply = (r && r.content) ? r.content : '(空回复)';
+          history.push({ role: 'assistant', content: reply });
+          renderChat();
+          saveConfig();
+          statusEl.textContent = '已完成 · ' + chosen.serverName + ' / ' + chosen.model;
+        }).catch(function (err) {
+          statusEl.textContent = '本地推理失败：' + err.message;
+        }).finally(function () {
+          sendBtn.disabled = false;
+        });
+      };
+
+      window.JackYunDesktop.storage.get('llm_cfg_v2').then(function (res) {
+        var savedKey = '';
+        if (res && res.value) {
+          if (res.value.customPort) customPortEl.value = res.value.customPort;
+          if (Array.isArray(res.value.history)) history = res.value.history;
+          if (res.value.selectedKey) savedKey = res.value.selectedKey;
+        }
+        renderChat();
+        discover(savedKey);
+      }).catch(function () {
+        renderChat();
+        discover('');
+      });
+    })();
+  </script>
+</body>
+</html>

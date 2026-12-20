@@ -684,19 +684,36 @@ if (!sessionRecovery.includes(sessionMarker)) {
   await writeFile(sessionRecoveryPath, sessionRecovery);
 }
 
-// 7. Patch src/components/layout/sidebar.tsx: mount DesktopSidebarPlugins at the top of the sidebar nav
+// 7. Patch src/components/layout/sidebar.tsx: mount DesktopSidebarPlugins right below the System group at the bottom of the sidebar nav
 const sidebarPath = join(portal, 'src/components/layout/sidebar.tsx');
 let sidebar = await readFile(sidebarPath, 'utf8');
 const sidebarPluginImport = "import DesktopSidebarPlugins from '@/components/layout/desktop-sidebar-plugins';";
+const sidebarPluginTag = '<DesktopSidebarPlugins collapsed={collapsed && !mobileViewport} />';
+const sidebarImportAnchor = "import BrandLogo from '@/components/brand-logo';";
+let sidebarChanged = false;
 if (!sidebar.includes(sidebarPluginImport)) {
-  const sidebarImportAnchor = "import BrandLogo from '@/components/brand-logo';";
-  const sidebarNavAnchor = '<nav className="min-h-0 flex-1 overflow-y-auto px-2 py-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">';
-  if (!sidebar.includes(sidebarImportAnchor) || !sidebar.includes(sidebarNavAnchor)) {
+  if (!sidebar.includes(sidebarImportAnchor)) {
     throw new Error('The upstream Sidebar changed; review DesktopSidebarPlugins overlay.');
   }
-  sidebar = sidebar
-    .replace(sidebarImportAnchor, `${sidebarImportAnchor}\n${sidebarPluginImport}`)
-    .replace(sidebarNavAnchor, `${sidebarNavAnchor}\n        <DesktopSidebarPlugins collapsed={collapsed && !mobileViewport} />`);
+  sidebar = sidebar.replace(sidebarImportAnchor, `${sidebarImportAnchor}\n${sidebarPluginImport}`);
+  sidebarChanged = true;
+}
+// Remove any previous top-of-nav placement
+const topPlacementRegex = /(<nav className="min-h-0 flex-1 overflow-y-auto px-2 py-3 \[scrollbar-width:none\] \[&::-webkit-scrollbar\]:hidden">)\r?\n\s*<DesktopSidebarPlugins collapsed=\{collapsed && !mobileViewport\} \/>/;
+if (topPlacementRegex.test(sidebar)) {
+  sidebar = sidebar.replace(topPlacementRegex, '$1');
+  sidebarChanged = true;
+}
+// Mount right below orderedGroups (i.e. below the System group) before </nav>
+const navEndRegex = /(\s*\}\)\}\r?\n)(\s*<\/nav>)/;
+if (!sidebar.includes(sidebarPluginTag)) {
+  if (!navEndRegex.test(sidebar)) {
+    throw new Error('The upstream Sidebar nav end changed; review DesktopSidebarPlugins overlay.');
+  }
+  sidebar = sidebar.replace(navEndRegex, `$1        ${sidebarPluginTag}\n$2`);
+  sidebarChanged = true;
+}
+if (sidebarChanged) {
   await writeFile(sidebarPath, sidebar);
 }
 

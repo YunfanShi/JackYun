@@ -1,4 +1,4 @@
-name: Release JackYun Desktop (macOS arm64)
+name: Release JackYun (macOS + Web + Android + Plugins)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.4.3)'
+        description: 'Release tag (e.g. v0.4.5)'
         required: true
         type: string
 
@@ -15,7 +15,8 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-macos:
+    name: Build macOS Desktop (arm64) + Web & Plugins
     runs-on: macos-14
     timeout-minutes: 45
     steps:
@@ -37,10 +38,14 @@ jobs:
           npm ci
           npm --prefix website/jackyun-portal ci
 
-      - name: Verify version metadata & i18n
+      - name: Verify version metadata & core tests
         run: |
           npm run version:check
-          node --test tests/desktop-i18n.test.mjs tests/atomic-self-update.test.mjs
+          node --test tests/desktop-i18n.test.mjs tests/atomic-self-update.test.mjs tests/plugin-registry.test.mjs tests/web-edition.test.mjs
+
+      - name: Pack dedicated plugins & registry
+        run: |
+          npm run pack:plugins
 
       - name: Build Portal & Companion extension
         run: |
@@ -55,26 +60,96 @@ jobs:
           cp "/tmp/node-${NODE_VER}-darwin-arm64/bin/node" /tmp/jackyun-portable-node
           chmod +x /tmp/jackyun-portable-node
 
-      - name: Prepare standalone portal & build Tauri .app
+      - name: Prepare standalone portal, build Web bundle & Tauri .app
         env:
           JACKYUN_NODE_BINARY: /tmp/jackyun-portable-node
         run: |
           npm run prepare:portal
+          npm run build:web
           npx tauri build --bundles app
 
-      - name: Package .dmg, .app.tar.gz, Portal hot-update & SHA256SUMS
+      - name: Collect macOS, Web & Plugin release assets
         run: |
           VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
-          mkdir -p release-assets
+          mkdir -p release-assets-macos
           npm run pack:portal
-          cp dist-packages/jackyun-portal-*.tar.gz release-assets/
-          cp website/jackyun-portal/public/downloads/jackyun-companion-v*.zip release-assets/
-          cp website/jackyun-portal/public/downloads/companion-release.json release-assets/
+          cp dist-packages/jackyun-portal-*.tar.gz release-assets-macos/
+          cp dist-packages/jackyun-web-*.tar.gz release-assets-macos/
+          cp dist-packages/plugins-release/plugins-registry.json release-assets-macos/
+          cp dist-packages/plugins-release/plugin-*.tar.gz release-assets-macos/
+          cp website/jackyun-portal/public/downloads/jackyun-companion-v*.zip release-assets-macos/
+          cp website/jackyun-portal/public/downloads/companion-release.json release-assets-macos/
           codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/JackYun Desktop.app"
-          tar -czf "release-assets/JackYun-Desktop-${VERSION}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "JackYun Desktop.app"
+          tar -czf "release-assets-macos/JackYun-Desktop-${VERSION}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "JackYun Desktop.app"
           npm run pack:dmg
-          cp "src-tauri/target/release/bundle/dmg/JackYun-Desktop-${VERSION}-macos-arm64.dmg" release-assets/
-          (cd release-assets && shasum -a 256 * > SHA256SUMS.txt)
+          cp "src-tauri/target/release/bundle/dmg/JackYun-Desktop-${VERSION}-macos-arm64.dmg" release-assets-macos/
+          ls -lh release-assets-macos/
+
+      - name: Upload macOS, Web & Plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-macos-web-plugins
+          path: release-assets-macos/
+
+  build-android:
+    name: Build Android Edition (APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Collect Android APK asset
+        run: |
+          VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
+          mkdir -p release-assets-android
+          cp android/app/build/outputs/apk/release/app-release.apk "release-assets-android/JackYun-Android-${VERSION}-universal.apk"
+          ls -lh release-assets-android/
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-android
+          path: release-assets-android/
+
+  publish-release:
+    name: Publish Unified 3-Platform GitHub Release
+    needs: [build-macos, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+
+      - name: Merge assets & compute unified SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          cp -r all-assets/release-assets-macos-web-plugins/* release-assets/
+          cp -r all-assets/release-assets-android/* release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
 
       - name: Publish GitHub Release
@@ -84,4 +159,4 @@ jobs:
           TAG="${{ inputs.tag || github.ref_name }}"
           gh release view "$TAG" >/dev/null 2>&1 \
             && gh release upload "$TAG" release-assets/* --clobber \
-            || gh release create "$TAG" release-assets/* --title "JackYun Desktop ${TAG}" --notes-file RELEASE_NOTES.md
+            || gh release create "$TAG" release-assets/* --title "JackYun ${TAG} (macOS · Web · Android)" --notes-file RELEASE_NOTES.md

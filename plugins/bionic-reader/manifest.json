@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "bionic-reader",
+  "name": "Bionic Reading 仿生速读台",
+  "description": "替代 Bionic。粘贴雅思阅读或 A-Level 英文文献，实时调节锚点加粗强度与字号，本地离线保存。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web",
+    "android"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage"
+  ],
+  "ui": {
+    "title": "Bionic Reader",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "auto_stories",
+    "accent": "#38bdf8",
+    "category": "study"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "313e7623be60930328b44c970a070281a1cd608f74293f66b2cc57485b42cc78"
+  }
+}

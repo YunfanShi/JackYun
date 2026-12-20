@@ -415,7 +415,7 @@
   }
 
   window.JackYunDesktop = Object.freeze({
-    sdkVersion: '2.2.0',
+    sdkVersion: '2.3.0',
     sandboxed: true,
     i18n: Object.freeze({
       getLang: function () {
@@ -544,6 +544,61 @@
       },
       write: function (note) {
         return callHost('notes', Object.assign({ action: 'write' }, note || {}));
+      },
+    }),
+    native: Object.freeze({
+      status: function () {
+        return callHost('native', { action: 'status' });
+      },
+      launch: function (args) {
+        return callHost('native', { action: 'launch', args: Array.isArray(args) ? args : [] }, 35000);
+      },
+      run: function (args) {
+        return callHost('native', { action: 'launch', args: Array.isArray(args) ? args : [] }, 35000);
+      },
+      stop: function () {
+        return callHost('native', { action: 'stop' });
+      },
+    }),
+    drive: Object.freeze({
+      status: function () {
+        return callHost('drive', { action: 'status' });
+      },
+      saveConfig: function (config) {
+        return callHost('drive', { action: 'save-config', config: config || {} });
+      },
+      selectPreset: function (presetId, hotkeyIndex) {
+        if (presetId && typeof presetId === 'object') {
+          return callHost('drive', { action: 'select-preset', presetId: presetId.presetId, hotkeyIndex: presetId.hotkeyIndex });
+        }
+        return callHost('drive', { action: 'select-preset', presetId: presetId, hotkeyIndex: hotkeyIndex });
+      },
+      startOAuth: function (clientId, clientSecret) {
+        return callHost('drive', { action: 'start-oauth', clientId: clientId, clientSecret: clientSecret }, 190000);
+      },
+      disconnectOAuth: function () {
+        return callHost('drive', { action: 'disconnect-oauth' });
+      },
+      uploadFile: function (filePath, presetId) {
+        return callHost('drive', { action: 'upload-file', filePath: filePath, presetId: presetId }, 120000);
+      },
+      pickFolder: function (defaultPath) {
+        return callHost('drive', { action: 'pick-folder', defaultPath: defaultPath || '' }, 65000);
+      },
+      pickFile: function () {
+        return callHost('drive', { action: 'pick-file' }, 65000);
+      },
+      testWrite: function (dirPath) {
+        return callHost('drive', { action: 'test-write', dirPath: dirPath });
+      },
+      revealDir: function (dirPath) {
+        return callHost('drive', { action: 'reveal-file', filePath: dirPath, ensureDir: true });
+      },
+      revealFile: function (filePath) {
+        return callHost('drive', { action: 'reveal-file', filePath: filePath });
+      },
+      openFile: function (filePath) {
+        return callHost('drive', { action: 'open-file', filePath: filePath });
       },
     }),
     host: Object.freeze({

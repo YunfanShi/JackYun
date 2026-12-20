@@ -18,8 +18,20 @@ const {
   readCoreUpdateStatus,
   stageAndApplyCoreAppUpdate,
 } = require('./remote-updater.cjs');
-const { discoverCatalog, createAndInstallPlugin } = require('./plugin-platform.cjs');
+const { discoverCatalog, createAndInstallPlugin, registerNativeSoftwarePlugin } = require('./plugin-platform.cjs');
+const {
+  fetchGitHubPluginRegistry,
+  installPluginFromGitHub,
+  updateAllPluginsFromGitHub,
+} = require('./plugin-registry.cjs');
 const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
+const { resolveActiveModule } = require('./package-store.cjs');
+const {
+  getNativeStatus,
+  launchNativePlugin,
+  stopNativePlugin,
+  pickNativeApplicationDialog,
+} = require('./native-plugin-host.cjs');
 
 const MAX_REQUEST = 512 * 1024;
 
@@ -140,6 +152,40 @@ function handlePackages(request, response) {
             result = { catalog };
             break;
           }
+          case 'github-plugin-registry': {
+            result = await fetchGitHubPluginRegistry({
+              repo: typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined,
+              branch: typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined,
+              preferRelease: Boolean(body.preferRelease),
+              store,
+              desktopVersion,
+            });
+            break;
+          }
+          case 'install-github-plugin': {
+            const installed = await installPluginFromGitHub({
+              id: body.id,
+              repo: typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined,
+              branch: typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined,
+              store,
+              dataDir,
+              desktopVersion,
+              security,
+            });
+            result = { ...installed, restartRequired: false };
+            break;
+          }
+          case 'update-all-github-plugins': {
+            result = await updateAllPluginsFromGitHub({
+              repo: typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined,
+              branch: typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined,
+              store,
+              dataDir,
+              desktopVersion,
+              security,
+            });
+            break;
+          }
           case 'create-plugin': {
             const installed = await createAndInstallPlugin({
               store,
@@ -149,6 +195,33 @@ function handlePackages(request, response) {
               input: body.plugin,
             });
             result = { ...installed, restartRequired: false };
+            break;
+          }
+          case 'register-native-plugin': {
+            const installed = await registerNativeSoftwarePlugin({
+              store,
+              dataDir,
+              desktopVersion,
+              security,
+              input: body.plugin,
+            });
+            result = { ...installed, restartRequired: false };
+            break;
+          }
+          case 'pick-native-app': {
+            result = await pickNativeApplicationDialog();
+            break;
+          }
+          case 'native-control': {
+            const active = await resolveActiveModule(store, body.id, { desktopVersion });
+            if (!active) throw new Error('插件未安装或已停用');
+            const nativeApp = active.manifest.nativeApp;
+            if (!nativeApp) throw new Error('该插件未绑定原生软件目标');
+            const op = String(body.op || 'status');
+            if (op === 'status') result = await getNativeStatus(nativeApp);
+            else if (op === 'launch' || op === 'run') result = await launchNativePlugin(nativeApp, body.args);
+            else if (op === 'stop') result = await stopNativePlugin(nativeApp);
+            else throw new Error('不支持的原生插件控制操作');
             break;
           }
           case 'set-security-policy': {

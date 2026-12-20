@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "keep-awake",
+  "name": "Keep Awake 防休眠引擎",
+  "description": "替代 Amphetamine（安非他命）。调用 macOS 原生 caffeinate，支持 30m/1h/2h/无限常亮与顶部悬浮胶囊。",
+  "version": "1.1.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos"
+  ],
+  "capabilities": [
+    "ui",
+    "storage",
+    "widget"
+  ],
+  "permissions": [
+    "module-storage",
+    "power-control"
+  ],
+  "ui": {
+    "title": "Keep Awake",
+    "entry": "index.html",
+    "surface": "widget",
+    "icon": "bolt",
+    "accent": "#fbbf24",
+    "category": "system"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "7c6508139d651ab8031278c536274a2d73cd064861c358e18378ee2af8fc242b"
+  }
+}

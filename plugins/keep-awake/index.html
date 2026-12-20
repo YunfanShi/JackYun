@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Keep Awake</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --bg: #09090b;
+      --card: rgba(255, 255, 255, 0.045);
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f4f4f5;
+      --muted: #8b8b94;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+      background: radial-gradient(120% 70% at 50% 0%, rgba(255,255,255,0.04) 0%, var(--bg) 60%);
+      color: var(--text);
+      user-select: none;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      -webkit-font-smoothing: antialiased;
+      transition: background 300ms ease;
+    }
+    body.awake {
+      background: radial-gradient(120% 70% at 50% 0%, var(--amber-soft) 0%, var(--bg) 62%);
+    }
+    .header { display: flex; align-items: center; justify-content: space-between; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border);
+      font-size: 11px; font-weight: 600; color: #e4e4e7;
+    }
+    .dot { width: 6px; height: 6px; border-radius: 999px; background: #71717a; }
+    .dot.on { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+    .engine { font-size: 10.5px; color: #71717a; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .orb-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 0;
+    }
+    .orb {
+      width: 78px;
+      height: 78px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      font-size: 30px;
+      color: #71717a;
+      transition: all 280ms cubic-bezier(0.32, 0.72, 0, 1);
+    }
+    body.awake .orb {
+      background: radial-gradient(circle at 35% 30%, #fde68a 0%, #f59e0b 52%, #b45309 100%);
+      border-color: rgba(253, 230, 138, 0.6);
+      color: #09090b;
+      box-shadow: 0 0 32px rgba(245, 158, 11, 0.45), inset 0 1px 2px rgba(255,255,255,0.6);
+      animation: awakePulse 2.4s ease-in-out infinite;
+    }
+    @keyframes awakePulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.045); }
+    }
+    .state {
+      font-size: 30px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+    .sub { text-align: center; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card);
+      color: #e4e4e7;
+      transition: transform 140ms ease, border-color 160ms ease, background-color 160ms ease;
+    }
+    button:hover { border-color: rgba(255,255,255,0.24); color: #fff; }
+    button:active { transform: scale(0.97); }
+    .controls { display: flex; gap: 8px; }
+    .primary {
+      flex: 1;
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
+      padding: 10px;
+      font-size: 12.5px;
+    }
+    body.awake .primary {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fde68a;
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="pill"><span id="dot" class="dot"></span><span id="statusLabel">待机</span></span>
+    <span class="engine">macOS caffeinate</span>
+  </div>
+
+  <div class="orb-stage">
+    <div id="orb" class="orb">⚡</div>
+    <div id="state" class="state">已关闭</div>
+    <div id="sub" class="sub">防止学习、模型下载或长任务时息屏休眠</div>
+  </div>
+
+  <div class="grid">
+    <button type="button" data-min="30">30m</button>
+    <button type="button" data-min="60">1h</button>
+    <button type="button" data-min="120">2h</button>
+    <button type="button" data-min="0" id="indefBtn">无限</button>
+  </div>
+
+  <div class="controls">
+    <button id="toggleBtn" class="primary" type="button">开启防休眠</button>
+    <button id="islandBtn" type="button">灵动岛</button>
+  </div>
+
+  <script>
+    (function () {
+      var sdk = window.JackYunDesktop;
+      var lang = (new URLSearchParams(location.search).get('lang') === 'en') ? 'en' : 'zh';
+      var info = { active: false, remainingSec: null, indefinite: false };
+
+      var dot = document.getElementById('dot');
+      var statusLabel = document.getElementById('statusLabel');
+      var stateEl = document.getElementById('state');
+      var subEl = document.getElementById('sub');
+      var toggleBtn = document.getElementById('toggleBtn');
+      var islandBtn = document.getElementById('islandBtn');
+      var indefBtn = document.getElementById('indefBtn');
+
+      function fmt(sec) {
+        var h = Math.floor(sec / 3600);
+        var m = Math.floor((sec % 3600) / 60);
+        var s = sec % 60;
+        if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+        return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+      }
+
+      function syncIsland(summonNow) {
+        if (!sdk || !sdk.island) return;
+        if (!info.active) {
+          sdk.island.clear('custom').catch(function () {});
+          return;
+        }
+        var label = (info.indefinite || info.remainingSec === null)
+          ? (lang === 'en' ? 'Keep Awake ∞' : '屏幕常亮中 ∞')
+          : ((lang === 'en' ? 'Awake ' : '防休眠 ') + fmt(info.remainingSec));
+        sdk.island.publish({
+          source: 'custom',
+          label: label,
+          subtitle: 'macOS caffeinate',
+          accent: '#f59e0b',
+          icon: 'bolt',
+          path: '/plugins?open=keep-awake',
+          summon: Boolean(summonNow),
+        }).catch(function () {});
+      }
+
+      function render() {
+        var en = lang === 'en';
+        document.body.classList.toggle('awake', Boolean(info.active));
+        dot.className = 'dot' + (info.active ? ' on' : '');
+        statusLabel.textContent = info.active ? (en ? 'Awake' : '防休眠中') : (en ? 'Standby' : '待机');
+        indefBtn.textContent = en ? '∞' : '无限';
+        islandBtn.textContent = en ? 'Island' : '灵动岛';
+        subEl.textContent = en
+          ? 'Prevents Mac display & system sleep during study or downloads'
+          : '防止学习、模型下载或长任务时息屏休眠';
+
+        if (!info.active) {
+          stateEl.textContent = en ? 'Off' : '已关闭';
+          toggleBtn.textContent = en ? 'Keep Mac Awake (∞)' : '开启防休眠（无限）';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Awake Off', running: false }, '*');
+        } else if (info.indefinite || info.remainingSec === null) {
+          stateEl.textContent = en ? '∞ Awake' : '∞ 常亮中';
+          toggleBtn.textContent = en ? 'Stop Keep Awake' : '停止防休眠';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Awake ∞', running: true }, '*');
+        } else {
+          var t = fmt(info.remainingSec);
+          stateEl.textContent = t;
+          toggleBtn.textContent = en ? 'Stop Keep Awake' : '停止防休眠';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: t + ' Awake', running: true }, '*');
+        }
+      }
+
+      function refresh() {
+        sdk.power.status().then(function (res) {
+          info = res || { active: false };
+          render();
+          syncIsland(false);
+        }).catch(function (e) {
+          subEl.textContent = e.message;
+        });
+      }
+
+      document.querySelectorAll('button[data-min]').forEach(function (btn) {
+        btn.onclick = function () {
+          var min = Number(btn.getAttribute('data-min') || 0);
+          sdk.power.start(min).then(function (res) {
+            info = res;
+            render();
+            syncIsland(true);
+            if (sdk.system && sdk.system.notify) {
+              sdk.system.notify(
+                lang === 'en' ? 'Keep Awake Enabled' : '防休眠已开启',
+                min > 0 ? (lang === 'en' ? ('Staying awake for ' + min + ' minutes.') : ('保持屏幕常亮 ' + min + ' 分钟。'))
+                        : (lang === 'en' ? 'Staying awake until stopped.' : '持续防休眠直到手动停止。')
+              ).catch(function () {});
+            }
+          }).catch(function (e) { subEl.textContent = e.message; });
+        };
+      });
+
+      toggleBtn.onclick = function () {
+        var wasActive = Boolean(info.active);
+        var p = wasActive ? sdk.power.stop() : sdk.power.start(0);
+        p.then(function (res) {
+          info = res;
+          render();
+          syncIsland(!wasActive);
+        }).catch(function (e) { subEl.textContent = e.message; });
+      };
+
+      islandBtn.onclick = function () {
+        if (sdk && sdk.island) sdk.island.summon().catch(function () {});
+      };
+
+      if (sdk && sdk.i18n && sdk.i18n.onChange) {
+        sdk.i18n.onChange(function (nextLang) {
+          lang = nextLang === 'en' ? 'en' : 'zh';
+          render();
+        });
+      }
+
+      setInterval(function () {
+        if (info.active && typeof info.remainingSec === 'number' && info.remainingSec > 0) {
+          info.remainingSec -= 1;
+          render();
+          if (info.remainingSec % 10 === 0) syncIsland(false);
+          if (info.remainingSec === 0) refresh();
+        }
+      }, 1000);
+
+      refresh();
+    })();
+  </script>
+</body>
+</html>

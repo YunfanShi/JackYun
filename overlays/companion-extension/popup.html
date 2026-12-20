@@ -24,6 +24,10 @@
         <button type="button" data-desktop-route="/schedule">日程与 CUE</button>
         <button type="button" data-desktop-route="/notes">本地笔记库</button>
         <button type="button" data-desktop-float="timetable">课表灵动岛</button>
+        <button type="button" data-desktop-software="jackyun-scanner">4K 试卷扫描</button>
+        <button type="button" data-desktop-route="/plugins">软件与插件</button>
+        <button type="button" data-desktop-route="/review">CUE 刷题</button>
+        <button type="button" data-desktop-route="/focus">专注中心</button>
       </div>
       <div class="buttons">
         <button id="seiue-open" class="primary" type="button">打开 SEIUE</button>
@@ -38,6 +42,11 @@
         <div class="dual-actions">
           <button id="save-page" class="primary" type="button">剪藏到桌面笔记库</button>
           <button id="ask-desktop-ai" type="button">悬浮 AI 讲解此页</button>
+        </div>
+        <div class="page-util-row">
+          <button id="page-screenshot-inbox" type="button" title="截取当前可见画面并发送到学习资料收件箱">截图发收件箱</button>
+          <button id="page-copy-md" type="button" title="提取当前页面标题、链接与正文为 Markdown">复制 Markdown</button>
+          <button id="page-toggle-pip" type="button" title="将当前页面视频弹出为悬浮画中画窗口">视频画中画</button>
         </div>
       </section>
       <div class="stats" style="margin-top:9px"><article><span>今日有效学习</span><strong id="today">0 分钟</strong><div class="progress"><i id="progress"></i></div></article><article><span>每日目标</span><strong id="goal-label">120 分钟</strong><small id="site-count">0 个网站</small></article></div>
@@ -102,6 +111,14 @@
       <div class="dual-actions">
         <button id="open-ai-settings" class="ai-primary" type="button">打开桌面 AI 设置</button>
         <button id="open-ai-quick-float" type="button">唤起桌面悬浮 AI</button>
+      </div>
+      <div class="ai-quick-ask">
+        <input id="ai-quick-prompt" type="text" maxlength="500" placeholder="直接向悬浮 AI 提问（自动附带当前网页上下文）…">
+        <button id="ai-quick-send" class="ai-primary" type="button">快问</button>
+      </div>
+      <div class="ai-providers-section">
+        <div class="section-title"><h2>网页 AI 实时状态（点击切页 / 打开）</h2><span id="ai-providers-count">检测中…</span></div>
+        <div id="ai-provider-grid" class="ai-provider-grid"></div>
       </div>
       <details class="advanced"><summary>桌面 AI 桥接日志</summary><div id="beta-ai-logs" class="module-list">尚无日志</div></details>
     </section>
@@ -194,6 +211,8 @@
       <div class="setting-row"><div><strong>清理跟踪链接</strong><small>移除常见广告与分享追踪参数</small></div><label class="switch"><input id="tool-clean-links" type="checkbox"><span></span></label></div>
       <div class="setting-row"><div><strong>ZNotes 键盘刷题</strong><small>1–4 选项，Enter 下一题</small></div><label class="switch"><input id="tool-znotes" type="checkbox"><span></span></label></div>
       <div class="setting-row"><div><strong>BestExam PDF 整理</strong><small>把试卷页链接整理为 PDF 下载项</small></div><label class="switch"><input id="tool-bestexam" type="checkbox"><span></span></label></div>
+      <div class="setting-row"><div><strong>视频倍速快捷键</strong><small>课程/视频页按 [ / ] 调速（0.5x–3.0x），按 \ 切换 1x/2x</small></div><label class="switch"><input id="tool-video-speed" type="checkbox"><span></span></label></div>
+      <div class="setting-row"><div><strong>解除网页复制限制</strong><small>恢复学习与文章页的文本选中和右键复制</small></div><label class="switch"><input id="tool-unlock-copy" type="checkbox"><span></span></label></div>
       <div class="setting-row"><div><strong>Discord 图片保护</strong><small>默认隐藏聊天大图，点击单张查看</small></div><label class="switch"><input id="tool-image-shield" type="checkbox"><span></span></label></div>
       <div class="setting-row"><div><strong>双时区浮窗</strong><small>Discord/Bilibili 显示中国与 UTC−6</small></div><label class="switch"><input id="tool-timezone" type="checkbox"><span></span></label></div>
       <button id="tools-save" class="wide primary" type="button">保存内置工具</button>

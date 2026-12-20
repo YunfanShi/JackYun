@@ -116,8 +116,11 @@ async function render() {
   $('#tool-clean-links').checked = tools.cleanTrackingLinks;
   $('#tool-znotes').checked = tools.znotesQuizHelper;
   $('#tool-bestexam').checked = tools.bestExamDownloads;
+  if ($('#tool-video-speed')) $('#tool-video-speed').checked = tools.videoSpeedKeys !== false;
+  if ($('#tool-unlock-copy')) $('#tool-unlock-copy').checked = tools.unlockCopySelect !== false;
   $('#tool-image-shield').checked = tools.discordImageShield;
   $('#tool-timezone').checked = tools.timezoneBadges;
+  renderAiProviders(bootstrap.openAiProviders || []);
   renderAdblock();
   renderSafeguardSites();
   $('#automation-version').textContent = `v${status.automation?.version || status.device?.extensionVersion || chrome.runtime.getManifest().version}`;
@@ -212,9 +215,52 @@ async function refreshAdblockStats() {
     if ($('#adblock-stat-rules')) $('#adblock-stat-rules').textContent = String((stats.dynamicRuleCount || 0) + (stats.subscribedCount || 0));
   } catch {}
 }
+const AI_PROVIDER_META = [
+  { id: 'chatgpt', name: 'ChatGPT' },
+  { id: 'gemini', name: 'Gemini' },
+  { id: 'claude', name: 'Claude' },
+  { id: 'deepseek', name: 'DeepSeek' },
+  { id: 'qwen', name: 'Qwen' },
+  { id: 'perplexity', name: 'Perplexity' },
+];
+function renderAiProviders(openList) {
+  const grid = $('#ai-provider-grid');
+  const countEl = $('#ai-providers-count');
+  if (!grid) return;
+  const openSet = new Set(Array.isArray(openList) ? openList : []);
+  if (countEl) countEl.textContent = `${openSet.size}/6 标签已开`;
+  grid.replaceChildren();
+  for (const item of AI_PROVIDER_META) {
+    const isOpen = openSet.has(item.id);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `ai-provider-chip${isOpen ? ' open' : ''}`;
+    btn.title = isOpen ? `切换到已打开的 ${item.name} 标签页` : `打开 ${item.name} 网页`;
+    const label = document.createElement('span');
+    label.textContent = item.name;
+    const dot = document.createElement('i');
+    dot.className = 'ai-provider-dot';
+    btn.append(label, dot);
+    btn.addEventListener('click', async () => {
+      try {
+        notice(isOpen ? `正在切换到 ${item.name}…` : `正在打开 ${item.name}…`);
+        await send({ type: 'OPEN_OR_FOCUS_AI_PROVIDER', provider: item.id });
+        window.close();
+      } catch (error) { notice(error.message, true); }
+    });
+    grid.appendChild(btn);
+  }
+}
+async function refreshAiProviders() {
+  try {
+    const openList = await send({ type: 'GET_OPEN_AI_PROVIDERS' });
+    renderAiProviders(openList);
+  } catch {}
+}
 document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => {
   document.querySelectorAll('[data-tab]').forEach((item) => item.classList.toggle('active', item === button));
   document.querySelectorAll('[data-panel]').forEach((panel) => panel.classList.toggle('active', panel.dataset.panel === button.dataset.tab));
+  if (button.dataset.tab === 'ai') void refreshAiProviders();
 }));
 document.querySelectorAll('[data-desktop-route]').forEach((button) => button.addEventListener('click', async () => {
   try {
@@ -228,6 +274,15 @@ document.querySelectorAll('[data-desktop-float]').forEach((button) => button.add
     notice('正在唤起桌面悬浮窗…');
     await send({ type: 'OPEN_DESKTOP_APP', payload: { mode: 'float', preset: button.dataset.desktopFloat } });
     window.close();
+  } catch (error) { notice(error.message, true); }
+}));
+document.querySelectorAll('[data-desktop-software]').forEach((button) => button.addEventListener('click', async () => {
+  try {
+    const softwareId = button.dataset.desktopSoftware;
+    notice('正在通过桌面端启动原生软件…');
+    await send({ type: 'LAUNCH_DESKTOP_SOFTWARE', payload: { id: softwareId, args: ['--auto-upload'] } });
+    notice('已启动 JackYun Scanner');
+    setTimeout(() => window.close(), 350);
   } catch (error) { notice(error.message, true); }
 }));
 $('#sync').addEventListener('click', async () => {
@@ -282,6 +337,74 @@ $('#ask-desktop-ai').addEventListener('click', async () => {
     window.close();
   } catch (error) { notice(error.message, true); }
 });
+$('#page-screenshot-inbox')?.addEventListener('click', async () => {
+  const btn = $('#page-screenshot-inbox');
+  if (btn) btn.disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab?.id || !tab.url?.startsWith('http')) throw new Error('当前页面不支持截图发送');
+    notice('正在截取当前页面并发送到学习资料收件箱…');
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 82 });
+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    let selection = '';
+    try {
+      const res = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.getSelection()?.toString() || '' });
+      selection = res?.[0]?.result || '';
+    } catch {}
+    await renderInbox(await send({
+      type: 'INBOX_CAPTURE',
+      clip: { url: tab.url, title: `[截图] ${tab.title || tab.url}`, selection, image: { type: 'image/jpeg', data: base64 } },
+    }));
+    notice('页面截图已加入学习资料收件箱');
+  } catch (error) { notice(error.message || '截图失败', true); }
+  finally { if (btn) btn.disabled = false; }
+});
+$('#page-copy-md')?.addEventListener('click', async () => {
+  try {
+    if (!Number.isInteger(currentTab?.id) || !currentTab.url?.startsWith('http')) throw new Error('当前页面不支持提取 Markdown');
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: currentTab.id },
+      func: () => {
+        const sel = String(window.getSelection?.()?.toString() || '').trim();
+        const root = document.querySelector('article, main, [role="main"]') || document.body;
+        const blocks = sel ? [sel] : [...root.querySelectorAll('h1,h2,h3,p,li,pre')]
+          .map((el) => (el.innerText || '').trim())
+          .filter((t) => t.length >= 12)
+          .slice(0, 28);
+        return { title: document.title || location.href, url: location.href, body: blocks.join('\n\n').slice(0, 4000) };
+      },
+    });
+    const info = res?.[0]?.result;
+    if (!info) throw new Error('无法读取页面正文');
+    const md = `# ${info.title}\n\n> Source: ${info.url}\n\n${info.body}`;
+    await navigator.clipboard.writeText(md);
+    notice('已复制页面 Markdown 到剪贴板');
+  } catch (error) { notice(error.message || '复制 Markdown 失败', true); }
+});
+$('#page-toggle-pip')?.addEventListener('click', async () => {
+  try {
+    if (!Number.isInteger(currentTab?.id) || !currentTab.url?.startsWith('http')) throw new Error('当前页面不支持画中画');
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: currentTab.id },
+      func: async () => {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          return 'exited';
+        }
+        const videos = [...document.querySelectorAll('video')].filter((v) => v.readyState > 0 || v.videoWidth > 0);
+        if (!videos.length) return 'no-video';
+        const target = videos.find((v) => !v.paused && !v.ended) || videos.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0];
+        if (target.hasAttribute('disablepictureinpicture')) target.removeAttribute('disablepictureinpicture');
+        await target.requestPictureInPicture();
+        return 'entered';
+      },
+    });
+    const state = res?.[0]?.result;
+    if (state === 'entered') notice('已开启视频画中画（PiP）');
+    else if (state === 'exited') notice('已退出视频画中画');
+    else notice('当前页面未检测到可播放的视频', true);
+  } catch (error) { notice(error.message || '画中画启动失败', true); }
+});
 async function savePreferences() { const next = { ...status.preferences, enabled: $('#enabled').checked, countAI: $('#count-ai').checked, goalMinutes: Math.max(10, Math.min(1440, Number($('#goal').value) || 120)), idleSeconds: Number($('#idle').value) }; await send({ type: 'SAVE_PREFERENCES', preferences: next }); status.preferences = next; notice('本地设置已保存'); }
 ['#enabled', '#count-ai', '#goal', '#idle'].forEach((selector) => $(selector).addEventListener('change', savePreferences));
 $('#import-lite').addEventListener('click', () => $('#lite-file').click());
@@ -334,6 +457,8 @@ $('#tools-save').addEventListener('click', async () => {
       cleanTrackingLinks: $('#tool-clean-links').checked,
       znotesQuizHelper: $('#tool-znotes').checked,
       bestExamDownloads: $('#tool-bestexam').checked,
+      videoSpeedKeys: $('#tool-video-speed') ? $('#tool-video-speed').checked : true,
+      unlockCopySelect: $('#tool-unlock-copy') ? $('#tool-unlock-copy').checked : true,
       discordImageShield: $('#tool-image-shield').checked,
       timezoneBadges: $('#tool-timezone').checked,
     } });
@@ -429,6 +554,29 @@ $('#open-ai-quick-float')?.addEventListener('click', async () => {
     await send({ type: 'OPEN_DESKTOP_APP', payload: { mode: 'float', preset: 'ai-quick' } });
     window.close();
   } catch (error) { notice(error.message, true); }
+});
+async function sendQuickAiPrompt() {
+  const input = $('#ai-quick-prompt');
+  const prompt = (input?.value || '').trim();
+  if (!prompt) { notice('请先输入要问悬浮 AI 的内容', true); return; }
+  try {
+    notice('正在附带当前网页上下文发送到悬浮 AI…');
+    await send({
+      type: 'ASK_DESKTOP_AI_CUSTOM',
+      payload: {
+        tabId: currentTab?.id,
+        url: currentTab?.url?.startsWith('http') ? currentTab.url : '',
+        title: currentTab?.url?.startsWith('http') ? (currentTab.title || '') : '',
+        prompt,
+      },
+    });
+    if (input) input.value = '';
+    window.close();
+  } catch (error) { notice(error.message, true); }
+}
+$('#ai-quick-send')?.addEventListener('click', () => void sendQuickAiPrompt());
+$('#ai-quick-prompt')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); void sendQuickAiPrompt(); }
 });
 $('#show-guide').addEventListener('click', async () => {
   try { await send({ type: 'OPEN_ONBOARDING' }); window.close(); } catch (error) { notice(error.message, true); }

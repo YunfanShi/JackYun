@@ -1,13 +1,17 @@
 {
   "name": "jackyun-desktop",
   "private": true,
-  "version": "0.4.4",
+  "version": "0.4.5",
   "scripts": {
     "fetch:portal": "node scripts/fetch-portal.mjs",
     "adapt:portal": "node scripts/adapt-portal.mjs",
     "build:portal": "node scripts/build-portal.mjs",
     "prepare:portal": "node scripts/prepare-portal.mjs",
     "pack:portal": "node scripts/pack-portal.mjs",
+    "pack:plugins": "node scripts/pack-plugins.mjs",
+    "start:web": "node src/web-server.cjs",
+    "build:web": "node scripts/build-web.mjs",
+    "pack:web": "node scripts/build-web.mjs",
     "pack:companion": "node scripts/pack-companion.mjs",
     "pack:dmg": "node scripts/build-dmg.mjs",
     "pack:sample": "node scripts/pack-sample-module.mjs",

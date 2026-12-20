@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>局域网同步音乐控制台 v1.1.0</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid #4285f4; color: #4285f4; }
+    .pill.rose { border-color: #f43f5e; color: #f43f5e; }
+    .grid { display: grid; gap: 8px; margin-bottom: 10px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, button { padding: 8px 11px; border-radius: 9px; border: 1px solid #8884; background: transparent; color: inherit; font-size: 13px; }
+    input { flex: 1; min-width: 140px; }
+    button { cursor: pointer; font-weight: 500; }
+    .primary { background: #4285F4; border-color: #4285F4; color: #fff; }
+    .rose-btn { background: #f43f5e; border-color: #f43f5e; color: #fff; }
+    .muted { font-size: 12px; opacity: 0.72; }
+    .card { padding: 12px 14px; border: 1px solid #8883; border-radius: 12px; margin-bottom: 10px; }
+    .lyric-preview { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: rgba(244, 63, 94, 0.08); border: 1px solid rgba(244, 63, 94, 0.22); }
+    .lyric-line { font-size: 14px; font-weight: 600; word-break: break-word; }
+    .lyric-sub { font-size: 12px; opacity: 0.78; margin-top: 2px; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <strong>局域网同步音乐控制台 · 支持网易云</strong>
+    <span class="pill" id="lanBadge">检查局域网状态...</span>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px">
+      <strong>网易云音乐 · 局域网实时歌词 &amp; 遥控广播</strong>
+      <span class="pill rose" id="neteaseBadge">未开启</span>
+    </div>
+    <p class="muted" style="margin:0 0 10px">
+      一键把 Mac 上正在播放的网易云曲目、逐句同步歌词（含翻译）与播放进度广播到局域网；同网络下的手机/平板打开局域网地址即可实时看完整歌词并遥控切歌。
+    </p>
+    <div class="row">
+      <button id="neteaseStartBtn" class="rose-btn" type="button">开启网易云局域网广播</button>
+      <button id="neteaseStopBtn" type="button">停止广播</button>
+      <button id="ncPrevBtn" type="button">⏮</button>
+      <button id="ncPlayBtn" type="button">⏯</button>
+      <button id="ncNextBtn" type="button">⏭</button>
+    </div>
+    <div id="neteasePreview" class="lyric-preview" style="display:none">
+      <div id="neteaseTrack" class="muted" style="margin-bottom:4px"></div>
+      <div id="neteaseLyric" class="lyric-line">等待播放网易云音乐…</div>
+      <div id="neteaseTrans" class="lyric-sub"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong style="display:block;margin-bottom:8px">手动广播 / 本地音频状态同步</strong>
+    <div class="grid">
+      <div class="row">
+        <input id="titleInp" placeholder="曲目名称（如：Interstellar Main Theme）" />
+        <input id="posInp" type="number" min="0" step="0.5" value="0" style="max-width:110px" placeholder="起始秒" />
+      </div>
+      <div class="row">
+        <button id="playBtn" class="primary" type="button">▶ 广播同步播放</button>
+        <button id="pauseBtn" type="button">⏸ 广播同步暂停</button>
+        <button id="refreshBtn" type="button">刷新状态</button>
+      </div>
+    </div>
+    <p id="status" class="muted" style="margin:6px 0 0">点击上方「开启网易云局域网广播」会自动启动局域网服务并生成 6 位配对码。</p>
+  </div>
+
+  <div class="card">
+    <div class="muted">当前房间地址与在线终端：</div>
+    <div id="roomInfo" style="font-size:12px;margin-top:4px;word-break:break-all">—</div>
+  </div>
+
+  <script>
+    const sdk = window.JackYunDesktop;
+    const badge = document.getElementById('lanBadge');
+    const neteaseBadge = document.getElementById('neteaseBadge');
+    const neteasePreview = document.getElementById('neteasePreview');
+    const neteaseTrack = document.getElementById('neteaseTrack');
+    const neteaseLyric = document.getElementById('neteaseLyric');
+    const neteaseTrans = document.getElementById('neteaseTrans');
+    const statusEl = document.getElementById('status');
+    const roomInfo = document.getElementById('roomInfo');
+    const titleInp = document.getElementById('titleInp');
+    const posInp = document.getElementById('posInp');
+
+    async function callLan(action, extra) {
+      const res = await fetch('/__desktop/v1/lan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...(extra || {}) }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'LAN 请求失败');
+      return data.result;
+    }
+
+    async function refresh() {
+      const info = await callLan('status');
+      badge.textContent = info.running ? '局域网在线 · ' + info.peerCount + ' 台终端' : '局域网未启动';
+      neteaseBadge.textContent = info.neteaseBridge ? '网易云广播中' : '未开启';
+      roomInfo.textContent = info.running
+        ? (info.urls.join(' · ') || '127.0.0.1:' + info.port) + ' ｜ 配对码: ' + info.pin
+        : '尚未启动局域网服务（点击上方按钮可一键启动）';
+
+      if (info.music && info.music.source === 'netease') {
+        neteasePreview.style.display = 'block';
+        neteaseTrack.textContent = (info.music.playing ? '▶ ' : '⏸ ') + info.music.title + (info.music.artist ? ' · ' + info.music.artist : '');
+        const lines = Array.isArray(info.music.lyrics) ? info.music.lyrics : [];
+        const pos = Number(info.music.positionSec || 0) + (info.music.playing ? Math.max(0, (Date.now() - (info.music.updatedAtMs || Date.now())) / 1000) * (info.music.playbackRate || 1) : 0);
+        let active = null;
+        for (const line of lines) {
+          if (line.timeSec <= pos + 0.15) active = line;
+          else break;
+        }
+        neteaseLyric.textContent = active ? active.text : (lines[0]?.text || '播放中 · 暂无滚动歌词');
+        neteaseTrans.textContent = active && active.translation ? active.translation : '';
+      } else {
+        neteasePreview.style.display = info.neteaseBridge ? 'block' : 'none';
+      }
+
+      if (info.music && info.music.title && !titleInp.value) {
+        titleInp.value = info.music.title;
+      }
+    }
+
+    document.getElementById('neteaseStartBtn').onclick = async () => {
+      try {
+        statusEl.textContent = '正在启动局域网网易云实时广播…';
+        await callLan('netease-bridge-start');
+        statusEl.textContent = '已开启网易云局域网实时广播，同局域网设备打开下方地址并输入配对码即可同步歌词与遥控。';
+        await refresh();
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+    };
+
+    document.getElementById('neteaseStopBtn').onclick = async () => {
+      try {
+        await callLan('netease-bridge-stop');
+        statusEl.textContent = '已停止网易云局域网广播。';
+        await refresh();
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+    };
+
+    async function controlNetease(command) {
+      await fetch('/__desktop/v1/lyrics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'control', command }),
+      }).catch(() => {});
+      setTimeout(() => void refresh(), 250);
+    }
+    document.getElementById('ncPrevBtn').onclick = () => void controlNetease('prev');
+    document.getElementById('ncPlayBtn').onclick = () => void controlNetease('playpause');
+    document.getElementById('ncNextBtn').onclick = () => void controlNetease('next');
+
+    async function sendMusic(playing) {
+      const title = titleInp.value.trim() || '未命名曲目';
+      const positionSec = Number(posInp.value) || 0;
+      try {
+        await sdk.lan.broadcast('music:sync', { title, playing, positionSec, playbackRate: 1 });
+        await sdk.storage.set('lastTrack', { title, positionSec });
+        statusEl.textContent = (playing ? '已广播同步播放：' : '已广播同步暂停：') + title + '（' + positionSec + 's）';
+        await refresh();
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+    }
+
+    document.getElementById('playBtn').onclick = () => void sendMusic(true);
+    document.getElementById('pauseBtn').onclick = () => void sendMusic(false);
+    document.getElementById('refreshBtn').onclick = () => void refresh();
+    sdk.storage.get('lastTrack').then((saved) => {
+      if (saved && saved.value && saved.value.title) titleInp.value = saved.value.title;
+    }).catch(() => {});
+    refresh().catch((err) => { statusEl.textContent = err.message; });
+    setInterval(() => { void refresh().catch(() => {}); }, 2500);
+  </script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "deep-calmness",
+  "name": "Deep Calmness 专注声景工坊",
+  "description": "100% 本地 Web Audio 实时合成白噪音（雨声/褐噪/粉噪/海浪/风声）、40Hz Gamma 专注双耳节拍与 4-7-8/盒式呼吸引导。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web",
+    "android"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage"
+  ],
+  "ui": {
+    "title": "Deep Calmness",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "spa",
+    "accent": "#34d399",
+    "category": "focus"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "b8caa8e79d8e73aa74aae73c0623064e3687eb057d1b5f7d35bbf085d5b5f371"
+  }
+}

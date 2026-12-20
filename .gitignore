@@ -7,3 +7,10 @@ src-tauri/resources/runtime/
 src-tauri/resources/portal/
 src-tauri/resources/plugins/
 **/.DS_Store
+
+# Multi-platform build outputs & local release staging
+release/
+web/dist/
+android/.gradle/
+android/build/
+android/app/build/

@@ -92,11 +92,23 @@ for (const entry of nmEntries) {
 }
 await rm(join(resources, 'plugins'), { recursive: true, force: true });
 await mkdir(join(resources, 'plugins'), { recursive: true });
-const distPackagesDir = join(desktop, 'dist-packages');
-const distEntries = await readdir(distPackagesDir, { withFileTypes: true }).catch(() => []);
-for (const entry of distEntries) {
-  if (!entry.isDirectory() || entry.name.startsWith('jackyun-portal-')) continue;
-  await cp(join(distPackagesDir, entry.name), join(resources, 'plugins', entry.name), { recursive: true });
+const canonicalPluginsDir = join(desktop, 'plugins');
+const canonicalEntries = await readdir(canonicalPluginsDir, { withFileTypes: true }).catch(() => []);
+let copiedCanonical = 0;
+for (const entry of canonicalEntries) {
+  if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+  const manifestExists = await stat(join(canonicalPluginsDir, entry.name, 'manifest.json')).then(() => true).catch(() => false);
+  if (!manifestExists) continue;
+  await cp(join(canonicalPluginsDir, entry.name), join(resources, 'plugins', entry.name), { recursive: true });
+  copiedCanonical += 1;
+}
+if (copiedCanonical === 0) {
+  const distPackagesDir = join(desktop, 'dist-packages');
+  const distEntries = await readdir(distPackagesDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of distEntries) {
+    if (!entry.isDirectory() || entry.name.startsWith('jackyun-portal-') || entry.name === 'plugins-release') continue;
+    await cp(join(distPackagesDir, entry.name), join(resources, 'plugins', entry.name), { recursive: true });
+  }
 }
 await cp(nodeBinary, join(resources, 'runtime', 'node'));
 console.log('Prepared standalone portal, bundled plugins, and Node runtime. Environment files were not copied.');

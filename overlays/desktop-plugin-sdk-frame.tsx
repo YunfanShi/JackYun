@@ -17,17 +17,43 @@ export interface DesktopPluginUi {
   category?: string;
 }
 
+export interface DesktopPluginNativeApp {
+  kind: 'macos-app' | 'binary' | 'cli' | 'script' | 'url-scheme';
+  appPath?: string;
+  fallbackPaths?: string[];
+  executable?: string;
+  scriptPath?: string;
+  interpreter?: string;
+  urlScheme?: string;
+  bundleId?: string;
+  args?: string[];
+}
+
+export interface DesktopPluginCommand {
+  id: string;
+  title: string;
+  icon?: string;
+  shortcut?: string;
+  action?: 'native-launch' | 'open-panel' | 'drive-select-preset' | 'drive-preset';
+  args?: string[];
+  presetId?: string;
+}
+
 export interface DesktopPluginRecord {
   id: string;
   name: string;
   description: string;
   kind: 'portal' | 'module';
   version: string;
+  active?: string;
   previous: string | null;
   enabled: boolean;
   capabilities?: string[];
   permissions?: string[];
   ui?: DesktopPluginUi | null;
+  backend?: { runtime: string; entry: string; healthPath?: string } | null;
+  nativeApp?: DesktopPluginNativeApp | null;
+  contributes?: { commands?: DesktopPluginCommand[] } | null;
 }
 
 interface Props {
@@ -187,6 +213,10 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/ai`;
         } else if (msg.channel === 'backend') {
           url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/backend`;
+        } else if (msg.channel === 'native') {
+          url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/native`;
+        } else if (msg.channel === 'drive') {
+          url = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/drive`;
         } else if (msg.channel === 'notes') {
           url = '/__desktop/v1/notes';
         } else if (msg.channel === 'translate') {

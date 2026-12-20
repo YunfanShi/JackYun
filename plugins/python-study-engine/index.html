@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Python Study Engine</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: #09090b; color: #f4f4f5;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      padding: 18px; border-radius: 16px;
+      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 11px;
+      background: #18181b; border: 1px solid rgba(255,255,255,0.08); color: #a1a1aa;
+    }
+    .badge.on { color: #34d399; border-color: rgba(52,211,153,0.35); background: rgba(16,185,129,0.08); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    label { display: block; font-size: 11px; color: #a1a1aa; margin-bottom: 6px; }
+    input, select {
+      width: 100%; background: #18181b; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 10px; padding: 8px 10px; color: #f4f4f5; font-size: 13px; outline: none;
+    }
+    button {
+      border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
+      padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+      background: #1c1c21; color: #f4f4f5;
+    }
+    button.primary { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+    pre {
+      margin: 12px 0 0; padding: 12px; border-radius: 12px;
+      background: #0b0b0d; border: 1px solid rgba(255,255,255,0.06);
+      font-size: 12px; color: #d4d4d8; overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card row">
+      <div>
+        <div style="font-size:15px;font-weight:600;">Python Study Engine · 原生后端引擎</div>
+        <div id="info" style="font-size:12px;color:#8b8b94;margin-top:4px;">由 JackYun Sidecar 兼容层按需拉起独立 Python 3 进程</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="stateBadge" class="badge">待启动</span>
+        <button id="startBtn" class="primary" type="button">启动后端</button>
+        <button id="stopBtn" type="button">停止</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div style="font-size:14px;font-weight:600;margin-bottom:12px;">SM-2 遗忘曲线计算（Python 后端）</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div><label>记忆评分 (0-5)</label><input id="quality" type="number" min="0" max="5" value="4" /></div>
+          <div><label>已复习次数</label><input id="reps" type="number" min="0" value="2" /></div>
+          <div><label>难度系数</label><input id="ease" type="number" step="0.1" value="2.5" /></div>
+          <div><label>上次间隔 (天)</label><input id="interval" type="number" min="1" value="6" /></div>
+        </div>
+        <button id="calcSm2" class="primary" type="button" style="margin-top:12px;">调用 Python 计算</button>
+        <pre id="sm2Out">等待调用…</pre>
+      </div>
+
+      <div class="card">
+        <div style="font-size:14px;font-weight:600;margin-bottom:12px;">成绩分布统计（Python 后端）</div>
+        <label>输入成绩（英文逗号分隔）</label>
+        <input id="scores" value="88, 92, 79, 95, 84, 91" />
+        <button id="calcStats" class="primary" type="button" style="margin-top:12px;">计算均值与标准差</button>
+        <pre id="statsOut">等待调用…</pre>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var badge = document.getElementById('stateBadge');
+      var info = document.getElementById('info');
+      var sm2Out = document.getElementById('sm2Out');
+      var statsOut = document.getElementById('statsOut');
+
+      function refreshStatus() {
+        return window.JackYunDesktop.backend.status().then(function (st) {
+          if (st && st.running) {
+            badge.className = 'badge on';
+            badge.textContent = 'Python3 运行中 :' + st.port;
+            return window.JackYunDesktop.backend.fetch('/info').then(function (res) {
+              var d = res && res.data;
+              if (d) info.textContent = 'Python ' + d.pythonVersion + ' · PID ' + d.pid + ' · ' + d.platform;
+            });
+          } else {
+            badge.className = 'badge';
+            badge.textContent = '未运行（按需启动）';
+          }
+        }).catch(function (err) {
+          info.textContent = err.message;
+        });
+      }
+
+      document.getElementById('startBtn').onclick = function () {
+        window.JackYunDesktop.backend.start().then(refreshStatus);
+      };
+      document.getElementById('stopBtn').onclick = function () {
+        window.JackYunDesktop.backend.stop().then(refreshStatus);
+      };
+      document.getElementById('calcSm2').onclick = function () {
+        window.JackYunDesktop.backend.fetch('/sm2', {
+          method: 'POST',
+          body: {
+            quality: Number(document.getElementById('quality').value),
+            repetitions: Number(document.getElementById('reps').value),
+            easeFactor: Number(document.getElementById('ease').value),
+            intervalDays: Number(document.getElementById('interval').value),
+          },
+        }).then(function (res) {
+          sm2Out.textContent = JSON.stringify(res.data, null, 2);
+          refreshStatus();
+        }).catch(function (err) {
+          sm2Out.textContent = '错误: ' + err.message;
+        });
+      };
+      document.getElementById('calcStats').onclick = function () {
+        var nums = document.getElementById('scores').value.split(',').map(function (s) { return Number(s.trim()); }).filter(function (n) { return !isNaN(n); });
+        window.JackYunDesktop.backend.fetch('/stats', {
+          method: 'POST',
+          body: { scores: nums },
+        }).then(function (res) {
+          statsOut.textContent = JSON.stringify(res.data, null, 2);
+          refreshStatus();
+        }).catch(function (err) {
+          statsOut.textContent = '错误: ' + err.message;
+        });
+      };
+
+      refreshStatus();
+    })();
+  </script>
+</body>
+</html>

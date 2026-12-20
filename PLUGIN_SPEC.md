@@ -1,16 +1,21 @@
-# JackYun Desktop Plugin Specification (v1 / SDK v2.0)
+# JackYun Desktop Plugin Specification (v1 / SDK v2.3)
 
-JackYun Desktop uses a **Web-Frontend + Polyglot Native Backend (Sidecar)** architecture.
-A plugin is a self-contained directory (or `.tar.gz` archive hosted on a GitHub Plugin Registry) whose web UI runs in an isolated sandbox while heavy logic runs in any native runtime (**Python 3, Node.js, C/C++/Rust/Go binary, Java, or .NET/C#**).
+JackYun Desktop uses a **Universal Extension Host** architecture (inspired by VS Code): plugins are **not limited to HTML**. You can mount:
+- **Native macOS `.app` software** (e.g. `JackYun Scanner.app`, Obsidian, VS Code, Blender)
+- **Compiled native binaries & CLI tools** (Swift, Rust, Go, C/C++, `ffmpeg`)
+- **Local scripts** (`python3`, `node`, `zsh`, `bash`, `osascript`, `swift`)
+- **URL Scheme deep-link integrations** (`obsidian://`, `vscode://`, `raycast://`, `shortcuts://`)
+- **Web-Frontend + Polyglot Sidecar Backends** (Python 3, Node.js, binary, Java, .NET)
+- **MCP Servers & Markdown Prompt Skills**
 
 ## 1. Directory Layout
 
 ```text
 my-plugin-1.0.0/
-├── manifest.json          # Required metadata, permissions, backend config, SHA-256 file map, optional Ed25519 signature
-├── index.html             # Frontend UI entry (includes <script src="/__desktop/v1/sdk.js"></script>)
+├── manifest.json          # Required metadata, permissions, nativeApp/backend/contributes config, SHA-256 file map
+├── index.html             # Frontend UI entry (auto-generated in Obsidian Glass style if omitted for native apps)
 ├── assets/                # Optional static CSS/JS/images declared in manifest.files
-└── backend/               # Optional native backend process
+└── backend/               # Optional persistent sidecar backend process
     └── server.py          # Or server.js / native binary / app.jar / App.dll
 ```
 
@@ -19,31 +24,44 @@ my-plugin-1.0.0/
 ```json
 {
   "format": 1,
-  "id": "my-study-plugin",
-  "name": "My Study Plugin",
-  "description": "Concise description of what this plugin does.",
+  "id": "jackyun-scanner",
+  "name": "JackYun Scanner · 4K 试卷扫描",
+  "description": "Apple Silicon 原生 Swift/Metal 文档扫描软件插件，联动 Google Drive 自动归档。",
   "version": "1.0.0",
   "kind": "module",
   "entry": "index.html",
-  "minDesktopVersion": "0.1.0",
-  "capabilities": ["ui", "storage", "backend"],
-  "permissions": ["module-storage", "native-backend"],
+  "minDesktopVersion": "0.4.0",
+  "capabilities": ["ui", "storage", "command", "native-app", "cloud-sync"],
+  "permissions": ["native-app-launch", "google-drive", "filesystem-export", "camera-device", "module-storage"],
   "ui": {
-    "title": "My Study Plugin",
+    "title": "JackYun Scanner · 4K 试卷扫描",
     "entry": "index.html",
     "surface": "workspace",
-    "icon": "terminal",
-    "category": "study"
+    "icon": "document_scanner",
+    "accent": "#60a5fa",
+    "category": "native-software"
   },
-  "backend": {
-    "runtime": "python3",
-    "entry": "backend/server.py",
-    "args": [],
-    "healthPath": "/health"
+  "nativeApp": {
+    "kind": "macos-app",
+    "appPath": "/Applications/JackYun Scanner.app",
+    "fallbackPaths": ["~/Applications/JackYun Scanner.app"],
+    "bundleId": "com.jackyun.scanner",
+    "processName": "JackYun Scanner"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "jackyun-scanner.launch",
+        "title": "启动原生 4K 试卷扫描仪",
+        "icon": "document_scanner",
+        "shortcut": "⌘⇧S",
+        "action": "native-launch",
+        "args": ["--auto-upload"]
+      }
+    ]
   },
   "files": {
-    "index.html": "<sha256-hex>",
-    "backend/server.py": "<sha256-hex>"
+    "index.html": "<sha256-hex>"
   }
 }
 ```
@@ -52,22 +70,31 @@ my-plugin-1.0.0/
 - `ui`: Renders a frontend view (`workspace` full canvas or `widget` floating capsule).
 - `storage`: Isolated per-plugin SQLite KV database.
 - `widget`: Renders as a collapsible floating pill in the desktop corner.
-- `backend`: Managed by JackYun's Polyglot Sidecar Supervisor.
+- `command`: Contributes commands into the `⌘K` / `⌘⇧P` Global Command Palette (`contributes.commands`).
+- `native-app` / `cli-tool`: Launches and monitors native macOS apps, binaries, CLI tools, scripts, or URL schemes via `nativeApp`.
+- `cloud-sync`: Integrates with JackYun Desktop's unified Google Drive dual-engine sync & `⌘1`–`⌘6` quick-save path presets.
+- `backend` / `agent-tools`: Managed by JackYun's Polyglot Sidecar Supervisor and Agent Harness.
 
 ### Supported `permissions`
 - `module-storage`: Access `JackYunDesktop.storage.*`.
+- `native-app-launch`: Launch, inspect status, and stop the declared `nativeApp` via `JackYunDesktop.native.*`.
+- `google-drive`: Read/write shared Google Drive config, switch `⌘1`–`⌘6` quick-save presets, run OAuth 2.0 PKCE, and upload files via `JackYunDesktop.drive.*`.
+- `filesystem-export` / `camera-device`: Declared for native export & local UVC camera workflows.
 - `read-cues`: Read-only access to the user's SQLite CUE review bank (`JackYunDesktop.cues.*`).
 - `lan-sync`: Access LocalDrop & LAN sync hub (`JackYunDesktop.lan.*`).
 - `power-control`: Access macOS native `caffeinate` Keep Awake (`JackYunDesktop.power.*`).
-- `local-llm`: Access Zero-CORS Local AI Bridge (`JackYunDesktop.ai.*` → LM Studio / Ollama / llama.cpp / MLX).
+- `local-llm`: Access Zero-CORS Local AI Bridge (`JackYunDesktop.ai.*`).
 - `native-backend`: Spawn and proxy requests to the plugin's declared `backend` process (`JackYunDesktop.backend.*`).
+- `island-live` / `notes-vault` / `notifications`: Dynamic Island live activity, Notes Vault, and macOS native notifications.
+
+### Supported `nativeApp.kind` Values
+- `macos-app`: Native macOS `.app` bundle (launched via `/usr/bin/open -a <appPath> --args ...`, status checked via `pgrep`).
+- `binary` / `cli`: Native compiled binary (Swift, Rust, Go, C/C++) or CLI executable, returning `stdout`/`stderr` or running detached.
+- `script`: Local script executed via `python3`, `node`, `zsh`, `bash`, `sh`, `osascript`, or `swift`.
+- `url-scheme`: Deep-link protocol integration (e.g. `obsidian://`, `vscode://`, `raycast://`, `shortcuts://`).
 
 ### Supported `backend.runtime` Values
-- `python3`: Runs via `/usr/bin/python3 <entry>`
-- `node`: Runs via JackYun's bundled portable Node.js runtime
-- `binary`: Runs a compiled native macOS ARM64 executable (C, C++, Rust, Go, Swift)
-- `java`: Runs via `java -jar <entry>`
-- `dotnet`: Runs via `dotnet <entry>`
+- `python3`, `node`, `binary`, `java`, `dotnet`
 
 ### Sidecar Environment Contract
 JackYun Desktop injects the following environment variables into every backend process:
@@ -76,25 +103,10 @@ JackYun Desktop injects the following environment variables into every backend p
 - `JACKYUN_PLUGIN_DATA_DIR`: Persistent writable directory for the plugin's own databases/files.
 - Health endpoint (`GET /health` by default): Return HTTP `200` when ready to accept traffic.
 
-## 3. Future GitHub Plugin Registry (`registry.json`)
+## 3. SDK v2.3 JavaScript Bridges (`window.JackYunDesktop`)
 
-When publishing plugins in a dedicated GitHub repository (e.g. `JackYun-Plugins`), maintain a root `registry.json`:
-
-```json
-{
-  "schema": 1,
-  "updatedAt": "2026-12-06T00:00:00Z",
-  "plugins": [
-    {
-      "id": "python-study-engine",
-      "name": "Python Study Engine",
-      "version": "1.0.0",
-      "description": "Native Python 3 backend for spaced-repetition math & statistics.",
-      "category": "study",
-      "runtime": "python3",
-      "downloadUrl": "https://github.com/<owner>/JackYun-Plugins/releases/download/v1.0.0/python-study-engine-1.0.0.tar.gz",
-      "sha256": "<archive-sha256-hex>"
-    }
-  ]
-}
-```
+- `JackYunDesktop.native.status()` / `launch(args)` / `stop()`
+- `JackYunDesktop.drive.status()` / `saveConfig(patch)` / `selectPreset({ presetId, hotkeyIndex })` / `startOAuth(clientId, clientSecret)` / `disconnectOAuth()` / `uploadFile(filePath, presetId)` / `pickFolder()` / `pickFile()` / `revealFile(path)` / `openFile(path)`
+- Shared configuration path synced live with native `JackYun Scanner.app`:
+  - `~/Library/Application Support/JackYunScanner/google-drive-config.json`
+  - `~/Library/Application Support/JackYunScanner/export-history.json`

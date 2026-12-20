@@ -44,8 +44,6 @@
         "a.teads.tv",
         "unityads.unity3d.com",
         "applovin.com",
-        "ads-twitter.com",
-        "static.ads-twitter.com",
         "adform.net",
         "track.adform.net",
         "adroll.com",
@@ -126,7 +124,7 @@
         "zemanta.com"
       ],
       "domainType": "thirdParty",
-      "resourceTypes": ["sub_frame", "script", "image", "stylesheet", "object", "xmlhttprequest", "ping", "media", "font", "websocket", "other"]
+      "resourceTypes": ["sub_frame", "script", "image", "stylesheet", "object", "xmlhttprequest", "ping", "media", "other"]
     }
   },
   {
@@ -136,16 +134,7 @@
     "condition": {
       "urlFilter": "/pagead/",
       "domainType": "thirdParty",
-      "resourceTypes": ["sub_frame", "script", "image", "xmlhttprequest", "media"]
-    }
-  },
-  {
-    "id": 3,
-    "priority": 1,
-    "action": { "type": "block" },
-    "condition": {
-      "regexFilter": "^https?://[^/]+/(?:[^/?#]+/)*(?:ads?|advert(?:isement|ising)?|sponsor(?:ed)?|banner(?:s)?)/",
-      "domainType": "thirdParty",
+      "excludedInitiatorDomains": ["x.com", "twitter.com"],
       "resourceTypes": ["sub_frame", "script", "image", "xmlhttprequest", "media"]
     }
   },
@@ -164,9 +153,9 @@
     "priority": 1,
     "action": { "type": "block" },
     "condition": {
-      "urlFilter": "/prebid",
+      "regexFilter": "^https?://[^/]+/(?:[^/?#]+/)*prebid(?:[.-][^/?#]*)?\\.js(?:\\?|$)",
       "domainType": "thirdParty",
-      "resourceTypes": ["script", "xmlhttprequest", "other"]
+      "resourceTypes": ["script"]
     }
   },
   {
@@ -174,9 +163,13 @@
     "priority": 1,
     "action": { "type": "block" },
     "condition": {
-      "urlFilter": "adsense",
+      "requestDomains": [
+        "ads-twitter.com",
+        "static.ads-twitter.com"
+      ],
       "domainType": "thirdParty",
-      "resourceTypes": ["sub_frame", "script", "image"]
+      "excludedInitiatorDomains": ["x.com", "twitter.com"],
+      "resourceTypes": ["script", "image", "xmlhttprequest", "ping"]
     }
   }
 ]

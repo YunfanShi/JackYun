@@ -24,9 +24,10 @@ const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const validVersion = /^\d+\.\d+\.\d+(?:-desktop\.\d+\.\d+\.\d+)?$/;
 const validHash = /^[a-f0-9]{64}$/;
 const validKinds = new Set(['portal', 'module']);
-const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command', 'backend']);
-const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm', 'native-backend', 'island-live', 'notes-vault', 'notifications']);
+const validCapabilities = new Set(['portal', 'ui', 'storage', 'widget', 'command', 'backend', 'native-app', 'cli-tool', 'cloud-sync', 'agent-tools']);
+const validPermissions = new Set(['module-storage', 'read-cues', 'read-diagnostics', 'lan-sync', 'power-control', 'local-llm', 'native-backend', 'native-app-launch', 'google-drive', 'filesystem-export', 'camera-device', 'island-live', 'notes-vault', 'notifications']);
 const validBackendRuntimes = new Set(['node', 'python3', 'binary', 'java', 'dotnet']);
+const validNativeKinds = new Set(['macos-app', 'binary', 'cli', 'script', 'url-scheme']);
 
 function parseSemverParts(v) {
   const [base, suffix] = String(v || '').split('-desktop.');
@@ -144,6 +145,36 @@ function validateManifest(manifest, options = {}) {
       throw new Error('Invalid package backend healthPath');
     }
   }
+  if (manifest.nativeApp !== undefined) {
+    const n = manifest.nativeApp;
+    if (!n || typeof n !== 'object' || !validNativeKinds.has(n.kind)) {
+      throw new Error('Invalid package nativeApp configuration');
+    }
+    const hasTarget = Boolean(
+      (typeof n.appPath === 'string' && n.appPath.trim()) ||
+      (typeof n.executable === 'string' && n.executable.trim()) ||
+      (typeof n.scriptPath === 'string' && n.scriptPath.trim()) ||
+      (typeof n.urlScheme === 'string' && n.urlScheme.trim()),
+    );
+    if (!hasTarget) {
+      throw new Error('Invalid package nativeApp target');
+    }
+    if (n.args !== undefined && (!Array.isArray(n.args) || n.args.length > 24 || n.args.some((a) => typeof a !== 'string' || a.length > 260))) {
+      throw new Error('Invalid package nativeApp args');
+    }
+  }
+  if (manifest.contributes !== undefined) {
+    const c = manifest.contributes;
+    if (!c || typeof c !== 'object') throw new Error('Invalid package contributes configuration');
+    if (c.commands !== undefined) {
+      if (!Array.isArray(c.commands) || c.commands.length > 24) throw new Error('Invalid package contributes.commands');
+      for (const cmd of c.commands) {
+        if (!cmd || typeof cmd !== 'object' || typeof cmd.id !== 'string' || !cmd.id.trim() || typeof cmd.title !== 'string' || !cmd.title.trim()) {
+          throw new Error('Invalid command entry in contributes.commands');
+        }
+      }
+    }
+  }
 }
 
 async function verifyFile(root, filePath, expected) {
@@ -235,6 +266,8 @@ async function previewPackage(store, source, options = {}) {
     fileCount: manifest.files && typeof manifest.files === 'object' ? Object.keys(manifest.files).length : 0,
     capabilities: Array.isArray(manifest.capabilities) ? manifest.capabilities : [],
     permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
+    nativeApp: manifest.nativeApp && typeof manifest.nativeApp === 'object' ? manifest.nativeApp : null,
+    contributes: manifest.contributes && typeof manifest.contributes === 'object' ? manifest.contributes : null,
     minDesktopVersion: manifest.minDesktopVersion || null,
     maxDesktopVersion: manifest.maxDesktopVersion || null,
     compatible,
@@ -335,6 +368,9 @@ async function installPackage(store, source, options = {}) {
       permissions: manifest.permissions || [],
       ui: manifest.ui || null,
       backend: manifest.backend || null,
+      nativeApp: manifest.nativeApp || null,
+      contributes: manifest.contributes || null,
+      agentTools: Array.isArray(manifest.agentTools) ? manifest.agentTools : [],
     };
   } catch (error) {
     if (promotedStage) await rm(target, { recursive: true, force: true });
@@ -459,6 +495,7 @@ async function listPackages(store) {
       name: manifest.name || id,
       description: manifest.description || '',
       kind: manifest.kind || 'module',
+      version: state.active,
       active: state.active,
       previous: validVersion.test(state.previous || '') ? state.previous : null,
       enabled,
@@ -469,6 +506,9 @@ async function listPackages(store) {
       permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
       ui,
       backend: manifest.backend && typeof manifest.backend === 'object' ? manifest.backend : null,
+      nativeApp: manifest.nativeApp && typeof manifest.nativeApp === 'object' ? manifest.nativeApp : null,
+      contributes: manifest.contributes && typeof manifest.contributes === 'object' ? manifest.contributes : null,
+      agentTools: Array.isArray(manifest.agentTools) ? manifest.agentTools : [],
       mountUrl,
       minDesktopVersion: manifest.minDesktopVersion || null,
       maxDesktopVersion: manifest.maxDesktopVersion || null,
@@ -580,6 +620,9 @@ async function createPackageFromDir(sourceDir, outDir, meta) {
     ...(meta.permissions ? { permissions: meta.permissions } : {}),
     ...(meta.ui ? { ui: meta.ui } : {}),
     ...(meta.backend ? { backend: meta.backend } : {}),
+    ...(meta.nativeApp ? { nativeApp: meta.nativeApp } : {}),
+    ...(meta.contributes ? { contributes: meta.contributes } : {}),
+    ...(meta.agentTools ? { agentTools: meta.agentTools } : {}),
     ...(meta.minDesktopVersion ? { minDesktopVersion: meta.minDesktopVersion } : {}),
     ...(meta.maxDesktopVersion ? { maxDesktopVersion: meta.maxDesktopVersion } : {}),
     files,

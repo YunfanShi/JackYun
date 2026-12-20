@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "lan-file-drop",
+  "name": "LocalDrop 校园免发现快传",
+  "description": "替代 LocalSend。不依赖 mDNS 发现，校园网直连 IP 或热点/USB 共享即可与手机互传文件、图片和文本。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage",
+    "lan-sync"
+  ],
+  "ui": {
+    "title": "LocalDrop 快传",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "swap_horiz",
+    "accent": "#22d3ee",
+    "category": "lan"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "0d9ded607fe7d8555dfeb8fd57104570959413523195470738ee779037214dc9"
+  }
+}

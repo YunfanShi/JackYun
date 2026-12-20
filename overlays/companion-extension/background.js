@@ -1,10 +1,15 @@
 import { expectsStructuredAiResponse, hasNewAiResponse, selectAiResponseText } from './ai-response-detection.mjs';
 import {
   ADBLOCK_ALL_RULESETS,
+  ADBLOCK_ALLOW_RULE_START,
   ADBLOCK_CUSTOM_RULE_START,
   ADBLOCK_MAX_CUSTOM_DNR,
+  ADBLOCK_SAFETY_RULE_START,
+  buildSafetyAllowRules,
+  buildSiteAllowDnrRules,
   fetchGithubAdblockRules,
   parseAbpNetworkRules,
+  sanitizeSubscribedRules,
 } from './adblock-engine.mjs';
 import {
   getVpnDiagnosticsState,
@@ -31,6 +36,8 @@ const DEFAULT_TOOLS = {
   cleanTrackingLinks: true,
   znotesQuizHelper: true,
   bestExamDownloads: true,
+  videoSpeedKeys: true,
+  unlockCopySelect: true,
   discordImageShield: false,
   timezoneBadges: false,
 };
@@ -53,10 +60,8 @@ const AI_PROVIDER_URLS = {
   gemini: 'https://gemini.google.com/app', qwen: 'https://chat.qwen.ai/', perplexity: 'https://www.perplexity.ai/',
 };
 const COMPANION_BRIDGE_HOSTS = new Set(['127.0.0.1', 'localhost', ...Object.values(AI_PROVIDER_URLS).map((value) => new URL(value).hostname.replace(/^www\./, ''))]);
-const ADBLOCK_ALLOW_RULE_START = 200000;
 const ADBLOCK_SESSION_ALLOW_RULE_START = 205000;
 const ADBLOCK_TEMP_ALLOW_KEY = 'adblockTempAllow';
-const ADBLOCK_RESOURCE_TYPES = ['sub_frame', 'script', 'image', 'stylesheet', 'object', 'xmlhttprequest', 'ping', 'media', 'font', 'websocket', 'other'];
 let DESKTOP_LOCAL_BASE = 'http://127.0.0.1:45817/__desktop/v1';
 const DESKTOP_PORT_CANDIDATES = [45817, 45818, 45819, 45820, 45821, 45822, 45823, 45824, 45825];
 let desktopPortProbeAt = 0;
@@ -262,17 +267,30 @@ async function applyAdblockRules(config) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
   const removeRuleIds = existing
     .map((rule) => rule.id)
-    .filter((id) => (id >= ADBLOCK_ALLOW_RULE_START && id < ADBLOCK_ALLOW_RULE_START + 250) || (id >= ADBLOCK_CUSTOM_RULE_START && id < ADBLOCK_CUSTOM_RULE_START + ADBLOCK_MAX_CUSTOM_DNR));
-  const allowRules = config.enabled ? config.siteAllowlist.map((host, index) => ({
-    id: ADBLOCK_ALLOW_RULE_START + index,
-    priority: 100,
-    action: { type: 'allow' },
-    condition: { initiatorDomains: [host], resourceTypes: ADBLOCK_RESOURCE_TYPES },
-  })) : [];
-  const customDnrRules = config.enabled
-    ? parseAbpNetworkRules(`${config.customRules}\n${config.subscribedRules}`)
+    .filter((id) =>
+      (id >= ADBLOCK_SAFETY_RULE_START && id < ADBLOCK_SAFETY_RULE_START + 100) ||
+      (id >= ADBLOCK_ALLOW_RULE_START && id < ADBLOCK_ALLOW_RULE_START + 500) ||
+      (id >= ADBLOCK_CUSTOM_RULE_START && id < ADBLOCK_CUSTOM_RULE_START + ADBLOCK_MAX_CUSTOM_DNR)
+    );
+  const safetyRules = config.enabled ? buildSafetyAllowRules() : [];
+  const allowRules = config.enabled
+    ? config.siteAllowlist.flatMap((host, index) => buildSiteAllowDnrRules(host, ADBLOCK_ALLOW_RULE_START + index * 2, 100))
     : [];
-  await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: [...allowRules, ...customDnrRules] });
+  const userCustomRules = config.enabled
+    ? parseAbpNetworkRules(config.customRules, { startId: ADBLOCK_CUSTOM_RULE_START, maxRules: ADBLOCK_MAX_CUSTOM_DNR })
+    : [];
+  const remainingBudget = Math.max(0, ADBLOCK_MAX_CUSTOM_DNR - userCustomRules.length);
+  const subscribedDnrRules = config.enabled && remainingBudget > 0
+    ? parseAbpNetworkRules(sanitizeSubscribedRules(config.subscribedRules), {
+        startId: ADBLOCK_CUSTOM_RULE_START + userCustomRules.length,
+        maxRules: remainingBudget,
+        defaultThirdParty: true,
+      })
+    : [];
+  await chrome.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds,
+    addRules: [...safetyRules, ...allowRules, ...userCustomRules, ...subscribedDnrRules],
+  });
 }
 
 async function saveAdblockConfig(value) {
@@ -360,13 +378,8 @@ async function applyAdblockSessionRules(hosts) {
   const existing = await chrome.declarativeNetRequest.getSessionRules().catch(() => []);
   const removeRuleIds = existing
     .map((rule) => rule.id)
-    .filter((id) => id >= ADBLOCK_SESSION_ALLOW_RULE_START && id < ADBLOCK_SESSION_ALLOW_RULE_START + 150);
-  const addRules = hosts.map((host, index) => ({
-    id: ADBLOCK_SESSION_ALLOW_RULE_START + index,
-    priority: 120,
-    action: { type: 'allow' },
-    condition: { initiatorDomains: [host], resourceTypes: ADBLOCK_RESOURCE_TYPES },
-  }));
+    .filter((id) => id >= ADBLOCK_SESSION_ALLOW_RULE_START && id < ADBLOCK_SESSION_ALLOW_RULE_START + 400);
+  const addRules = hosts.flatMap((host, index) => buildSiteAllowDnrRules(host, ADBLOCK_SESSION_ALLOW_RULE_START + index * 2, 120));
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds, addRules });
 }
 
@@ -871,6 +884,70 @@ async function askDesktopAiAboutPage({ tabId, url, title, selection } = {}) {
   });
 }
 
+async function launchDesktopSoftware(id, args = []) {
+  const softwareId = String(id || '').trim();
+  if (!softwareId) throw new Error('未指定桌面软件 ID');
+  const res = await fetch(`${DESKTOP_LOCAL_BASE}/packages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-JackYun-Companion': VERSION },
+    body: JSON.stringify({ action: 'native-control', id: softwareId, op: 'launch', args: Array.isArray(args) ? args : [] }),
+    signal: AbortSignal.timeout(6000),
+  }).catch(() => null);
+  if (!res) throw new Error('未检测到运行中的 JackYun Desktop，请先启动桌面端应用');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.ok === false) throw new Error(data?.error || '启动桌面原生软件失败');
+  return data;
+}
+
+async function openOrFocusAiProvider(provider) {
+  const key = String(provider || '').trim().toLowerCase();
+  const base = AI_PROVIDER_URLS[key];
+  if (!base) throw new Error('不支持的 AI 提供方');
+  const target = new URL(base);
+  const matches = await chrome.tabs.query({ url: `${target.origin}/*` });
+  if (matches.length > 0) {
+    const tab = [...matches].sort((a, b) => Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0))[0];
+    if (tab?.id) {
+      await chrome.tabs.update(tab.id, { active: true });
+      if (Number.isInteger(tab.windowId)) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      return { provider: key, action: 'focused', tabId: tab.id };
+    }
+  }
+  const created = await chrome.tabs.create({ url: target.href, active: true });
+  return { provider: key, action: 'opened', tabId: created?.id || null };
+}
+
+async function askDesktopAiCustom({ tabId, url, title, selection, prompt, mode } = {}) {
+  let finalSelection = String(selection || '').trim();
+  let excerpt = '';
+  if (!finalSelection && Number.isInteger(tabId)) {
+    const captured = await captureTabSelection(tabId);
+    finalSelection = captured.selection;
+    excerpt = captured.excerpt;
+  }
+  const contextParts = [
+    title ? `网页标题：${title}` : '',
+    url ? `网页链接：${url}` : '',
+    finalSelection ? `选中内容：\n${finalSelection.slice(0, 2200)}` : (excerpt ? `页面摘要：${excerpt}` : ''),
+  ].filter(Boolean);
+  let finalPrompt = String(prompt || '').trim();
+  if (!finalPrompt) {
+    if (mode === 'translate') {
+      finalPrompt = '请将上面这段内容精译为地道自然的中文，并在末尾列出 3–5 个关键学术/专业术语对照：';
+    } else if (mode === 'cue-card') {
+      finalPrompt = '请将上面内容提炼为 1–3 张高价值 CUE 复习/错题卡（每张包含：核心考点、标准思路、易错点提示）：';
+    } else {
+      finalPrompt = '请结合上面的网页上下文回答我的问题：';
+    }
+  }
+  return openDesktopApp({
+    mode: 'float',
+    preset: 'ai-quick',
+    prompt: finalPrompt,
+    context: contextParts.join('\n\n'),
+  });
+}
+
 async function syncDesktopBridge({ allowAutoRenew = true, forceRenew = false } = {}) {
   try {
     const [res, overview] = await Promise.all([
@@ -1038,6 +1115,7 @@ async function getPopupBootstrap() {
     desktopStatus: stored.desktopStatus || null,
     desktopFocus: stored.desktopFocus || null,
     desktopOverview: stored.desktopOverview || null,
+    openAiProviders: await detectOpenAiProviders(),
     currentTab: currentTab || null,
   };
 }
@@ -1113,9 +1191,24 @@ function setupContextMenus() {
       contexts: ['selection', 'page'],
     });
     chrome.contextMenus.create({
+      id: 'jy-translate-ai',
+      title: '用悬浮 AI 精译选中内容',
+      contexts: ['selection'],
+    });
+    chrome.contextMenus.create({
+      id: 'jy-cue-card-ai',
+      title: '用悬浮 AI 提炼为 CUE 错题卡',
+      contexts: ['selection', 'page'],
+    });
+    chrome.contextMenus.create({
       id: 'jy-clip-note',
       title: '剪藏到 JackYun Desktop 笔记库',
       contexts: ['selection', 'page'],
+    });
+    chrome.contextMenus.create({
+      id: 'jy-launch-scanner',
+      title: '启动 JackYun Scanner 4K 扫描仪',
+      contexts: ['page'],
     });
     chrome.contextMenus.create({
       id: 'jy-open-focus',
@@ -1134,12 +1227,30 @@ if (chrome.contextMenus?.onClicked) {
         title: tab?.title || '',
         selection: info.selectionText || '',
       }).catch(() => {});
+    } else if (info.menuItemId === 'jy-translate-ai') {
+      void askDesktopAiCustom({
+        tabId: tab?.id,
+        url: info.pageUrl || tab?.url || '',
+        title: tab?.title || '',
+        selection: info.selectionText || '',
+        mode: 'translate',
+      }).catch(() => {});
+    } else if (info.menuItemId === 'jy-cue-card-ai') {
+      void askDesktopAiCustom({
+        tabId: tab?.id,
+        url: info.pageUrl || tab?.url || '',
+        title: tab?.title || '',
+        selection: info.selectionText || '',
+        mode: 'cue-card',
+      }).catch(() => {});
     } else if (info.menuItemId === 'jy-clip-note') {
       void clipPageToDesktop({
         url: info.pageUrl || tab?.url || '',
         title: tab?.title || '',
         selection: info.selectionText || '',
       }).catch(() => {});
+    } else if (info.menuItemId === 'jy-launch-scanner') {
+      void launchDesktopSoftware('jackyun-scanner', ['--auto-upload']).catch(() => {});
     } else if (info.menuItemId === 'jy-open-focus') {
       void openDesktopApp({ mode: 'main', path: '/focus' }).catch(() => {});
     }
@@ -1152,8 +1263,12 @@ chrome.runtime.onInstalled.addListener((details) => {
   reinjectCompanionBridge().catch((error) => local.set({ bridgeInjectionError: error.message || String(error) }));
   getDevice().then(() => syncDesktopBridge({ allowAutoRenew: true })).catch(() => {});
   adblockConfig().then(async (config) => {
-    await local.set({ adblock: config });
-    await applyAdblockRules(config);
+    const cleanedSubscribed = sanitizeSubscribedRules(config.subscribedRules);
+    const sanitizedConfig = cleanedSubscribed !== config.subscribedRules
+      ? { ...config, subscribedRules: cleanedSubscribed, subscribedCount: cleanedSubscribed ? cleanedSubscribed.split('\n').length : 0 }
+      : config;
+    await local.set({ adblock: sanitizedConfig });
+    await applyAdblockRules(sanitizedConfig);
     if (details.reason === 'install') {
       await local.set({ onboardingSeen: false });
     }
@@ -1163,7 +1278,14 @@ chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create('desktop-heartbeat', { periodInMinutes: 1 });
   setupContextMenus();
   syncDesktopBridge({ allowAutoRenew: true }).catch(() => {});
-  adblockConfig().then(applyAdblockRules).catch((error) => local.set({ adblockError: error.message || String(error) }));
+  adblockConfig().then(async (config) => {
+    const cleanedSubscribed = sanitizeSubscribedRules(config.subscribedRules);
+    const next = cleanedSubscribed !== config.subscribedRules
+      ? { ...config, subscribedRules: cleanedSubscribed, subscribedCount: cleanedSubscribed ? cleanedSubscribed.split('\n').length : 0 }
+      : config;
+    if (next !== config) await local.set({ adblock: next });
+    await applyAdblockRules(next);
+  }).catch((error) => local.set({ adblockError: error.message || String(error) }));
 });
 const INBOX_QUEUE_KEY = 'desktopInboxQueueV1';
 const INBOX_PAIRING_KEY = 'desktopInboxPairingV1';
@@ -1292,6 +1414,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     if (message.type === 'ASK_DESKTOP_AI_PAGE') {
       return askDesktopAiAboutPage(message.payload || {});
+    }
+    if (message.type === 'ASK_DESKTOP_AI_CUSTOM') {
+      return askDesktopAiCustom(message.payload || {});
+    }
+    if (message.type === 'LAUNCH_DESKTOP_SOFTWARE') {
+      return launchDesktopSoftware(message.payload?.id || 'jackyun-scanner', message.payload?.args || []);
+    }
+    if (message.type === 'GET_OPEN_AI_PROVIDERS') {
+      return detectOpenAiProviders();
+    }
+    if (message.type === 'OPEN_OR_FOCUS_AI_PROVIDER') {
+      return openOrFocusAiProvider(message.provider);
     }
     if (message.type === 'DESKTOP_FOCUS_GET') {
       const stored = await local.get(['desktopFocus']);

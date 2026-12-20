@@ -1,0 +1,13 @@
+{
+  "name": "JackYun Web",
+  "short_name": "JackYun",
+  "description": "本地优先、AI 驱动的跨平台学习与生产力工作台（Web / PWA 版）",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0a0c",
+  "theme_color": "#0a0a0c",
+  "lang": "zh-CN",
+  "categories": ["education", "productivity", "utilities"]
+}

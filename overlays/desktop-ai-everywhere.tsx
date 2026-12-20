@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createPortal } from 'react-dom';
 import { usePathname, useRouter } from 'next/navigation';
 import { useLanguage } from '@/components/language-provider';
+import { workspaceStorage } from '@/lib/sync/repository';
 import { readAiStream } from '@/lib/ai-stream';
 import MarkdownRenderer from '@/components/modules/markdown-renderer';
 import { AiProgressBar, useSmoothAiProgress } from '@/components/ui/ai-progress-bar';
@@ -41,13 +42,29 @@ export function dispatchDesktopAiAsk(detail: DesktopAiAskDetail = {}) {
 }
 
 type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
+type QuickModelKind = 'local' | 'profile' | 'companion';
+
+const DEFAULT_MODEL_STORAGE_KEY = 'jackyun-ai-default-model-v1';
+const COMPANION_SUBMODELS_STORAGE_KEY = 'jackyun-ai-companion-submodels-v1';
+const COMPANION_CLOUD_PROVIDERS: Array<{ id: string; name: string }> = [
+  { id: 'gemini', name: 'Gemini' },
+  { id: 'chatgpt', name: 'ChatGPT' },
+  { id: 'claude', name: 'Claude' },
+  { id: 'deepseek', name: 'DeepSeek' },
+  { id: 'qwen', name: 'Qwen' },
+  { id: 'perplexity', name: 'Perplexity' },
+];
 
 interface LocalModel {
   id: string;
   modelSpec: string;
   providerName: string;
+  kind: QuickModelKind;
   loaded?: boolean;
   visionCapability: 'yes' | 'no' | 'unknown';
+  companionProvider?: string;
+  companionOnline?: boolean;
+  companionTabOpen?: boolean;
 }
 
 interface QuickToolTraceItem {
@@ -515,18 +532,45 @@ export default function DesktopAiEverywhere({
     window.setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2600);
   }, []);
 
+  const companionSessionRef = useRef<{ provider: string; url: string }>({ provider: '', url: '' });
+  const activeCompanionReqIdRef = useRef<string>('');
+
+  const pickDefaultModel = useCallback((list: LocalModel[]): LocalModel | null => {
+    if (!list.length) return null;
+    try {
+      const saved = workspaceStorage.getItem(DEFAULT_MODEL_STORAGE_KEY) || '';
+      if (saved) {
+        const matched = list.find((m) => m.modelSpec === saved);
+        if (matched) return matched;
+      }
+    } catch {}
+    return (
+      list.find((m) => m.kind === 'local' && m.loaded)
+      || list.find((m) => m.kind === 'profile')
+      || list.find((m) => m.kind === 'companion' && m.companionTabOpen)
+      || list.find((m) => m.kind === 'companion' && m.companionOnline)
+      || list[0]
+    );
+  }, []);
+
+  const handleSelectModel = useCallback((nextSpec: string) => {
+    setSelectedModelKey(nextSpec);
+    try {
+      if (nextSpec) workspaceStorage.setItem(DEFAULT_MODEL_STORAGE_KEY, nextSpec);
+    } catch {}
+  }, []);
+
   const fetchAllModels = useCallback(async (): Promise<LocalModel[]> => {
     const signal = AbortSignal.timeout(10_000);
-    const [discRes, profRes] = await Promise.all([
+    const [discRes, profRes, compRes] = await Promise.all([
       fetch('/__desktop/v1/local-ai/discover', { cache: 'no-store', signal }).catch(() => null),
       fetch('/__desktop/v1/local-ai/profiles', { cache: 'no-store', signal }).catch(() => null),
+      fetch('/__desktop/v1/companion/web-ai/status', { cache: 'no-store', signal }).catch(() => null),
     ]);
     const discovery = discRes?.ok ? await discRes.json().catch(() => null) : null;
     const profiles = profRes?.ok ? await profRes.json().catch(() => null) : null;
+    const compStatus = compRes?.ok ? await compRes.json().catch(() => null) : null;
     const discoveryAvailable = Array.isArray(discovery?.result?.servers);
-    if (!discoveryAvailable && !Array.isArray(profiles?.result?.profiles)) {
-      throw new Error('Model discovery unavailable');
-    }
     const list: LocalModel[] = [];
     if (discoveryAvailable) {
       for (const model of rankLocalModelsForTask(discovery.result.servers, 'deep-chat', '').models) {
@@ -534,6 +578,7 @@ export default function DesktopAiEverywhere({
           id: model.id,
           modelSpec: `local::${model.port}::${model.protocol}::${model.id}`,
           providerName: `${model.serverName} :${model.port}`,
+          kind: 'local',
           loaded: model.loaded,
           visionCapability: model.visionCapability,
         });
@@ -547,14 +592,32 @@ export default function DesktopAiEverywhere({
           id: prof.model || prof.name,
           modelSpec: `profile::${prof.id}`,
           providerName: prof.name,
-          loaded: false,
+          kind: 'profile',
+          loaded: true,
           visionCapability: prof.visionCapability === 'yes' || prof.visionCapability === 'no' ? prof.visionCapability : 'unknown',
         });
       }
     }
-    if (!discoveryAvailable && !list.length) throw new Error('Local model discovery unavailable');
+    const companionOnline = Boolean(compStatus?.ok && compStatus?.companionOnline);
+    const openProviders: string[] = Array.isArray(compStatus?.openProviders)
+      ? compStatus.openProviders.map((item: unknown) => String(item || '').toLowerCase())
+      : [];
+    for (const provider of COMPANION_CLOUD_PROVIDERS) {
+      const tabOpen = openProviders.includes(provider.id);
+      list.push({
+        id: provider.name,
+        modelSpec: `companion::${provider.id}`,
+        providerName: companionOnline ? (isEn ? 'Cloud Relay' : '云端中转') : (isEn ? 'Cloud Relay (Offline)' : '云端中转·未连'),
+        kind: 'companion',
+        loaded: companionOnline && tabOpen,
+        visionCapability: 'no',
+        companionProvider: provider.id,
+        companionOnline,
+        companionTabOpen: tabOpen,
+      });
+    }
     return list;
-  }, []);
+  }, [isEn]);
 
   const loadModels = useCallback(async () => {
     if (modelScanPending.current) return;
@@ -567,8 +630,7 @@ export default function DesktopAiEverywhere({
       if (list.length > 0) {
         setSelectedModelKey((prev) => {
           if (prev && list.some((m) => m.modelSpec === prev)) return prev;
-          const loaded = list.find((m) => m.loaded) || list[0];
-          return loaded.modelSpec;
+          return pickDefaultModel(list)?.modelSpec || list[0].modelSpec;
         });
       }
     } catch {
@@ -577,7 +639,7 @@ export default function DesktopAiEverywhere({
       modelScanPending.current = false;
       setLoadingModels(false);
     }
-  }, [fetchAllModels]);
+  }, [fetchAllModels, pickDefaultModel]);
 
   useEffect(() => {
     if (open) void loadModels();
@@ -586,8 +648,8 @@ export default function DesktopAiEverywhere({
   const activeModel = useMemo(() => {
     if (!models.length) return null;
     const found = models.find((m) => m.modelSpec === selectedModelKey);
-    return found || models.find((m) => m.loaded) || models[0];
-  }, [models, selectedModelKey]);
+    return found || pickDefaultModel(models) || models[0];
+  }, [models, pickDefaultModel, selectedModelKey]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -599,6 +661,15 @@ export default function DesktopAiEverywhere({
   messagesCountRef.current = messages.length;
 
   const stopGeneration = useCallback(() => {
+    if (activeCompanionReqIdRef.current) {
+      const reqId = activeCompanionReqIdRef.current;
+      activeCompanionReqIdRef.current = '';
+      void fetch('/__desktop/v1/companion/web-ai/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: reqId }),
+      }).catch(() => {});
+    }
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -612,10 +683,20 @@ export default function DesktopAiEverywhere({
     opts?: { silent?: boolean; notifyToast?: boolean },
   ) => {
     const hadMessages = messagesCountRef.current > 0;
+    if (activeCompanionReqIdRef.current) {
+      const reqId = activeCompanionReqIdRef.current;
+      activeCompanionReqIdRef.current = '';
+      void fetch('/__desktop/v1/companion/web-ai/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: reqId }),
+      }).catch(() => {});
+    }
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
     }
+    companionSessionRef.current = { provider: '', url: '' };
     setStreaming(false);
     setMessages([]);
     setAttachedImages([]);
@@ -688,7 +769,7 @@ export default function DesktopAiEverywhere({
         const list = await fetchAllModels();
         if (list.length > 0) {
           setModels(list);
-          model = list.find((m) => m.loaded) || list[0];
+          model = pickDefaultModel(list) || list[0];
           setSelectedModelKey(model.modelSpec);
         }
       } catch {
@@ -696,7 +777,7 @@ export default function DesktopAiEverywhere({
       }
     }
     if (!model) {
-      setError('未检测到本机模型。请先启动 LM Studio / Ollama 或在完整工作台配置 API。');
+      setError(isEn ? 'No model available. Start a local server, add a Cloud API profile, or connect JackYun Companion.' : '暂无可用模型。请启动本机模型、在完整工作台添加云端 API，或连接 Companion 插件使用云端网页 AI。');
       return;
     }
 
@@ -773,7 +854,147 @@ export default function DesktopAiEverywhere({
           : { role: m.role, content: formatUserTurn(m) },
       );
 
-      if (agentMode) {
+      if (model.kind === 'companion' && model.companionProvider) {
+        const providerId = model.companionProvider;
+        const boundUrl = !freshThread && companionSessionRef.current.provider === providerId
+          ? companionSessionRef.current.url
+          : '';
+        let activeSubModel = '';
+        try {
+          const rawSubs = workspaceStorage.getItem(COMPANION_SUBMODELS_STORAGE_KEY);
+          const parsedSubs = rawSubs ? JSON.parse(rawSubs) : null;
+          if (parsedSubs && typeof parsedSubs[providerId] === 'string') {
+            activeSubModel = parsedSubs[providerId].trim();
+          }
+        } catch {}
+
+        const relayParts: string[] = [];
+        if (!boundUrl) {
+          relayParts.push(`[系统指令与上下文]\n${systemPrompt}`);
+          if (historySnapshot.length > 1) {
+            const priorLines = historySnapshot.slice(0, -1).map((m) =>
+              `${m.role === 'user' ? '用户' : '助手'}: ${formatUserTurn(m).slice(0, 1200)}`,
+            );
+            relayParts.push(`[历史对话]\n${priorLines.join('\n\n')}`);
+          }
+        } else if (effectiveCtxText) {
+          relayParts.push(`[当前页面/选区上下文（${effectiveCtxLabel || '页面内容'}）]\n${effectiveCtxText.slice(0, 2400)}`);
+        }
+        relayParts.push(`[用户当前消息]\n${formatUserTurn(userMsg)}`);
+        const relayPrompt = relayParts.join('\n\n').trim();
+
+        const setRelayStage = (stageLabel: string) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === asstId ? { ...m, agentStatus: stageLabel, status: 'streaming' } : m)),
+          );
+        };
+        setRelayStage(
+          isEn
+            ? `Dispatching to cloud ${model.id} via Companion…`
+            : `正在通过 Companion 派发至云端 ${model.id}…`,
+        );
+
+        const reqRes = await fetch('/__desktop/v1/companion/web-ai/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            provider: providerId,
+            prompt: relayPrompt,
+            conversationMode: boundUrl ? 'selected' : 'new',
+            ...(boundUrl ? { conversationUrl: boundUrl } : {}),
+            ...(activeSubModel ? { model: activeSubModel } : {}),
+            thinkingEffort,
+            source: 'desktop-ai-everywhere',
+          }),
+        });
+        const reqJson = await reqRes.json().catch(() => null);
+        if (!reqRes.ok || !reqJson?.ok || !reqJson?.requestId) {
+          throw new Error(reqJson?.error || (isEn ? 'Failed to dispatch Companion Cloud AI job.' : '云端 Companion 中转派发失败'));
+        }
+        const requestId = String(reqJson.requestId);
+        activeCompanionReqIdRef.current = requestId;
+        if (!reqJson.companionOnline) {
+          setRelayStage(
+            isEn
+              ? 'Waiting for JackYun Companion extension heartbeat…'
+              : '插件未在线，正在等待 Chrome 中的 JackYun Companion 接入…',
+          );
+        }
+
+        const deadline = Date.now() + 320_000;
+        let completed = false;
+        try {
+          while (Date.now() < deadline) {
+            if (controller.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            await new Promise<void>((resolve, reject) => {
+              const timer = window.setTimeout(() => {
+                controller.signal.removeEventListener('abort', onAbort);
+                resolve();
+              }, 900);
+              const onAbort = () => {
+                window.clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              };
+              controller.signal.addEventListener('abort', onAbort, { once: true });
+            });
+
+            const jobRes = await fetch(`/__desktop/v1/companion/web-ai/job?requestId=${encodeURIComponent(requestId)}`, {
+              cache: 'no-store',
+              signal: controller.signal,
+            });
+            const jobJson = await jobRes.json().catch(() => null);
+            const job = jobJson?.job;
+            if (!job) {
+              throw new Error(isEn ? 'Companion relay job lost.' : '云端中转任务状态丢失');
+            }
+            const detailText = String(job.detail || '').trim();
+            if (detailText) setRelayStage(`${model.id} · ${detailText}`);
+            if (job.stage === 'complete') {
+              const replyText = String(job.reply || '').trim();
+              const nextUrl = typeof job.conversationUrl === 'string' && job.conversationUrl.trim()
+                ? job.conversationUrl.trim()
+                : boundUrl;
+              if (nextUrl) {
+                companionSessionRef.current = { provider: providerId, url: nextUrl };
+              }
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === asstId
+                    ? {
+                        ...m,
+                        content: replyText || (isEn ? '(Empty reply returned from cloud tab)' : '（云端网页返回了空回复）'),
+                        agentStatus: '',
+                        status: 'done',
+                      }
+                    : m,
+                ),
+              );
+              completed = true;
+              break;
+            }
+            if (job.stage === 'error' || job.stage === 'cancelled') {
+              throw new Error(String(job.error || job.detail || (isEn ? 'Cloud relay failed.' : '云端网页 AI 中转失败')));
+            }
+          }
+          if (!completed) {
+            throw new Error(isEn ? 'Cloud relay timed out.' : '云端中转超时，请确认浏览器已登录对应 AI 网站且 Companion 插件已开启');
+          }
+        } catch (relayErr) {
+          void fetch('/__desktop/v1/companion/web-ai/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requestId }),
+          }).catch(() => {});
+          throw relayErr;
+        } finally {
+          if (activeCompanionReqIdRef.current === requestId) {
+            activeCompanionReqIdRef.current = '';
+          }
+        }
+      } else if (agentMode) {
         const hRes = await fetch('/__desktop/v1/harness', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -997,7 +1218,7 @@ export default function DesktopAiEverywhere({
       abortRef.current = null;
       setStreaming(false);
     }
-  }, [activeModel, agentMode, allowWebSearch, attachContext, attachedImages, contextLabel, contextText, fetchAllModels, input, isEn, messages, streaming, thinkingEffort]);
+  }, [activeModel, agentMode, allowWebSearch, attachContext, attachedImages, contextLabel, contextText, fetchAllModels, input, isEn, messages, pickDefaultModel, streaming, thinkingEffort]);
 
   const handlePendingToolDecision = useCallback(async (msgId: string, traceIdx: number, decision: 'approve-continue' | 'reject') => {
     const targetMsg = messages.find((m) => m.id === msgId);
@@ -1612,10 +1833,13 @@ export default function DesktopAiEverywhere({
   const renderedMessages = useMemo(() => {
     if (messages.length === 0) {
       return (
-        <div className="rounded-xl border border-dashed border-[var(--card-border)] p-4 text-center">
-          <p className="text-xs font-medium text-[var(--foreground)]">无需离开当前页面，随时随地问 AI</p>
+        <div
+          className="rounded-xl border border-dashed border-[var(--card-border)] p-4 text-center"
+          style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 4%, transparent)' }}
+        >
+          <p className="text-xs font-semibold text-[var(--foreground)]">无需离开当前页面，随时随地问 AI</p>
           <p className="mt-1 text-[11px] leading-5 text-[var(--muted-foreground)]">
-            在任意页面划词即可弹出快捷浮条；也可以按 <kbd className="rounded border border-[var(--card-border)] px-1">⌘J</kbd> 随时唤起。
+            支持本地模型、云端 API 与 Companion 云端网页 AI；划词或按 <kbd className="rounded border border-[var(--card-border)] px-1">⌘J</kbd> 随时唤起。
           </p>
           <div className="mt-3 flex flex-wrap justify-center gap-1.5">
             {quickChips.map((chip) => (
@@ -1623,7 +1847,7 @@ export default function DesktopAiEverywhere({
                 key={chip}
                 type="button"
                 onClick={() => void msgActionsRef.current.sendMessage(chip)}
-                className="rounded-full border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--foreground)]/30"
+                className="rounded-full border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] shadow-sm hover:border-[var(--foreground)]/35"
               >
                 {chip}
               </button>
@@ -1827,6 +2051,11 @@ export default function DesktopAiEverywhere({
 
   if (isOnAiPage) return null;
 
+  const localModels = models.filter((m) => m.kind === 'local');
+  const cloudApiModels = models.filter((m) => m.kind === 'profile');
+  const cloudCompanionModels = models.filter((m) => m.kind === 'companion');
+  const isCloudModel = activeModel?.kind === 'profile' || activeModel?.kind === 'companion';
+
   const widgetPanel = (
     <div
       data-desktop-ai-widget
@@ -1835,9 +2064,19 @@ export default function DesktopAiEverywhere({
       className={
         embedded
           ? 'flex h-[100dvh] w-full flex-col bg-[var(--background)] text-[var(--foreground)]'
-          : `${open ? 'jy-modal-in' : 'jy-ai-exit'} fixed z-[220] flex h-[min(580px,calc(100dvh-100px))] w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)] text-[var(--foreground)] shadow-[0_24px_68px_rgba(0,0,0,0.45)]`
+          : `${open ? 'jy-modal-in' : 'jy-ai-exit'} fixed z-[220] flex h-[min(580px,calc(100dvh-100px))] w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-[var(--card-border-hover)] bg-[var(--background)] text-[var(--foreground)] shadow-[0_28px_72px_rgba(0,0,0,0.62)]`
       }
-      style={embedded ? undefined : { right: pos.right, bottom: pos.bottom }}
+      style={
+        embedded
+          ? undefined
+          : {
+              right: pos.right,
+              bottom: pos.bottom,
+              backgroundColor: 'color-mix(in srgb, var(--background) 95%, transparent)',
+              backdropFilter: 'blur(28px) saturate(160%)',
+              WebkitBackdropFilter: 'blur(28px) saturate(160%)',
+            }
+      }
     >
       {/* Draggable Header */}
       <div
@@ -1851,7 +2090,28 @@ export default function DesktopAiEverywhere({
             <span className="material-icons-round text-sm">auto_awesome</span>
           </span>
           <div className="min-w-0">
-            <div className="truncate text-xs font-semibold">AI 悬浮快问</div>
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-semibold">AI 悬浮快问</span>
+              {activeModel && (
+                <span
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                    activeModel.kind === 'profile'
+                      ? 'bg-sky-500/15 text-sky-400'
+                      : activeModel.kind === 'companion'
+                        ? activeModel.companionOnline
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-amber-500/15 text-amber-400'
+                        : 'bg-zinc-500/15 text-[var(--muted-foreground)]'
+                  }`}
+                >
+                  {activeModel.kind === 'profile'
+                    ? (isEn ? 'Cloud API' : '云端 API')
+                    : activeModel.kind === 'companion'
+                      ? (activeModel.companionOnline ? (isEn ? 'Cloud' : '云端中转') : (isEn ? 'Cloud·Offline' : '云端·需插件'))
+                      : (isEn ? 'Local' : '本地')}
+                </span>
+              )}
+            </div>
             <div className="truncate text-[10px] text-[var(--muted-foreground)]">
               {activeModel ? `${activeModel.providerName} · ${activeModel.id}` : (isEn ? 'No model selected' : '未选择模型')}
             </div>
@@ -1861,7 +2121,7 @@ export default function DesktopAiEverywhere({
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={() => { stopGeneration(); setMessages([]); setAttachedImages([]); setError(''); sessionIdRef.current = `quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; }}
+              onClick={() => { stopGeneration(); companionSessionRef.current = { provider: '', url: '' }; setMessages([]); setAttachedImages([]); setError(''); sessionIdRef.current = `quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; }}
               title="清空当前悬浮对话"
               className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             >
@@ -1902,45 +2162,83 @@ export default function DesktopAiEverywhere({
       {/* Model & Thinking Control Strip */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-[11px]">
         <select
-          aria-label="选择本地模型"
-          value={selectedModelKey}
-          onChange={(e) => setSelectedModelKey(e.target.value)}
+          aria-label={isEn ? 'Select AI model' : '选择本地或云端模型'}
+          value={activeModel?.modelSpec || selectedModelKey}
+          onChange={(e) => handleSelectModel(e.target.value)}
           className="max-w-[175px] truncate rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--foreground)]"
         >
           {models.length === 0 && <option value="">无可用模型</option>}
-          {models.map((m) => (
-            <option key={m.modelSpec} value={m.modelSpec}>
-              {m.loaded ? '● ' : ''}{m.providerName} · {m.id}
-            </option>
-          ))}
+          {localModels.length > 0 && (
+            <optgroup label={isEn ? 'Local Models' : '本地模型'}>
+              {localModels.map((m) => (
+                <option key={m.modelSpec} value={m.modelSpec}>
+                  {m.loaded ? '● ' : ''}{m.providerName} · {m.id}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {cloudApiModels.length > 0 && (
+            <optgroup label={isEn ? 'Cloud API' : '云端 API'}>
+              {cloudApiModels.map((m) => (
+                <option key={m.modelSpec} value={m.modelSpec}>
+                  ☁ {m.providerName} · {m.id}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {cloudCompanionModels.length > 0 && (
+            <optgroup label={isEn ? 'Cloud Web AI (Companion)' : '云端网页 AI（Companion 中转）'}>
+              {cloudCompanionModels.map((m) => (
+                <option key={m.modelSpec} value={m.modelSpec}>
+                  {m.companionTabOpen ? '● ' : m.companionOnline ? '☁ ' : '○ '}{m.id}（{m.companionTabOpen ? (isEn ? 'Tab Open' : '已打开') : m.companionOnline ? (isEn ? 'Online' : '云端在线') : (isEn ? 'Offline' : '需开插件')}）
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
         <div className="relative flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setAgentMode((v) => !v)}
-            title={agentMode ? (isEn ? 'Agent Mode ON: AI can call tasks, notes, timetable, CUE & plugins' : 'Agent 模式已开启：可直接调用任务、笔记、课表、CUE 卡与插件工具') : (isEn ? 'Switch to Agent Mode' : '点击开启 Agent 工具调用模式')}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
-              agentMode
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${agentMode ? 'bg-emerald-500' : 'bg-[var(--muted-foreground)]/50'}`} />
-            {agentMode ? 'Agent' : (isEn ? 'Chat' : '普通')}
-          </button>
-          {agentMode && (
-            <button
-              type="button"
-              onClick={() => setAllowWebSearch((v) => !v)}
-              title={allowWebSearch ? (isEn ? 'Web search enabled for Agent' : 'Agent 联网搜索已开启') : (isEn ? 'Allow Agent web search' : '允许 Agent 联网搜索')}
-              className={`rounded-lg border px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                allowWebSearch
-                  ? 'border-blue-500/40 bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                  : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+          {activeModel?.kind === 'companion' ? (
+            <span
+              title={isEn ? 'Relaying directly to cloud Web AI via JackYun Companion browser extension' : '当前通过 JackYun Companion 浏览器插件直接调用云端网页 AI'}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold ${
+                activeModel.companionOnline
+                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                  : 'border-amber-500/40 bg-amber-500/15 text-amber-400'
               }`}
             >
-              {isEn ? 'Web' : '联网'}
-            </button>
+              <span className={`h-1.5 w-1.5 rounded-full ${activeModel.companionOnline ? 'bg-sky-400' : 'bg-amber-400'}`} />
+              {activeModel.companionOnline ? (isEn ? 'Cloud Relay' : '云端在线') : (isEn ? 'Need Plugin' : '需开插件')}
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setAgentMode((v) => !v)}
+                title={agentMode ? (isEn ? 'Agent Mode ON: AI can call tasks, notes, timetable, CUE & plugins' : 'Agent 模式已开启：可直接调用任务、笔记、课表、CUE 卡与插件工具') : (isEn ? 'Switch to Agent Mode' : '点击开启 Agent 工具调用模式')}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                  agentMode
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${agentMode ? 'bg-emerald-500' : 'bg-[var(--muted-foreground)]/50'}`} />
+                {agentMode ? 'Agent' : (isEn ? 'Chat' : '普通')}
+              </button>
+              {agentMode && (
+                <button
+                  type="button"
+                  onClick={() => setAllowWebSearch((v) => !v)}
+                  title={allowWebSearch ? (isEn ? 'Web search enabled for Agent' : 'Agent 联网搜索已开启') : (isEn ? 'Allow Agent web search' : '允许 Agent 联网搜索')}
+                  className={`rounded-lg border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                    allowWebSearch
+                      ? 'border-blue-500/40 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  {isEn ? 'Web' : '联网'}
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -1963,7 +2261,14 @@ export default function DesktopAiEverywhere({
             {isEn ? 'Notes' : '引用笔记'}
           </button>
           {notePickerOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1 max-h-52 w-56 overflow-y-auto rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-1.5 shadow-xl">
+            <div
+              className="absolute left-0 top-full z-40 mt-1 max-h-52 w-56 overflow-y-auto rounded-xl border border-[var(--card-border-hover)] bg-[var(--background)] p-1.5 shadow-2xl"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--background) 96%, transparent)',
+                backdropFilter: 'blur(24px)',
+                WebkitBackdropFilter: 'blur(24px)',
+              }}
+            >
               {vaultNotes.length === 0 ? (
                 <div className="px-2 py-3 text-center text-[10px] text-[var(--muted-foreground)]">
                   {isEn ? 'No local notes found' : '暂无本地笔记'}
@@ -2145,7 +2450,7 @@ export default function DesktopAiEverywhere({
               }
             }}
             title={isEn ? 'Scroll to bottom' : '回到底部'}
-            className="jy-spring-btn absolute bottom-2.5 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--card-border)] bg-[var(--card)] text-[var(--foreground)] shadow-lg backdrop-blur-md"
+            className="jy-spring-btn absolute bottom-2.5 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--card-border-hover)] bg-[var(--background)] text-[var(--foreground)] shadow-lg backdrop-blur-xl"
           >
             <span className="material-icons-round text-base">arrow_downward</span>
           </button>
@@ -2153,20 +2458,24 @@ export default function DesktopAiEverywhere({
       </div>
 
       {streaming && (
-        <div className="border-t border-[var(--card-border)] px-2.5 pt-2">
+        <div className="border-t border-[var(--card-border)] bg-[var(--background)] px-2.5 pt-2">
           <AiProgressBar
             active={streaming}
             stepIndex={quickAiStage}
             totalSteps={3}
             stepLabel={
               quickAiStage === 1
-                ? (isEn ? 'Connecting to local model…' : '正在连接本机模型…')
+                ? (activeModel?.kind === 'companion'
+                    ? (isEn ? 'Relaying to cloud AI via Companion…' : '正在通过 Companion 连接云端 AI…')
+                    : isCloudModel
+                      ? (isEn ? 'Connecting to cloud API…' : '正在连接云端 API…')
+                      : (isEn ? 'Connecting to local model…' : '正在连接本机模型…'))
                 : quickAiStage === 2
                   ? (isEn ? 'Reasoning…' : '正在深度思考…')
                   : (isEn ? 'Generating answer…' : '流式生成回答中…')
             }
             percent={quickAiSmooth.percent}
-            detail={`${activeModel?.id || 'Local AI'} · ${quickAiSmooth.elapsedSec.toFixed(1)}s`}
+            detail={`${activeModel?.id || 'AI'} · ${quickAiSmooth.elapsedSec.toFixed(1)}s`}
             compact
           />
         </div>
@@ -2366,8 +2675,11 @@ export default function DesktopAiEverywhere({
             left: selectionBar.x,
             top: selectionBar.y,
             transform: selectionBar.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+            backgroundColor: 'color-mix(in srgb, var(--background) 94%, transparent)',
+            backdropFilter: 'blur(24px) saturate(160%)',
+            WebkitBackdropFilter: 'blur(24px) saturate(160%)',
           }}
-          className="jy-modal-in fixed z-[230] flex w-max max-w-[calc(100vw-16px)] flex-nowrap items-center gap-1 whitespace-nowrap rounded-full border border-[var(--card-border)] bg-[var(--card)] px-1.5 py-1 text-xs shadow-[0_12px_36px_rgba(0,0,0,0.42)] backdrop-blur-xl"
+          className="jy-modal-in fixed z-[230] flex w-max max-w-[calc(100vw-16px)] flex-nowrap items-center gap-1 whitespace-nowrap rounded-full border border-[var(--card-border-hover)] bg-[var(--background)] px-1.5 py-1 text-xs shadow-[0_14px_40px_rgba(0,0,0,0.52)]"
         >
           <button
             type="button"

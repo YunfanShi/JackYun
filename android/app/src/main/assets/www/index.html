@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0c" />
+  <title>JackYun Android</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title">JackYun</div>
+          <div class="brand-sub" id="modeBadge">Android 离线工作台 · v0.4.5</div>
+        </div>
+      </div>
+      <button class="pill-btn" id="quickSyncBtn" type="button">连接服务器</button>
+    </header>
+
+    <main class="content" id="mainContent">
+      <!-- 1. Dashboard -->
+      <section class="view active" data-view="dashboard">
+        <div class="hero-card">
+          <div class="hero-kicker">TODAY OVERVIEW</div>
+          <h1 class="hero-title" id="greetingTitle">准备开始今天的学习</h1>
+          <p class="hero-desc">本地优先 · 支持离线记忆卡、任务、笔记、番茄专注、AI 助手与 GitHub 插件市场。</p>
+          <div class="stats-grid">
+            <div class="stat-box" data-jump="cue">
+              <div class="stat-num" id="statCueDue">0</div>
+              <div class="stat-label">待复习卡片</div>
+            </div>
+            <div class="stat-box" data-jump="tasks">
+              <div class="stat-num" id="statTasksOpen">0</div>
+              <div class="stat-label">待办任务</div>
+            </div>
+            <div class="stat-box" data-jump="notes">
+              <div class="stat-num" id="statNotesCount">0</div>
+              <div class="stat-label">笔记条目</div>
+            </div>
+            <div class="stat-box" data-jump="focus">
+              <div class="stat-num" id="statFocusMins">0m</div>
+              <div class="stat-label">今日专注</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <h2>快捷入口</h2>
+        </div>
+        <div class="quick-grid">
+          <button class="quick-card" data-jump="cue" type="button">
+            <span class="q-icon">🧠</span>
+            <span class="q-name">CUE 记忆复习</span>
+            <span class="q-meta">间隔重复引擎</span>
+          </button>
+          <button class="quick-card" data-jump="focus" type="button">
+            <span class="q-icon">⏱️</span>
+            <span class="q-name">沉浸番茄钟</span>
+            <span class="q-meta">专注计时 + 环境音</span>
+          </button>
+          <button class="quick-card" data-jump="ai" type="button">
+            <span class="q-icon">✨</span>
+            <span class="q-name">AI 学习助手</span>
+            <span class="q-meta">本地 Ollama / 云端</span>
+          </button>
+          <button class="quick-card" data-jump="plugins" type="button">
+            <span class="q-icon">🧩</span>
+            <span class="q-name">GitHub 插件</span>
+            <span class="q-meta">直连仓库下载更新</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 2. CUE Flashcards -->
+      <section class="view" data-view="cue">
+        <div class="section-head">
+          <h2>CUE 记忆卡</h2>
+          <button class="primary-sm" id="addCardToggleBtn" type="button">+ 新建卡片</button>
+        </div>
+        <form class="glass-card hidden" id="addCardForm">
+          <input id="cardFrontInput" class="input" placeholder="正面（问题 / 单词 / 概念）" required />
+          <textarea id="cardBackInput" class="input textarea" placeholder="背面（解析 / 答案 / 例句）" required></textarea>
+          <input id="cardTagInput" class="input" placeholder="标签（如：数学、英语）" />
+          <div class="row-end">
+            <button class="ghost-btn" id="cancelCardBtn" type="button">取消</button>
+            <button class="primary-sm" type="submit">保存卡片</button>
+          </div>
+        </form>
+        <div id="cueReviewArea"></div>
+        <div class="section-head mt-16">
+          <h3>全部卡片 (<span id="cueTotalCount">0</span>)</h3>
+        </div>
+        <div class="list-stack" id="cueList"></div>
+      </section>
+
+      <!-- 3. Tasks -->
+      <section class="view" data-view="tasks">
+        <div class="section-head">
+          <h2>任务清单</h2>
+          <div class="filter-pills">
+            <button class="chip active" data-task-filter="all" type="button">全部</button>
+            <button class="chip" data-task-filter="open" type="button">未完成</button>
+            <button class="chip" data-task-filter="done" type="button">已完成</button>
+          </div>
+        </div>
+        <form class="glass-card row-form" id="addTaskForm">
+          <input id="taskTitleInput" class="input" placeholder="输入新的学习任务..." required />
+          <select id="taskPriorityInput" class="input select-sm">
+            <option value="normal">普通</option>
+            <option value="high">重要</option>
+          </select>
+          <button class="primary-sm" type="submit">添加</button>
+        </form>
+        <div class="list-stack" id="taskList"></div>
+      </section>
+
+      <!-- 4. Notes -->
+      <section class="view" data-view="notes">
+        <div class="section-head">
+          <h2>Markdown 笔记</h2>
+          <button class="primary-sm" id="newNoteBtn" type="button">+ 新建笔记</button>
+        </div>
+        <input id="noteSearchInput" class="input mb-12" placeholder="搜索笔记标题或正文..." />
+        <div class="glass-card hidden" id="noteEditorCard">
+          <input id="noteTitleInput" class="input" placeholder="笔记标题" />
+          <textarea id="noteBodyInput" class="input textarea-lg" placeholder="支持 Markdown 语法记录课堂与阅读笔记..."></textarea>
+          <div class="row-between">
+            <button class="danger-sm" id="deleteNoteBtn" type="button">删除</button>
+            <div class="row-gap">
+              <button class="ghost-btn" id="closeNoteBtn" type="button">关闭</button>
+              <button class="primary-sm" id="saveNoteBtn" type="button">保存</button>
+            </div>
+          </div>
+        </div>
+        <div class="list-stack" id="noteList"></div>
+      </section>
+
+      <!-- 5. Focus -->
+      <section class="view" data-view="focus">
+        <div class="glass-card focus-panel">
+          <div class="hero-kicker">POMODORO &amp; SOUNDSCAPE</div>
+          <div class="timer-display" id="timerDisplay">25:00</div>
+          <div class="preset-row">
+            <button class="chip active" data-mins="25" type="button">25 分钟</button>
+            <button class="chip" data-mins="45" type="button">45 分钟</button>
+            <button class="chip" data-mins="60" type="button">60 分钟</button>
+            <button class="chip" data-mins="5" type="button">休息 5 分钟</button>
+          </div>
+          <div class="focus-actions">
+            <button class="primary-btn" id="timerToggleBtn" type="button">开始专注</button>
+            <button class="ghost-btn" id="timerResetBtn" type="button">重置</button>
+          </div>
+          <div class="sound-row">
+            <span>环境音</span>
+            <div class="row-gap">
+              <button class="chip active" data-noise="off" type="button">关闭</button>
+              <button class="chip" data-noise="white" type="button">细雨白噪</button>
+              <button class="chip" data-noise="pink" type="button">深海粉噪</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. AI Chat -->
+      <section class="view" data-view="ai">
+        <div class="section-head">
+          <h2>AI 学习助手</h2>
+          <button class="ghost-btn" id="toggleAiConfigBtn" type="button">接口配置</button>
+        </div>
+        <div class="glass-card hidden" id="aiConfigCard">
+          <label class="field-label">API Base URL（兼容 OpenAI / 局域网 Ollama）</label>
+          <input id="aiBaseUrlInput" class="input" placeholder="例如：api.openai.com/v1 或 局域网IP:11434/v1" />
+          <label class="field-label">模型名称</label>
+          <input id="aiModelInput" class="input" placeholder="例如：gpt-4o-mini / qwen2.5:7b" />
+          <label class="field-label">API Key（本地 Ollama 可留空）</label>
+          <input id="aiKeyInput" class="input" type="password" placeholder="sk-..." />
+          <div class="row-end">
+            <button class="primary-sm" id="saveAiConfigBtn" type="button">保存配置</button>
+          </div>
+        </div>
+        <div class="chat-box" id="aiChatMessages"></div>
+        <form class="chat-input-bar" id="aiChatForm">
+          <input id="aiPromptInput" class="input" placeholder="向 AI 提问、总结笔记或出题..." required />
+          <button class="primary-sm" type="submit">发送</button>
+        </form>
+      </section>
+
+      <!-- 7. GitHub Plugin Store -->
+      <section class="view" data-view="plugins">
+        <div class="section-head">
+          <h2>GitHub 插件市场</h2>
+          <button class="primary-sm" id="refreshPluginsBtn" type="button">检查更新</button>
+        </div>
+        <div class="glass-card mb-12">
+          <div class="plugin-repo-bar">
+            <span class="muted">源仓库：<strong>YunfanShi/JackYun</strong> (<code>plugins/registry.json</code>)</span>
+            <span class="badge" id="pluginSyncStatus">就绪</span>
+          </div>
+          <div class="row-gap mt-8">
+            <button class="ghost-btn" id="updateAllPluginsBtn" type="button">一键更新已装插件</button>
+          </div>
+        </div>
+        <div class="list-stack" id="pluginList"></div>
+      </section>
+
+      <!-- 8. Settings / Server Connect -->
+      <section class="view" data-view="settings">
+        <div class="section-head">
+          <h2>多端连接与备份</h2>
+        </div>
+        <div class="glass-card mb-12">
+          <h3>连接 JackYun Web / macOS 服务器</h3>
+          <p class="muted">输入局域网或自托管 JackYun Web 地址后，将加载完整工作台（含 SQLite、RAG 知识库、音乐库与 Google Drive 同步）。</p>
+          <input id="serverUrlInput" class="input" placeholder="例如：192.168.1.10:45817（可省略前缀）" />
+          <div class="row-gap mt-8">
+            <button class="primary-sm" id="connectServerBtn" type="button">连接完整版</button>
+            <button class="ghost-btn" id="backOfflineBtn" type="button">保持离线模式</button>
+          </div>
+        </div>
+
+        <div class="glass-card mb-12">
+          <h3>数据备份与恢复</h3>
+          <p class="muted">将离线卡片、任务、笔记与插件配置导出为 JSON 文件，或从备份文件恢复。</p>
+          <div class="row-gap mt-8">
+            <button class="primary-sm" id="exportBackupBtn" type="button">导出 JSON 备份</button>
+            <label class="ghost-btn file-btn">
+              导入备份
+              <input id="importBackupInput" type="file" accept="application/json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <h3>版本与更新</h3>
+          <p class="muted" id="versionInfoText">JackYun Android · 当前版本 v0.4.5</p>
+          <div class="row-gap mt-8">
+            <button class="ghost-btn" id="checkAppUpdateBtn" type="button">检查 GitHub 新版本</button>
+          </div>
+          <p class="muted mt-8" id="updateCheckResult"></p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Plugin Runner Modal -->
+    <div class="modal hidden" id="pluginModal">
+      <div class="modal-card">
+        <div class="modal-head">
+          <strong id="pluginModalTitle">插件运行中</strong>
+          <button class="ghost-btn" id="closePluginModalBtn" type="button">关闭</button>
+        </div>
+        <iframe id="pluginSandboxFrame" class="plugin-frame" sandbox="allow-scripts allow-forms"></iframe>
+      </div>
+    </div>
+
+    <nav class="bottom-nav" id="bottomNav">
+      <button class="nav-item active" data-tab="dashboard" type="button"><span>🏠</span><small>总览</small></button>
+      <button class="nav-item" data-tab="cue" type="button"><span>🧠</span><small>记忆</small></button>
+      <button class="nav-item" data-tab="tasks" type="button"><span>✅</span><small>任务</small></button>
+      <button class="nav-item" data-tab="notes" type="button"><span>📝</span><small>笔记</small></button>
+      <button class="nav-item" data-tab="focus" type="button"><span>⏱️</span><small>专注</small></button>
+      <button class="nav-item" data-tab="ai" type="button"><span>✨</span><small>AI</small></button>
+      <button class="nav-item" data-tab="plugins" type="button"><span>🧩</span><small>插件</small></button>
+      <button class="nav-item" data-tab="settings" type="button"><span>⚙️</span><small>连接</small></button>
+    </nav>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>

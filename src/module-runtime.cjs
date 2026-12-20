@@ -1,6 +1,6 @@
 'use strict';
 
-const { readFile } = require('node:fs/promises');
+const { readFile, stat } = require('node:fs/promises');
 const { extname, join, normalize } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { ensurePrivateDirSync, hardenSqlite } = require('./safe-fs.cjs');
@@ -10,6 +10,8 @@ const { defaultLanHub } = require('./lan-sync.cjs');
 const { defaultPowerController } = require('./power-api.cjs');
 const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
 const { discoverLocalAi, chatLocalAi } = require('./local-ai-bridge.cjs');
+const { getNativeStatus, launchNativePlugin, stopNativePlugin } = require('./native-plugin-host.cjs');
+const { executeGoogleDriveAction } = require('./google-drive-api.cjs');
 
 const MAX_STORAGE_REQUEST = 2 * 1024 * 1024;
 const MAX_VALUE_BYTES = 1024 * 1024;
@@ -28,6 +30,28 @@ const MIME_TYPES = {
 };
 
 const moduleDbCache = new Map();
+const activeModuleCache = new Map();
+const ACTIVE_MODULE_CACHE_TTL_MS = 5000;
+
+async function resolveActiveModuleCached(store, moduleId, desktopVersion) {
+  const key = `${store}::${moduleId}::${desktopVersion}`;
+  const registryPath = join(store, 'registry.json');
+  let regSig = '';
+  try {
+    const st = await stat(registryPath);
+    regSig = `${st.ino}:${st.mtimeMs}:${st.size}`;
+  } catch {
+    activeModuleCache.delete(key);
+    return resolveActiveModule(store, moduleId, { desktopVersion });
+  }
+  const cached = activeModuleCache.get(key);
+  if (cached && cached.regSig === regSig && Date.now() - cached.fetchedAt < ACTIVE_MODULE_CACHE_TTL_MS) {
+    return cached.active;
+  }
+  const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+  activeModuleCache.set(key, { regSig, active, fetchedAt: Date.now() });
+  return active;
+}
 
 function sendJson(response, status, data) {
   const body = JSON.stringify(data);
@@ -124,7 +148,7 @@ function handleModuleStorage(request, response, moduleId, dataDir) {
       try {
         const store = join(dataDir, 'packages');
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const caps = Array.isArray(active.manifest.capabilities) ? active.manifest.capabilities : [];
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -179,7 +203,7 @@ function handleModuleCues(request, response, moduleId, dataDir) {
       try {
         const store = join(dataDir, 'packages');
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
         if (!perms.includes('read-cues')) {
@@ -234,7 +258,7 @@ function handleModuleLan(request, response, moduleId, dataDir) {
       try {
         const store = join(dataDir, 'packages');
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
         if (!perms.includes('lan-sync')) {
@@ -293,7 +317,7 @@ function handleModulePower(request, response, moduleId, dataDir) {
       try {
         const store = join(dataDir, 'packages');
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
         if (!perms.includes('power-control')) {
@@ -330,7 +354,7 @@ function handleModuleAi(request, response, moduleId, dataDir) {
       try {
         const store = join(dataDir, 'packages');
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
         if (!perms.includes('local-llm')) {
@@ -378,7 +402,7 @@ function handleModuleBackend(request, response, moduleId, dataDir, subPath) {
       try {
         const store = join(dataDir, 'packages');
         const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-        const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
         if (!perms.includes('native-backend')) {
@@ -468,6 +492,82 @@ function handleModuleBackend(request, response, moduleId, dataDir, subPath) {
   });
 }
 
+function handleModuleNative(request, response, moduleId, dataDir) {
+  if (
+    request.method !== 'POST' ||
+    !(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')
+  ) {
+    return sendJson(response, 400, { error: '请求格式无效' });
+  }
+  const chunks = [];
+  let bytes = 0;
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= 64 * 1024) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (bytes > 64 * 1024) return sendJson(response, 413, { error: '请求体过大' });
+    void (async () => {
+      try {
+        const store = join(dataDir, 'packages');
+        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
+        if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
+        const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
+        if (!perms.includes('native-app-launch')) {
+          return sendJson(response, 403, { error: '该模块未声明 native-app-launch 原生软件唤起权限' });
+        }
+        const nativeApp = active.manifest.nativeApp;
+        if (!nativeApp) return sendJson(response, 400, { error: '该模块未配置 nativeApp 目标' });
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (body.action === 'status') return sendJson(response, 200, { result: await getNativeStatus(nativeApp) });
+        if (body.action === 'launch' || body.action === 'run') {
+          return sendJson(response, 200, { result: await launchNativePlugin(nativeApp, body.args) });
+        }
+        if (body.action === 'stop') return sendJson(response, 200, { result: await stopNativePlugin(nativeApp) });
+        return sendJson(response, 400, { error: '不支持的原生软件操作' });
+      } catch (error) {
+        return sendJson(response, 400, { error: error instanceof Error ? error.message : '原生软件调用失败' });
+      }
+    })();
+  });
+}
+
+function handleModuleDrive(request, response, moduleId, dataDir) {
+  if (
+    request.method !== 'POST' ||
+    !(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')
+  ) {
+    return sendJson(response, 400, { error: '请求格式无效' });
+  }
+  const chunks = [];
+  let bytes = 0;
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= 512 * 1024) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (bytes > 512 * 1024) return sendJson(response, 413, { error: '请求体过大' });
+    void (async () => {
+      try {
+        const store = join(dataDir, 'packages');
+        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
+        if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
+        const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
+        if (!perms.includes('google-drive')) {
+          return sendJson(response, 403, { error: '该模块未声明 google-drive 云端联动权限' });
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const result = await executeGoogleDriveAction(body);
+        return sendJson(response, 200, { result });
+      } catch (error) {
+        return sendJson(response, 400, { error: error instanceof Error ? error.message : 'Google Drive 调用失败' });
+      }
+    })();
+  });
+}
+
 function handleModuleRequest(request, response, url) {
   const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR;
   if (!dataDir) return sendJson(response, 500, { error: '桌面数据目录未初始化' });
@@ -496,6 +596,12 @@ function handleModuleRequest(request, response, url) {
   if (subPath === 'backend' || subPath.startsWith('backend/')) {
     return handleModuleBackend(request, response, moduleId, dataDir, subPath);
   }
+  if (subPath === 'native') {
+    return handleModuleNative(request, response, moduleId, dataDir);
+  }
+  if (subPath === 'drive') {
+    return handleModuleDrive(request, response, moduleId, dataDir);
+  }
   if (request.method !== 'GET') {
     return sendJson(response, 405, { error: '只支持 GET 读取模块资源' });
   }
@@ -503,7 +609,7 @@ function handleModuleRequest(request, response, url) {
     try {
       const store = join(dataDir, 'packages');
       const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
-      const active = await resolveActiveModule(store, moduleId, { desktopVersion });
+      const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
       if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
       const caps = Array.isArray(active.manifest.capabilities) ? active.manifest.capabilities : [];
       if (!caps.includes('ui')) return sendJson(response, 403, { error: '该模块未声明 UI 挂载能力' });

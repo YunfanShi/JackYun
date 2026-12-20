@@ -1,10 +1,113 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.4.3",
+  "currentVersion": "0.4.5",
   "portalBaseVersion": "3.86.2",
-  "updatedAt": "2026-12-15",
+  "updatedAt": "2026-12-19",
   "releases": [
+    {
+      "version": "0.4.5",
+      "date": "2026-12-19",
+      "channel": "stable",
+      "user": {
+        "title": "macOS · Web · Android 三端齐发、独立插件目录与 GitHub 插件直连下载更新系统、全新 README",
+        "summary": "JackYun 正式迈入三端时代：除 macOS 桌面端外，新增跨平台 Web 网页版（PWA / Docker / 局域网自托管）与原生 Android 客户端（离线工作台 + 服务器直连双模式）；将 12 款官方插件统一归档至独立 plugins/ 目录并上线 GitHub 插件市场，支持直接从 GitHub 一键下载、SHA-256 校验与批量更新；全面重写 README.md 并升级三端自动发版工作流。",
+        "categories": [
+          "多端支持",
+          "插件生态",
+          "文档与发布"
+        ],
+        "highlights": [
+          {
+            "label": "Web 网页版（PWA / Docker / 跨平台自托管）",
+            "detail": "完整移植核心后端与前端工作台至跨平台浏览器模式，支持局域网与手机直连、可选访问口令保护（JACKYUN_WEB_PASSCODE）、PWA 独立窗口安装以及 Docker Compose 一键部署。"
+          },
+          {
+            "label": "Android 客户端（离线工作台 + 服务器直连双模式）",
+            "detail": "全新 Kotlin 原生 Android 应用，内置 Obsidian 暗色毛玻璃离线工作台（CUE 记忆卡、任务、Markdown 笔记、番茄专注与白/粉噪音、AI 对话、GitHub 插件市场、JSON 备份），并支持一键连接局域网或自托管 JackYun Web 服务切换完整版。"
+          },
+          {
+            "label": "独立 plugins/ 目录与 GitHub 插件直连下载/更新系统",
+            "detail": "12 款官方插件全部迁入顶级 plugins/ 文件夹并附带统一 registry.json；桌面端、Web 版与 Android 版均可直接从 GitHub 检查更新、下载安装与一键批量更新（优先 Release 归档并校验 SHA-256，自动降级 raw 逐文件校验）。"
+          },
+          {
+            "label": "全新重写 README.md 与三端自动化 CI 发版",
+            "detail": "重写 README.md 全面介绍核心功能、三端对比矩阵、下载安装与插件体系；升级 GitHub Actions 工作流，打 tag 后并行构建并发布 macOS DMG、Web tar.gz、Android APK、插件归档与统一 SHA256SUMS.txt。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "三端架构落地（Web Mode + Android Kotlin 工程）、plugins/ 注册表与 GitHub 插件更新引擎",
+        "summary": "扩展 desktop-guard.cjs 支持 JACKYUN_WEB_MODE 与 /__desktop/v1/platform；新增 android/ Gradle 工程与离线 WebApp；新增 scripts/pack-plugins.mjs、src/plugin-registry.cjs 及前端 GitHub 插件市场面板；升级三端并行发布工作流。",
+        "categories": [
+          "Web版",
+          "Android版",
+          "插件系统",
+          "CI/CD"
+        ],
+        "changes": {
+          "added": [
+            "plugins/ 与 scripts/pack-plugins.mjs：统一管理 12 款官方插件源码、manifest.json（含 platforms 与 SHA-256）及 plugins/registry.json。",
+            "src/plugin-registry.cjs & src/package-api.cjs：新增 GitHub 插件目录拉取、SemVer 更新检测、Release tar.gz + raw 逐文件 SHA-256 校验安装与一键全部更新接口。",
+            "src/web-server.cjs、scripts/build-web.mjs、web/*：新增跨平台 Web 版启动器、PWA Manifest、Dockerfile 与 docker-compose.yml。",
+            "android/*：新增完整 Android Kotlin + WebViewAssetLoader 双模式工程与离线移动工作台（CUE / 任务 / 笔记 / 专注 / AI / GitHub 插件）。",
+            "tests/plugin-registry.test.mjs & tests/web-edition.test.mjs：补齐 GitHub 插件系统与 Web 版安全认证自动化测试。"
+          ],
+          "changed": [
+            "src/desktop-guard.cjs：支持 JACKYUN_WEB_MODE=1、/__web_login 可选口令保护、/manifest.webmanifest 与 /__desktop/v1/platform 能力探测。",
+            "overlays/plugins-page.tsx & scripts/prepare-portal.mjs：新增「GitHub 插件市场」标签页与一键全部更新 UI，打包优先读取 plugins/。",
+            "README.md & .github/workflows/release-desktop.yml：全面重写说明文档，升级为 macOS + Web + Android + Plugins 统一发版工作流。"
+          ],
+          "fixed": [
+            "修正 jackyun-scanner 插件清单中的硬编码应用路径为标准 /Applications/JackYun Scanner.app。"
+          ]
+        }
+      },
+      "breaking": false
+    },
+    {
+      "version": "0.4.4",
+      "date": "2026-12-17",
+      "channel": "stable",
+      "user": {
+        "title": "Google Drive 双向同步增强、桌面音乐工作室与原生插件宿主能力",
+        "summary": "完善 Google Drive 双向同步与离线冲突恢复机制，新增桌面音乐工作室界面与原生插件宿主扩展，优化浏览器 Companion 联动体验。",
+        "categories": [
+          "同步与备份",
+          "音乐工作室",
+          "插件宿主"
+        ],
+        "highlights": [
+          {
+            "label": "Google Drive 双引擎同步增强",
+            "detail": "改进云端快照校验与本地变更合并流程，提升多设备数据同步可靠性。"
+          },
+          {
+            "label": "桌面音乐工作室与原生插件宿主",
+            "detail": "新增桌面音乐工作室视图与原生插件宿主 API，并完善 PLUGIN_SPEC 规范文档。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Google Drive API 增强、原生插件宿主与桌面音乐 UI",
+        "summary": "新增 native-plugin-host、desktop-music-studio 与插件规范，优化 Google Drive 同步与 Companion 扩展。",
+        "categories": [
+          "同步",
+          "插件",
+          "界面"
+        ],
+        "changes": {
+          "added": [
+            "src/native-plugin-host.cjs、overlays/desktop-music-studio.tsx 与 PLUGIN_SPEC.md。"
+          ],
+          "changed": [
+            "src/google-drive-api.cjs 与 overlays/companion-extension/* 联动体验优化。"
+          ],
+          "fixed": []
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.4.3",
       "date": "2026-12-15",

@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "id": "python-study-engine",
+  "name": "Python Study Engine 原生后端",
+  "description": "多语言后端兼容层示例：由桌面核心拉起独立 Python 3 进程处理 SM-2 记忆曲线与成绩统计。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web"
+  ],
+  "capabilities": [
+    "ui",
+    "storage",
+    "backend"
+  ],
+  "permissions": [
+    "module-storage",
+    "native-backend"
+  ],
+  "ui": {
+    "title": "Python Study Engine",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "terminal",
+    "accent": "#fb923c",
+    "category": "study"
+  },
+  "backend": {
+    "runtime": "python3",
+    "entry": "backend/server.py",
+    "healthPath": "/health"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "backend/server.py": "264a1c408f6d9078a183fb65887080250109b72705a55030604e9718f7e112fd",
+    "index.html": "e8ccb4c330e1b4b18407a3fbac7a095c39f2d9a4b8acc9e226f0ca32e8f05a34"
+  }
+}

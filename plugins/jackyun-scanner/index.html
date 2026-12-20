@@ -1,0 +1,1432 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JackYun Scanner · 原生 4K 试卷扫描与 Google Drive 中心</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #09090d;
+      --fg: #f5f5f7;
+      --muted: rgba(255, 255, 255, 0.60);
+      --brand: #60a5fa;
+      --brand-strong: #93c5fd;
+      --emerald: #34d399;
+      --card-surface: linear-gradient(180deg, rgba(22, 25, 38, 0.90) 0%, rgba(14, 16, 25, 0.94) 100%);
+      --card-elevated: rgba(11, 13, 21, 0.92);
+      --border: rgba(255, 255, 255, 0.095);
+      --border-hover: rgba(255, 255, 255, 0.18);
+      --shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 12px 28px -18px rgba(0, 0, 0, 0.72);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background-color: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    /* Zero-cost static radial gradients replace 128px GPU blur orbs (eliminates WKWebView frame drops) */
+    body {
+      position: relative;
+      overflow-x: hidden;
+      padding: 20px 20px 64px;
+      background:
+        radial-gradient(640px 420px at 8% 4%, rgba(55, 48, 163, 0.28), transparent 68%),
+        radial-gradient(620px 420px at 94% 92%, rgba(88, 28, 135, 0.24), transparent 68%),
+        radial-gradient(500px 360px at 56% 42%, rgba(3, 105, 161, 0.16), transparent 68%),
+        #09090d;
+    }
+
+    .container {
+      position: relative;
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    /* Obsidian Fluid Glass aesthetic using layered translucent gradient & rim highlight instead of stacked backdrop-filter blurs */
+    .glass {
+      border-radius: 20px;
+      background: var(--card-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      contain: layout style;
+    }
+    .hero {
+      padding: 20px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .hero-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 15px;
+      min-width: 260px;
+      flex: 1;
+    }
+    .app-icon {
+      width: 50px;
+      height: 50px;
+      border-radius: 15px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(145deg, rgba(96, 165, 250, 0.24), rgba(88, 28, 135, 0.34));
+      border: 1px solid rgba(147, 197, 253, 0.30);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+      flex-shrink: 0;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--brand-strong);
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(96, 165, 250, 0.13);
+      border: 1px solid rgba(96, 165, 250, 0.26);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #60a5fa;
+      box-shadow: 0 0 8px rgba(96, 165, 250, 0.85);
+    }
+    .dot.running { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.9); }
+    .dot.missing { background: #f87171; box-shadow: 0 0 8px rgba(248, 113, 113, 0.85); }
+
+    h1 {
+      margin: 7px 0 4px;
+      font-size: 21px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 9px;
+    }
+    button {
+      font-family: inherit;
+      cursor: pointer;
+      border-radius: 12px;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.065);
+      color: var(--fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      white-space: nowrap;
+      transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    }
+    button:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: var(--border-hover);
+    }
+    button:active:not(:disabled) {
+      opacity: 0.86;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(135deg, #60a5fa, #3b82f6);
+      color: #060913;
+      border-color: rgba(147, 197, 253, 0.45);
+    }
+    button.primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #74b2fb, #4b8ff7);
+    }
+    button.saved {
+      background: linear-gradient(135deg, #34d399, #10b981);
+      color: #04130d;
+      border-color: rgba(110, 231, 183, 0.55);
+    }
+    button.danger {
+      color: #fca5a5;
+      border-color: rgba(248, 113, 113, 0.25);
+      background: rgba(248, 113, 113, 0.08);
+    }
+    button.sm {
+      padding: 6px 11px;
+      font-size: 11.5px;
+      border-radius: 9px;
+    }
+
+    .grid-main {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 860px) {
+      .grid-main { grid-template-columns: 1fr; }
+    }
+    .section {
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sec-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sec-desc {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 560px) {
+      .preset-grid { grid-template-columns: 1fr; }
+    }
+    .preset-card {
+      position: relative;
+      text-align: left;
+      padding: 12px 13px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.038);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+      cursor: pointer;
+      white-space: normal;
+      transition: background-color 0.1s ease, border-color 0.1s ease;
+    }
+    .preset-card:hover {
+      background: rgba(255, 255, 255, 0.072);
+      border-color: var(--border-hover);
+    }
+    .preset-card.active {
+      background: rgba(96, 165, 250, 0.15);
+      border-color: rgba(147, 197, 253, 0.52);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+    }
+    .preset-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+    .preset-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: var(--brand-strong);
+      flex-shrink: 0;
+    }
+    .preset-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      width: 100%;
+    }
+    .preset-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.50);
+    }
+    .pill-mini {
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 10px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.075);
+      color: rgba(255, 255, 255, 0.80);
+    }
+    .pill-mini.ready { background: rgba(52, 211, 153, 0.15); color: #6ee7b7; }
+    .pill-mini.warn { background: rgba(251, 191, 36, 0.15); color: #fde68a; }
+    .pill-mini.dirty { background: rgba(251, 191, 36, 0.18); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.35); }
+    .pill-mini.synced { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.30); }
+
+    .resolved-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: rgba(52, 211, 153, 0.09);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      font-size: 11px;
+      color: #a7f3d0;
+    }
+    .resolved-bar.warn {
+      background: rgba(251, 191, 36, 0.10);
+      border-color: rgba(251, 191, 36, 0.30);
+      color: #fde68a;
+    }
+    .resolved-bar span {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+      flex: 1;
+    }
+    .resolved-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .editor-box {
+      padding: 13px 14px;
+      border-radius: 14px;
+      background: var(--card-elevated);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    input, select {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(7, 8, 12, 0.90);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: rgba(96, 165, 250, 0.58); }
+    .inline-input {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .inline-input input { flex: 1; min-width: 0; }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.036);
+      border: 1px solid var(--border);
+    }
+
+    .floating-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%) translateY(14px);
+      z-index: 9999;
+      max-width: min(680px, calc(100vw - 36px));
+      padding: 10px 16px;
+      border-radius: 13px;
+      font-size: 12.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      background: rgba(14, 17, 28, 0.97);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      color: #e0f2fe;
+      box-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease, transform 0.16s ease;
+    }
+    .floating-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+      pointer-events: auto;
+    }
+    .floating-toast.ok {
+      border-color: rgba(52, 211, 153, 0.48);
+      color: #d1fae5;
+    }
+    .floating-toast.err {
+      border-color: rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+    }
+    .toast-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #60a5fa;
+      flex-shrink: 0;
+    }
+    .floating-toast.ok .toast-dot { background: #34d399; }
+    .floating-toast.err .toast-dot { background: #f87171; }
+
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    .hist-item {
+      padding: 10px 13px;
+      border-radius: 13px;
+      background: rgba(255, 255, 255, 0.032);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .hist-main { min-width: 0; flex: 1; }
+    .hist-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .hist-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tag-ok { color: #34d399; background: rgba(52, 211, 153, 0.14); padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 600; }
+    .tag-cloud { color: #93c5fd; background: rgba(96, 165, 250, 0.16); padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 600; }
+    .tag-err { color: #fca5a5; background: rgba(248, 113, 113, 0.16); padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 600; }
+
+    .kbd-hint {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    svg.ic { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    svg.ic-lg { width: 25px; height: 25px; stroke: #93c5fd; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Hero Bar -->
+    <header class="glass hero">
+      <div class="hero-left">
+        <div class="app-icon">
+          <svg class="ic-lg" viewBox="0 0 24 24">
+            <path d="M4 7V5a1 1 0 0 1 1-1h2" /><path d="M17 4h2a1 1 0 0 1 1 1v2" />
+            <path d="M20 17v2a1 1 0 0 1-1 1h-2" /><path d="M7 20H5a1 1 0 0 1-1-1v-2" />
+            <rect x="7" y="7" width="10" height="10" rx="2" /><line x1="7" y1="12" x2="17" y2="12" />
+          </svg>
+        </div>
+        <div>
+          <div class="eyebrow">
+            <span id="nativeDot" class="dot"></span>
+            <span id="nativeStatusText">检测 JackYun Scanner 原生状态…</span>
+          </div>
+          <h1>JackYun Scanner 原生文档扫描插件</h1>
+          <p class="subtitle">
+            Apple Silicon 原生 Swift/Metal 4K 试卷扫描仪 · 仅识别真实纸张（自动排除人物/白墙）· 空格即扫 · 正常色彩默认 · Google Drive 自动归档
+          </p>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <button id="launchScannerBtn" class="primary" type="button">
+          <svg class="ic" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>启动原生扫描仪</span>
+        </button>
+        <button id="uploadNowBtn" type="button">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M20 16v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2"/></svg>
+          <span>选 PDF 直传 Drive</span>
+        </button>
+        <button id="stopScannerBtn" class="danger" type="button" style="display:none;">
+          <span>退出扫描仪</span>
+        </button>
+        <button id="refreshBtn" type="button">刷新</button>
+      </div>
+    </header>
+
+    <div class="grid-main">
+      <!-- Left: Quick Save Presets (Unlimited) -->
+      <section class="glass section">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z"/></svg>
+              <span>快捷保存路径（无数量限制 · 实时同步）</span>
+            </h2>
+            <p class="sec-desc">直接点击按钮秒切当前归档目标，支持无限新增路径，修改内容按回车或点「保存配置」即刻生效</p>
+          </div>
+          <button id="addPresetBtn" class="sm" type="button">+ 新增路径</button>
+        </div>
+
+        <div id="presetGrid" class="preset-grid"></div>
+
+        <!-- Inline Editor for Active Preset -->
+        <div id="presetEditor" class="editor-box">
+          <div class="sec-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong style="font-size:12.5px;">编辑当前选中的快捷路径</strong>
+              <span id="editorSaveBadge" class="pill-mini synced">已同步</span>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button id="deletePresetBtn" class="sm danger" type="button">删除预设</button>
+              <button id="savePresetBtn" class="sm primary" type="button">保存配置</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span>快捷名称</span>
+              <input id="editName" placeholder="例如：数学试卷" />
+            </label>
+            <label class="field">
+              <span>归档方式</span>
+              <select id="editKind">
+                <option value="google_drive_desktop">Google Drive 桌面同步盘（零配置推荐）</option>
+                <option value="google_drive_api">Google Drive API v3 云端直传</option>
+                <option value="local_folder">自定义本地文件夹</option>
+              </select>
+            </label>
+          </div>
+          <label id="drivePathField" class="field">
+            <span>Google Drive 目标子路径（修改此处自动更新实际路径，无需再清空下方）</span>
+            <input id="editDrivePath" placeholder="例如：JackYun/数学试卷" />
+          </label>
+          <label id="localPathField" class="field">
+            <span>直接绑定的本地 / 同步盘绝对路径（点「选取目录」自动识别并立即保存）</span>
+            <div class="inline-input">
+              <input id="editLocalPath" placeholder="/Users/.../GoogleDrive/My Drive/JackYun/数学试卷 或任意本地目录" />
+              <button id="clearLocalPathBtn" class="sm" type="button" style="display:none;" title="清除绝对路径覆盖，改用上面的 Google Drive 子路径">恢复子路径</button>
+              <button id="pickPresetFolderBtn" class="sm" type="button">选取目录</button>
+            </div>
+          </label>
+          <div id="resolvedPreview" class="resolved-bar">
+            <span id="resolvedPreviewText">实际保存路径：解析中…</span>
+            <div class="resolved-actions">
+              <button id="testWriteBtn" class="sm" type="button" style="display:none;">测试写入</button>
+              <button id="revealResolvedDirBtn" class="sm" type="button" style="display:none;">访达打开</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kbd-hint">
+          <span><kbd>Space</kbd> 扫描仪内快速扫一页</span>
+          <span><kbd>⌘1</kbd>–<kbd>⌘6</kbd> 秒切保存路径</span>
+          <span><kbd>⌘⇧U</kbd> 扫描仪内一键导出并上传 Google Drive</span>
+        </div>
+      </section>
+
+      <!-- Right: Google Drive Dual Engine -->
+      <section class="glass section">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+              <span>Google Drive 自动联动引擎</span>
+            </h2>
+            <p class="sec-desc">导出 PDF 后自动同步至所选 Google Drive 目录，支持桌面同步盘与 API OAuth 双模式</p>
+          </div>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <div style="font-size:13px;font-weight:600;">扫描导出 PDF 后自动上传至 Google Drive</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">同步写入原生扫描仪设置，启用后导出即自动归档到当前 ⌘ 快捷路径</div>
+          </div>
+          <input id="autoUploadToggle" type="checkbox" style="width:18px;height:18px;accent-color:#60a5fa;cursor:pointer;" />
+        </div>
+
+        <div class="editor-box">
+          <div class="sec-head">
+            <strong style="font-size:12.5px;">引擎 A · macOS Google Drive 桌面同步盘</strong>
+            <span id="mountBadge" class="pill-mini">检测中</span>
+          </div>
+          <label class="field">
+            <span>Google Drive 根目录（支持自动检测 ~/Library/CloudStorage/GoogleDrive-*）</span>
+            <div class="inline-input">
+              <input id="customDriveRoot" placeholder="留空自动识别，或手动选择 My Drive 目录" />
+              <button id="pickDriveRootBtn" class="sm" type="button">选取目录</button>
+            </div>
+          </label>
+        </div>
+
+        <div class="editor-box">
+          <div class="sec-head">
+            <strong style="font-size:12.5px;">引擎 B · Google Drive API v3 OAuth 2.0 (PKCE)</strong>
+            <span id="oauthBadge" class="pill-mini">未授权</span>
+          </div>
+          <label class="field">
+            <span>Google OAuth Desktop Client ID</span>
+            <input id="oauthClientId" placeholder="xxxx.apps.googleusercontent.com" />
+          </label>
+          <label class="field">
+            <span>Client Secret（如桌面应用凭据需要，可选）</span>
+            <input id="oauthClientSecret" type="password" placeholder="已保存则留空不覆盖" />
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="saveDriveEngineBtn" class="sm" type="button">保存引擎配置</button>
+            <button id="connectOAuthBtn" class="sm primary" type="button">浏览器授权连接 Google Drive</button>
+            <button id="disconnectOAuthBtn" class="sm danger" type="button" style="display:none;">断开授权</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom: Recent Scan & Cloud Sync History -->
+    <section class="glass section">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
+            <span>最近扫描与 Google Drive 归档记录</span>
+          </h2>
+          <p class="sec-desc">实时读取 JackYun Scanner 导出历史，可直接定位 Finder 或打开云端链接</p>
+        </div>
+        <span id="historyCount" class="pill-mini">0 条记录</span>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </section>
+  </div>
+
+  <!-- Always-visible fixed floating toast -->
+  <div id="noticeBar" class="floating-toast" role="status" aria-live="polite">
+    <span class="toast-dot"></span>
+    <span id="noticeText"></span>
+  </div>
+
+  <script>
+    var dom = {
+      nativeDot: document.getElementById('nativeDot'),
+      nativeStatusText: document.getElementById('nativeStatusText'),
+      stopScannerBtn: document.getElementById('stopScannerBtn'),
+      presetGrid: document.getElementById('presetGrid'),
+      editorSaveBadge: document.getElementById('editorSaveBadge'),
+      deletePresetBtn: document.getElementById('deletePresetBtn'),
+      savePresetBtn: document.getElementById('savePresetBtn'),
+      editName: document.getElementById('editName'),
+      editKind: document.getElementById('editKind'),
+      editDrivePath: document.getElementById('editDrivePath'),
+      editLocalPath: document.getElementById('editLocalPath'),
+      drivePathField: document.getElementById('drivePathField'),
+      localPathField: document.getElementById('localPathField'),
+      clearLocalPathBtn: document.getElementById('clearLocalPathBtn'),
+      resolvedPreview: document.getElementById('resolvedPreview'),
+      resolvedPreviewText: document.getElementById('resolvedPreviewText'),
+      revealResolvedDirBtn: document.getElementById('revealResolvedDirBtn'),
+      testWriteBtn: document.getElementById('testWriteBtn'),
+      autoUploadToggle: document.getElementById('autoUploadToggle'),
+      customDriveRoot: document.getElementById('customDriveRoot'),
+      oauthClientId: document.getElementById('oauthClientId'),
+      oauthClientSecret: document.getElementById('oauthClientSecret'),
+      mountBadge: document.getElementById('mountBadge'),
+      oauthBadge: document.getElementById('oauthBadge'),
+      disconnectOAuthBtn: document.getElementById('disconnectOAuthBtn'),
+      historyCount: document.getElementById('historyCount'),
+      historyList: document.getElementById('historyList'),
+      noticeBar: document.getElementById('noticeBar'),
+      noticeText: document.getElementById('noticeText')
+    };
+
+    var state = {
+      nativeStatus: null,
+      config: null,
+      detectedDriveRoots: [],
+      history: [],
+      editorDirty: false,
+      savingPreset: false,
+      currentResolvedLocalDir: ''
+    };
+
+    // Serialized persistence queue so rapid clicks/saves never race or overwrite newer edits
+    var persistChain = Promise.resolve();
+    function enqueuePersist(fn) {
+      persistChain = persistChain.then(fn, fn);
+      return persistChain;
+    }
+
+    var toastTimer = null;
+    function showNotice(msg, type) {
+      if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+      if (!msg) {
+        dom.noticeBar.className = 'floating-toast';
+        dom.noticeText.textContent = '';
+        return;
+      }
+      var mode = type === true || type === 'err' ? 'err' : (type === 'ok' ? 'ok' : 'info');
+      dom.noticeText.textContent = msg;
+      dom.noticeBar.className = 'floating-toast show' + (mode === 'err' ? ' err' : (mode === 'ok' ? ' ok' : ''));
+      toastTimer = setTimeout(function () {
+        dom.noticeBar.className = 'floating-toast';
+      }, mode === 'err' ? 5000 : 2800);
+    }
+
+    function flashButtonSaved(btn, defaultLabel, savedLabel) {
+      if (!btn) return;
+      btn.classList.add('saved');
+      btn.textContent = savedLabel || '已保存';
+      clearTimeout(btn._savedTimer);
+      btn._savedTimer = setTimeout(function () {
+        btn.classList.remove('saved');
+        btn.textContent = defaultLabel;
+      }, 1400);
+    }
+
+    function setEditorDirty(dirty) {
+      state.editorDirty = Boolean(dirty);
+      if (state.savingPreset) {
+        dom.editorSaveBadge.className = 'pill-mini';
+        dom.editorSaveBadge.textContent = '保存中…';
+      } else if (dirty) {
+        dom.editorSaveBadge.className = 'pill-mini dirty';
+        dom.editorSaveBadge.textContent = '有未保存修改';
+      } else {
+        dom.editorSaveBadge.className = 'pill-mini synced';
+        dom.editorSaveBadge.textContent = '已同步';
+      }
+    }
+
+    function activePreset() {
+      if (!state.config || !Array.isArray(state.config.presets)) return null;
+      return state.config.presets.find(function (p) { return p.id === state.config.activePresetID; }) || state.config.presets[0] || null;
+    }
+
+    function kindBadgeLabel(kind) {
+      if (kind === 'google_drive_api') return 'Drive API 直传';
+      if (kind === 'local_folder') return '本地目录';
+      return 'Drive 桌面同步盘';
+    }
+
+    function trimSlashes(s) {
+      return String(s || '').trim().replace(/\/+$/, '');
+    }
+
+    function sanitizeSubpath(s) {
+      return String(s || '').split('/').map(function (seg) { return seg.trim(); }).filter(function (seg) { return seg && seg !== '.' && seg !== '..'; }).join('/');
+    }
+
+    function activeMountRoot() {
+      var cfg = state.config || {};
+      return trimSlashes(cfg.customDriveMountRoot) || trimSlashes((state.detectedDriveRoots || [])[0] || '');
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function renderNative() {
+      var st = state.nativeStatus || {};
+      if (!st.available) {
+        dom.nativeDot.className = 'dot missing';
+        dom.nativeStatusText.textContent = '未检测到 JackYun Scanner.app（请确认已构建或放入 /Applications）';
+        dom.stopScannerBtn.style.display = 'none';
+      } else if (st.running) {
+        dom.nativeDot.className = 'dot running';
+        dom.nativeStatusText.textContent = 'JackYun Scanner 原生进程运行中 · Apple Silicon ARM64';
+        dom.stopScannerBtn.style.display = 'inline-flex';
+      } else {
+        dom.nativeDot.className = 'dot';
+        dom.nativeStatusText.textContent = 'JackYun Scanner 原生包就绪 · 点击立即启动扫描';
+        dom.stopScannerBtn.style.display = 'none';
+      }
+    }
+
+    function resolvePresetDestination(p) {
+      var cfg = state.config || {};
+      var local = trimSlashes(p.localFolderPath);
+      var rel = sanitizeSubpath(p.driveFolderPath);
+      var mountRoot = activeMountRoot();
+      if (p.kind === 'local_folder') {
+        var dir = local || ('~/Documents/' + (rel || p.name || 'JackYun'));
+        return { ready: true, displayPath: dir, localDir: dir, warning: '' };
+      }
+      if (p.kind === 'google_drive_api') {
+        var cloud = rel ? ('Google Drive 云端 / ' + rel) : 'Google Drive 云端根目录';
+        if (cfg.isOAuthConnected) return { ready: true, displayPath: cloud, localDir: '', warning: '' };
+        return { ready: false, displayPath: cloud, localDir: '', warning: 'Google Drive API 尚未授权，请先在右侧完成浏览器授权连接，或改用本地目录。' };
+      }
+      if (local) {
+        return { ready: true, displayPath: local, localDir: local, warning: '' };
+      }
+      if (mountRoot) {
+        var joined = rel ? (mountRoot + '/' + rel) : mountRoot;
+        return { ready: true, displayPath: joined, localDir: joined, warning: '' };
+      }
+      if (cfg.isOAuthConnected) {
+        return { ready: true, displayPath: rel ? ('Google Drive 云端 / ' + rel) : 'Google Drive 云端根目录', localDir: '', warning: '' };
+      }
+      return {
+        ready: false,
+        displayPath: rel ? ('Google Drive / ' + rel) : '未配置路径',
+        localDir: '',
+        warning: '未检测到本机 Google Drive 同步盘。请点击「选取目录」直接指定保存文件夹，或在右侧绑定 Drive 根目录 / OAuth 授权。'
+      };
+    }
+
+    function bindPickedFolderToPreset(pickedPath, preset) {
+      var clean = trimSlashes(pickedPath);
+      var cfg = state.config || {};
+      var candidates = [];
+      if (cfg.customDriveMountRoot) candidates.push(trimSlashes(cfg.customDriveMountRoot));
+      (state.detectedDriveRoots || []).forEach(function (r) { if (r) candidates.push(trimSlashes(r)); });
+      var matchedRoot = candidates.find(function (root) { return clean === root || clean.indexOf(root + '/') === 0; });
+      var isCloudStorageDrive = clean.toLowerCase().indexOf('/library/cloudstorage/googledrive') >= 0;
+      if (matchedRoot) {
+        var rel = clean === matchedRoot ? '' : clean.slice(matchedRoot.length + 1);
+        return Object.assign({}, preset, {
+          kind: 'google_drive_desktop',
+          localFolderPath: clean,
+          driveFolderPath: rel || preset.driveFolderPath
+        });
+      }
+      if (isCloudStorageDrive) {
+        var relGuess = preset.driveFolderPath;
+        var idx = clean.indexOf('/My Drive/');
+        if (idx >= 0) relGuess = clean.slice(idx + '/My Drive/'.length);
+        return Object.assign({}, preset, {
+          kind: 'google_drive_desktop',
+          localFolderPath: clean,
+          driveFolderPath: relGuess
+        });
+      }
+      return Object.assign({}, preset, {
+        kind: 'local_folder',
+        localFolderPath: clean
+      });
+    }
+
+    function getEditorDraft() {
+      var cur = activePreset();
+      if (!cur) return null;
+      return Object.assign({}, cur, {
+        name: dom.editName.value.trim() || cur.name,
+        kind: dom.editKind.value,
+        driveFolderPath: dom.editDrivePath.value.trim(),
+        localFolderPath: dom.editLocalPath.value.trim()
+      });
+    }
+
+    function applyDraftToLocalState() {
+      var cur = activePreset();
+      if (!cur || !state.config) return null;
+      var draft = getEditorDraft();
+      state.config.presets = (state.config.presets || []).map(function (p) {
+        return p.id === cur.id ? draft : p;
+      });
+      return draft;
+    }
+
+    // Update a single card in-place without destroying/recreating DOM nodes
+    function updatePresetCardInPlace(preset, isActive) {
+      var card = dom.presetGrid.querySelector('[data-preset-id="' + preset.id.replace(/"/g, '') + '"]');
+      if (!card) return;
+      card.classList.toggle('active', Boolean(isActive));
+      var resolved = resolvePresetDestination(preset);
+      var nameEl = card.querySelector('.preset-name');
+      var pathEl = card.querySelector('.preset-path');
+      var pillEl = card.querySelector('.pill-mini');
+      var hintEl = card.querySelector('.preset-hint');
+      if (nameEl) nameEl.textContent = preset.name;
+      if (pathEl) {
+        pathEl.textContent = resolved.displayPath;
+        pathEl.title = resolved.displayPath;
+      }
+      if (pillEl) {
+        pillEl.className = 'pill-mini ' + (resolved.ready ? 'ready' : 'warn');
+        pillEl.textContent = kindBadgeLabel(preset.kind);
+      }
+      if (hintEl) {
+        hintEl.textContent = isActive ? '当前归档路径' : '点击切换';
+      }
+    }
+
+    function loadEditorFromPreset(cur) {
+      if (!cur) return;
+      dom.editName.value = cur.name || '';
+      dom.editKind.value = cur.kind || 'google_drive_desktop';
+      dom.editDrivePath.value = cur.driveFolderPath || '';
+      dom.editLocalPath.value = cur.localFolderPath || '';
+      setEditorDirty(false);
+      renderResolvedPreview();
+    }
+
+    var previewRaf = 0;
+    function schedulePreviewUpdate() {
+      if (previewRaf) return;
+      previewRaf = requestAnimationFrame(function () {
+        previewRaf = 0;
+        renderResolvedPreview();
+        var draft = getEditorDraft();
+        if (draft) updatePresetCardInPlace(draft, true);
+      });
+    }
+
+    function renderResolvedPreview() {
+      var draft = getEditorDraft();
+      if (!draft) return;
+
+      dom.drivePathField.style.display = draft.kind === 'local_folder' ? 'none' : 'flex';
+      dom.localPathField.style.display = draft.kind === 'google_drive_api' ? 'none' : 'flex';
+      dom.clearLocalPathBtn.style.display = (draft.kind === 'google_drive_desktop' && draft.localFolderPath) ? 'inline-flex' : 'none';
+
+      var res = resolvePresetDestination(draft);
+      state.currentResolvedLocalDir = res.localDir || '';
+      if (res.ready) {
+        dom.resolvedPreview.className = 'resolved-bar';
+        dom.resolvedPreviewText.textContent = '实际保存路径：' + res.displayPath;
+      } else {
+        dom.resolvedPreview.className = 'resolved-bar warn';
+        dom.resolvedPreviewText.textContent = res.warning;
+      }
+
+      var showLocalActions = Boolean(res.localDir);
+      dom.revealResolvedDirBtn.style.display = showLocalActions ? 'inline-flex' : 'none';
+      dom.testWriteBtn.style.display = showLocalActions ? 'inline-flex' : 'none';
+    }
+
+    function renderPresets() {
+      var presets = (state.config && state.config.presets) || [];
+      var cur = activePreset();
+      var frag = document.createDocumentFragment();
+      presets.forEach(function (p, idx) {
+        var isActive = Boolean(cur && cur.id === p.id);
+        var card = document.createElement('button');
+        card.type = 'button';
+        card.setAttribute('data-preset-id', p.id);
+        card.className = 'preset-card' + (isActive ? ' active' : '');
+        var resolved = resolvePresetDestination(p);
+        card.innerHTML =
+          '<div class="preset-top">' +
+            '<span class="preset-name">' + escapeHtml(p.name) + '</span>' +
+          '</div>' +
+          '<div class="preset-path" title="' + escapeHtml(resolved.displayPath) + '">' + escapeHtml(resolved.displayPath) + '</div>' +
+          '<div class="preset-meta">' +
+            '<span class="pill-mini ' + (resolved.ready ? 'ready' : 'warn') + '">' + kindBadgeLabel(p.kind) + '</span>' +
+            '<span class="preset-hint">' + (isActive ? '当前归档路径' : '点击切换') + '</span>' +
+          '</div>';
+        frag.appendChild(card);
+      });
+      dom.presetGrid.innerHTML = '';
+      dom.presetGrid.appendChild(frag);
+      loadEditorFromPreset(cur);
+      dom.deletePresetBtn.disabled = presets.length <= 1;
+    }
+
+    function renderDriveEngine() {
+      var cfg = state.config || {};
+      dom.autoUploadToggle.checked = Boolean(cfg.autoUploadAfterExport);
+      dom.customDriveRoot.value = cfg.customDriveMountRoot || '';
+      dom.oauthClientId.value = cfg.oauthClientID || '';
+
+      var roots = state.detectedDriveRoots || [];
+      if (cfg.customDriveMountRoot) {
+        dom.mountBadge.textContent = '已指定目录';
+        dom.mountBadge.style.color = '#34d399';
+      } else if (roots.length > 0) {
+        dom.mountBadge.textContent = '已自动检测到挂载盘';
+        dom.mountBadge.style.color = '#34d399';
+      } else {
+        dom.mountBadge.textContent = '未检测到本地挂载';
+        dom.mountBadge.style.color = '#fbbf24';
+      }
+
+      if (cfg.isOAuthConnected) {
+        dom.oauthBadge.textContent = cfg.accountEmail || 'OAuth 已授权';
+        dom.oauthBadge.style.color = '#34d399';
+        dom.disconnectOAuthBtn.style.display = 'inline-flex';
+      } else {
+        dom.oauthBadge.textContent = '未授权';
+        dom.oauthBadge.style.color = 'rgba(255,255,255,0.65)';
+        dom.disconnectOAuthBtn.style.display = 'none';
+      }
+    }
+
+    function renderHistory() {
+      var items = state.history || [];
+      dom.historyCount.textContent = items.length + ' 条记录';
+      if (!items.length) {
+        dom.historyList.innerHTML = '<div style="font-size:12px;color:rgba(255,255,255,0.48);padding:12px 4px;">暂无扫描归档记录。启动原生扫描仪按下空格键扫描，或点击顶部「选 PDF 直传 Drive」。</div>';
+        return;
+      }
+      var frag = document.createDocumentFragment();
+      items.forEach(function (rec) {
+        var row = document.createElement('div');
+        row.className = 'hist-item';
+        var tagCls = rec.status === 'failed' ? 'tag-err' : (rec.status === 'uploaded_drive_api' ? 'tag-cloud' : 'tag-ok');
+        var tagTxt = rec.status === 'uploaded_drive_api' ? 'Google Drive 云端' : (rec.status === 'synced_drive_desktop' ? 'Drive 同步盘' : (rec.status === 'failed' ? '失败' : '本地保存'));
+        var timeStr = rec.timestamp ? new Date(rec.timestamp).toLocaleString('zh-CN') : '';
+        row.innerHTML =
+          '<div class="hist-main">' +
+            '<div class="hist-title">' +
+              '<span>' + escapeHtml(rec.fileName || '未命名.pdf') + '</span>' +
+              '<span class="' + tagCls + '">' + tagTxt + '</span>' +
+              '<span class="pill-mini">' + escapeHtml(rec.presetName || '') + '</span>' +
+            '</div>' +
+            '<div class="hist-sub">' + escapeHtml((rec.destinationPath || '') + (timeStr ? ' · ' + timeStr : '')) + '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:6px;">' +
+            (rec.localPath ? '<button type="button" class="sm" data-reveal="' + escapeHtml(rec.localPath) + '">Finder</button>' : '') +
+            (rec.remoteWebLink ? '<a href="' + escapeHtml(rec.remoteWebLink) + '" target="_blank" rel="noreferrer" style="text-decoration:none;"><button type="button" class="sm primary">打开 Drive</button></a>' : '') +
+          '</div>';
+        frag.appendChild(row);
+      });
+      dom.historyList.innerHTML = '';
+      dom.historyList.appendChild(frag);
+    }
+
+    async function refreshAll() {
+      try {
+        var results = await Promise.all([
+          window.JackYunDesktop.native.status(),
+          window.JackYunDesktop.drive.status()
+        ]);
+        state.nativeStatus = results[0];
+        state.config = results[1].config;
+        state.detectedDriveRoots = results[1].detectedDriveRoots || [];
+        state.history = results[1].history || [];
+        renderNative();
+        renderPresets();
+        renderDriveEngine();
+        renderHistory();
+      } catch (e) {
+        showNotice('同步状态失败：' + (e.message || String(e)), 'err');
+      }
+    }
+
+    function saveCurrentPreset(okMessage, flashBtn) {
+      var cur = activePreset();
+      if (!cur || !state.config) return Promise.resolve(false);
+      var draft = applyDraftToLocalState();
+      updatePresetCardInPlace(draft, true);
+      state.savingPreset = true;
+      setEditorDirty(false);
+      var presetsSnapshot = state.config.presets.slice();
+      var activeIdSnapshot = state.config.activePresetID;
+
+      return enqueuePersist(async function () {
+        try {
+          var res = await window.JackYunDesktop.drive.saveConfig({
+            presets: presetsSnapshot,
+            activePresetID: activeIdSnapshot
+          });
+          if (res.detectedDriveRoots) state.detectedDriveRoots = res.detectedDriveRoots;
+          state.savingPreset = false;
+          setEditorDirty(state.editorDirty);
+          var resolved = resolvePresetDestination(draft);
+          showNotice(okMessage || ('已保存「' + draft.name + '」→ ' + resolved.displayPath), 'ok');
+          if (flashBtn !== false) {
+            flashButtonSaved(dom.savePresetBtn, '保存配置', '已保存');
+          }
+          return true;
+        } catch (e) {
+          state.savingPreset = false;
+          setEditorDirty(true);
+          showNotice('保存配置失败：' + (e.message || String(e)), 'err');
+          return false;
+        }
+      });
+    }
+
+    // Zero-latency optimistic preset switch: updates highlight & editor in <1ms and sends ONE background request
+    function selectPreset(presetId) {
+      if (!state.config || !Array.isArray(state.config.presets)) return;
+      var prev = activePreset();
+      if (prev && prev.id === presetId) return;
+
+      var hadDirty = state.editorDirty;
+      if (hadDirty && prev) {
+        var savedPrev = applyDraftToLocalState();
+        updatePresetCardInPlace(savedPrev, false);
+      } else if (prev) {
+        updatePresetCardInPlace(prev, false);
+      }
+
+      var target = state.config.presets.find(function (p) { return p.id === presetId; });
+      if (!target) return;
+
+      state.config.activePresetID = target.id;
+      updatePresetCardInPlace(target, true);
+      loadEditorFromPreset(target);
+
+      var presetsSnapshot = hadDirty ? state.config.presets.slice() : null;
+      var targetId = target.id;
+      var targetName = target.name;
+
+      enqueuePersist(async function () {
+        try {
+          if (presetsSnapshot) {
+            await window.JackYunDesktop.drive.saveConfig({
+              presets: presetsSnapshot,
+              activePresetID: targetId
+            });
+          } else {
+            await window.JackYunDesktop.drive.selectPreset(targetId);
+          }
+          showNotice('已切换归档路径为「' + targetName + '」（已同步至原生扫描仪）', 'ok');
+        } catch (e) {
+          showNotice('切换路径失败：' + (e.message || String(e)), 'err');
+        }
+      });
+    }
+
+    function saveConfigPatch(patch, okMsg, rebuildPresetCards) {
+      return enqueuePersist(async function () {
+        try {
+          var res = await window.JackYunDesktop.drive.saveConfig(patch);
+          state.config = res.config;
+          if (res.detectedDriveRoots) state.detectedDriveRoots = res.detectedDriveRoots;
+          if (rebuildPresetCards) renderPresets();
+          else renderResolvedPreview();
+          renderDriveEngine();
+          if (okMsg) showNotice(okMsg, 'ok');
+          return true;
+        } catch (e) {
+          showNotice(e.message || String(e), 'err');
+          return false;
+        }
+      });
+    }
+
+    // Event delegation for preset cards & history rows (zero per-render handler rebinding)
+    dom.presetGrid.addEventListener('click', function (e) {
+      var card = e.target.closest('[data-preset-id]');
+      if (!card) return;
+      selectPreset(card.getAttribute('data-preset-id'));
+    });
+
+    dom.historyList.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-reveal]');
+      if (!btn) return;
+      window.JackYunDesktop.drive.revealFile(btn.getAttribute('data-reveal')).catch(function (err) {
+        showNotice(err.message || String(err), 'err');
+      });
+    });
+
+    // Wire preview action buttons ONCE at init
+    dom.revealResolvedDirBtn.addEventListener('click', async function () {
+      var dir = state.currentResolvedLocalDir;
+      if (!dir) return;
+      dom.revealResolvedDirBtn.disabled = true;
+      try {
+        await window.JackYunDesktop.drive.revealDir(dir);
+        showNotice('已在访达中打开：' + dir, 'ok');
+      } catch (e) {
+        showNotice('打开目录失败：' + (e.message || String(e)), 'err');
+      } finally {
+        dom.revealResolvedDirBtn.disabled = false;
+      }
+    });
+
+    dom.testWriteBtn.addEventListener('click', async function () {
+      var dir = state.currentResolvedLocalDir;
+      if (!dir) return;
+      dom.testWriteBtn.disabled = true;
+      dom.testWriteBtn.textContent = '检测中…';
+      try {
+        var r = await window.JackYunDesktop.drive.testWrite(dir);
+        showNotice('目录写入测试通过：' + (r.path || dir), 'ok');
+        flashButtonSaved(dom.testWriteBtn, '测试写入', '可写入');
+      } catch (e) {
+        dom.testWriteBtn.textContent = '测试写入';
+        showNotice('目录写入失败：' + (e.message || String(e)), 'err');
+      } finally {
+        dom.testWriteBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('launchScannerBtn').onclick = async function () {
+      if (state.editorDirty) await saveCurrentPreset('', false);
+      var cur = activePreset();
+      var args = [];
+      if (cur && cur.id) args.push('--preset', cur.id);
+      if (state.config && state.config.autoUploadAfterExport) args.push('--auto-upload');
+      showNotice('正在唤起 JackYun Scanner 原生 4K 扫描仪…', 'info');
+      try {
+        await window.JackYunDesktop.native.launch(args);
+        showNotice('已启动 JackYun Scanner（当前预设：' + (cur ? cur.name : '默认') + ' · 按空格即可快速扫描）', 'ok');
+        setTimeout(refreshAll, 700);
+      } catch (e) {
+        showNotice('启动失败：' + (e.message || String(e)), 'err');
+      }
+    };
+
+    dom.stopScannerBtn.onclick = async function () {
+      try {
+        await window.JackYunDesktop.native.stop();
+        showNotice('已退出 JackYun Scanner 原生进程', 'ok');
+        setTimeout(refreshAll, 500);
+      } catch (e) {
+        showNotice(e.message || String(e), 'err');
+      }
+    };
+
+    document.getElementById('refreshBtn').onclick = async function () {
+      await refreshAll();
+      showNotice('已刷新原生扫描仪与 Google Drive 配置', 'ok');
+    };
+
+    document.getElementById('uploadNowBtn').onclick = async function () {
+      try {
+        showNotice('正在打开文件选择器…', 'info');
+        var picked = await window.JackYunDesktop.drive.pickFile();
+        if (picked.cancelled || !picked.path) return;
+        var cur = activePreset();
+        showNotice('正在将 ' + picked.path.split('/').pop() + ' 归档至「' + (cur ? cur.name : 'Google Drive') + '」…', 'info');
+        var res = await window.JackYunDesktop.drive.uploadFile(picked.path, cur ? cur.id : undefined);
+        state.history = res.history || state.history;
+        renderHistory();
+        showNotice('归档完成：' + res.record.fileName + ' → ' + res.record.destinationPath, 'ok');
+      } catch (e) {
+        showNotice('上传失败：' + (e.message || String(e)), 'err');
+      }
+    };
+
+    dom.autoUploadToggle.onchange = function (e) {
+      var checked = e.target.checked;
+      if (state.config) state.config.autoUploadAfterExport = checked;
+      saveConfigPatch({ autoUploadAfterExport: checked }, checked ? '已开启扫描后自动上传 Google Drive' : '已关闭扫描后自动上传', false);
+    };
+
+    dom.savePresetBtn.onclick = function () {
+      saveCurrentPreset(null, true);
+    };
+
+    document.getElementById('addPresetBtn').onclick = function () {
+      if (!state.config) return;
+      if (state.editorDirty) applyDraftToLocalState();
+      var list = (state.config.presets || []).slice();
+      var idx = list.length + 1;
+      var newId = 'preset-custom-' + Date.now();
+      list.push({
+        id: newId,
+        name: '快捷目录 ' + idx,
+        hotkeyIndex: idx,
+        sfSymbol: 'folder',
+        kind: 'google_drive_desktop',
+        driveFolderPath: 'JackYun/未分类',
+        driveFolderID: '',
+        localFolderPath: ''
+      });
+      state.config.presets = list;
+      state.config.activePresetID = newId;
+      renderPresets();
+      saveConfigPatch({ presets: list, activePresetID: newId }, '已新增快捷路径「快捷目录 ' + idx + '」', false);
+    };
+
+    dom.deletePresetBtn.onclick = function () {
+      var cur = activePreset();
+      var list = (state.config && state.config.presets) || [];
+      if (!cur || list.length <= 1) return;
+      var next = list.filter(function (p) { return p.id !== cur.id; }).map(function (p, i) {
+        return Object.assign({}, p, { hotkeyIndex: i + 1 });
+      });
+      state.config.presets = next;
+      state.config.activePresetID = next[0].id;
+      renderPresets();
+      saveConfigPatch({ presets: next, activePresetID: next[0].id }, '已删除快捷路径「' + cur.name + '」', false);
+    };
+
+    dom.editDrivePath.addEventListener('input', function () {
+      var kind = dom.editKind.value;
+      var mountRoot = activeMountRoot();
+      if (kind === 'google_drive_desktop' && mountRoot) {
+        var rel = sanitizeSubpath(dom.editDrivePath.value);
+        dom.editLocalPath.value = rel ? (mountRoot + '/' + rel) : mountRoot;
+      } else if (kind === 'google_drive_desktop') {
+        dom.editLocalPath.value = '';
+      }
+      setEditorDirty(true);
+      schedulePreviewUpdate();
+    });
+
+    [dom.editName, dom.editKind, dom.editLocalPath].forEach(function (el) {
+      el.addEventListener(el === dom.editKind ? 'change' : 'input', function () {
+        setEditorDirty(true);
+        schedulePreviewUpdate();
+      });
+    });
+
+    [dom.editName, dom.editDrivePath, dom.editLocalPath].forEach(function (el) {
+      el.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveCurrentPreset(null, true);
+        }
+      });
+    });
+
+    dom.clearLocalPathBtn.onclick = function () {
+      dom.editLocalPath.value = '';
+      setEditorDirty(true);
+      renderResolvedPreview();
+      saveCurrentPreset('已恢复按 Google Drive 子路径自动拼接并保存', true);
+    };
+
+    document.getElementById('pickPresetFolderBtn').onclick = async function () {
+      var cur = activePreset();
+      if (!cur) return;
+      var btn = document.getElementById('pickPresetFolderBtn');
+      btn.disabled = true;
+      btn.textContent = '选择中…';
+      showNotice('正在打开系统目录选择器…', 'info');
+      try {
+        var startPath = dom.editLocalPath.value.trim() || activeMountRoot();
+        var picked = await window.JackYunDesktop.drive.pickFolder(startPath);
+        if (!picked.cancelled && picked.path) {
+          var draft = getEditorDraft();
+          var bound = bindPickedFolderToPreset(picked.path, draft);
+          state.config.presets = (state.config.presets || []).map(function (p) {
+            return p.id === cur.id ? bound : p;
+          });
+          updatePresetCardInPlace(bound, true);
+          loadEditorFromPreset(bound);
+          var ok = await saveConfigPatch({ presets: state.config.presets.slice() }, '已绑定并立即保存目录：' + bound.localFolderPath, false);
+          if (ok) flashButtonSaved(dom.savePresetBtn, '保存配置', '已保存');
+        } else {
+          showNotice('', 'info');
+        }
+      } catch (e) {
+        showNotice(e.message || String(e), 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '选取目录';
+      }
+    };
+
+    document.getElementById('pickDriveRootBtn').onclick = async function () {
+      var btn = document.getElementById('pickDriveRootBtn');
+      btn.disabled = true;
+      btn.textContent = '选择中…';
+      showNotice('正在打开系统目录选择器…', 'info');
+      try {
+        var picked = await window.JackYunDesktop.drive.pickFolder(dom.customDriveRoot.value.trim() || activeMountRoot());
+        if (!picked.cancelled && picked.path) {
+          dom.customDriveRoot.value = picked.path;
+          var ok = await saveConfigPatch({ customDriveMountRoot: picked.path }, '已绑定并保存 Google Drive 根目录：' + picked.path, true);
+          if (ok) flashButtonSaved(document.getElementById('saveDriveEngineBtn'), '保存引擎配置', '已保存');
+        } else {
+          showNotice('', 'info');
+        }
+      } catch (e) {
+        showNotice(e.message || String(e), 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '选取目录';
+      }
+    };
+
+    document.getElementById('saveDriveEngineBtn').onclick = async function () {
+      var btn = document.getElementById('saveDriveEngineBtn');
+      btn.disabled = true;
+      btn.textContent = '保存中…';
+      try {
+        var ok = await saveConfigPatch({
+          customDriveMountRoot: dom.customDriveRoot.value.trim(),
+          oauthClientID: dom.oauthClientId.value.trim(),
+          oauthClientSecret: dom.oauthClientSecret.value.trim()
+        }, '已保存 Google Drive 引擎配置', true);
+        if (ok) flashButtonSaved(btn, '保存引擎配置', '已保存');
+        else btn.textContent = '保存引擎配置';
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    document.getElementById('connectOAuthBtn').onclick = async function () {
+      var cid = dom.oauthClientId.value.trim();
+      var csec = dom.oauthClientSecret.value.trim();
+      if (!cid) {
+        showNotice('请先填写 Google OAuth Desktop Client ID', 'err');
+        return;
+      }
+      showNotice('已打开系统浏览器，请在浏览器中完成 Google Drive 授权…', 'info');
+      try {
+        var res = await window.JackYunDesktop.drive.startOAuth(cid, csec);
+        state.config = res.config;
+        renderDriveEngine();
+        showNotice('Google Drive API OAuth 2.0 授权成功！', 'ok');
+      } catch (e) {
+        showNotice(e.message || String(e), 'err');
+      }
+    };
+
+    dom.disconnectOAuthBtn.onclick = async function () {
+      try {
+        var res = await window.JackYunDesktop.drive.disconnectOAuth();
+        state.config = res.config;
+        renderDriveEngine();
+        showNotice('已断开 Google Drive API 授权', 'ok');
+      } catch (e) {
+        showNotice(e.message || String(e), 'err');
+      }
+    };
+
+    refreshAll();
+  </script>
+</body>
+</html>

@@ -2,9 +2,42 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.3`
+- **Current Desktop Version**: `v0.4.5`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-15
+- **Last Updated**: 2026-12-19
+
+## [v0.4.5] - 2026-12-19
+
+### 三端架构落地（Web Mode + Android Kotlin 工程）、plugins/ 注册表与 GitHub 插件更新引擎
+
+扩展 desktop-guard.cjs 支持 JACKYUN_WEB_MODE 与 /__desktop/v1/platform；新增 android/ Gradle 工程与离线 WebApp；新增 scripts/pack-plugins.mjs、src/plugin-registry.cjs 及前端 GitHub 插件市场面板；升级三端并行发布工作流。
+
+#### Added
+- plugins/ 与 scripts/pack-plugins.mjs：统一管理 12 款官方插件源码、manifest.json（含 platforms 与 SHA-256）及 plugins/registry.json。
+- src/plugin-registry.cjs & src/package-api.cjs：新增 GitHub 插件目录拉取、SemVer 更新检测、Release tar.gz + raw 逐文件 SHA-256 校验安装与一键全部更新接口。
+- src/web-server.cjs、scripts/build-web.mjs、web/*：新增跨平台 Web 版启动器、PWA Manifest、Dockerfile 与 docker-compose.yml。
+- android/*：新增完整 Android Kotlin + WebViewAssetLoader 双模式工程与离线移动工作台（CUE / 任务 / 笔记 / 专注 / AI / GitHub 插件）。
+- tests/plugin-registry.test.mjs & tests/web-edition.test.mjs：补齐 GitHub 插件系统与 Web 版安全认证自动化测试。
+
+#### Changed
+- src/desktop-guard.cjs：支持 JACKYUN_WEB_MODE=1、/__web_login 可选口令保护、/manifest.webmanifest 与 /__desktop/v1/platform 能力探测。
+- overlays/plugins-page.tsx & scripts/prepare-portal.mjs：新增「GitHub 插件市场」标签页与一键全部更新 UI，打包优先读取 plugins/。
+- README.md & .github/workflows/release-desktop.yml：全面重写说明文档，升级为 macOS + Web + Android + Plugins 统一发版工作流。
+
+#### Fixed
+- 修正 jackyun-scanner 插件清单中的硬编码应用路径为标准 /Applications/JackYun Scanner.app。
+
+## [v0.4.4] - 2026-12-17
+
+### Google Drive API 增强、原生插件宿主与桌面音乐 UI
+
+新增 native-plugin-host、desktop-music-studio 与插件规范，优化 Google Drive 同步与 Companion 扩展。
+
+#### Added
+- src/native-plugin-host.cjs、overlays/desktop-music-studio.tsx 与 PLUGIN_SPEC.md。
+
+#### Changed
+- src/google-drive-api.cjs 与 overlays/companion-extension/* 联动体验优化。
 
 ## [v0.4.3] - 2026-12-15
 

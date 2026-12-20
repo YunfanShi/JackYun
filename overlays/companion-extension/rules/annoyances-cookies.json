@@ -5,34 +5,6 @@
     "action": { "type": "block" },
     "condition": {
       "requestDomains": [
-        "cookielaw.org",
-        "cdn.cookielaw.org",
-        "onetrust.com",
-        "optanon.blob.core.windows.net",
-        "cookiebot.com",
-        "consent.cookiebot.com",
-        "consentcdn.cookiebot.com",
-        "trustarc.com",
-        "consent.trustarc.com",
-        "quantcast.mgr.consensu.org",
-        "didomi.io",
-        "sdk.privacy-center.org",
-        "osano.com",
-        "cmp.osano.com",
-        "cookieyes.com",
-        "cdn-cookieyes.com",
-        "usercentrics.eu",
-        "app.usercentrics.eu",
-        "termly.io",
-        "iubenda.com",
-        "cdn.iubenda.com",
-        "consensu.org",
-        "cookieinformation.com",
-        "cookiepro.com",
-        "evidon.com",
-        "ensighten.com",
-        "civicuk.com",
-        "complianz.io",
         "admiral.com",
         "getadmiral.com",
         "blockadblock.com",
@@ -40,17 +12,7 @@
         "adblockanalytics.com"
       ],
       "domainType": "thirdParty",
-      "resourceTypes": ["script", "sub_frame", "stylesheet", "xmlhttprequest", "other"]
-    }
-  },
-  {
-    "id": 302,
-    "priority": 1,
-    "action": { "type": "block" },
-    "condition": {
-      "regexFilter": "^https?://[^/]+/.*(?:cookie[-_]?(?:banner|consent|notice|law|policy)|onetrust|cookiebot|fuckadblock|blockadblock)\\.(?:js|css)",
-      "domainType": "thirdParty",
-      "resourceTypes": ["script", "stylesheet"]
+      "resourceTypes": ["script", "xmlhttprequest"]
     }
   },
   {
@@ -71,7 +33,7 @@
         "pushcrew.com"
       ],
       "domainType": "thirdParty",
-      "resourceTypes": ["script", "sub_frame", "xmlhttprequest"]
+      "resourceTypes": ["script", "xmlhttprequest"]
     }
   }
 ]

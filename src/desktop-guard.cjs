@@ -46,6 +46,7 @@ const { handleLyricsApi } = require('./lyrics-api.cjs');
 const { handleLocalMusicApi } = require('./local-music-api.cjs');
 const { handleSeiueApi, handleSeiueBridgeApi, startSeiueAutoSyncDaemon } = require('./seiue-api.cjs');
 const { handleAlertsApi } = require('./alerts-api.cjs');
+const { handleGoogleDriveApi } = require('./google-drive-api.cjs');
 const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
 const { readFileSync, existsSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
@@ -93,6 +94,8 @@ function loadDesktopReleasesManifest() {
 const desktopReleasesManifest = loadDesktopReleasesManifest();
 const resolvedDesktopVersion = desktopReleasesManifest.currentVersion || process.env.JACKYUN_DESKTOP_VERSION || '0.4.0';
 
+const isWebMode = process.env.JACKYUN_WEB_MODE === '1' || process.env.JACKYUN_WEB_MODE === 'true';
+const webPasscode = String(process.env.JACKYUN_WEB_PASSCODE || '').trim();
 const secret = process.env.JACKYUN_DESKTOP_SECRET;
 const port = Number(process.env.PORT);
 if (!/^[a-f0-9]{64}$/.test(secret || '') || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -100,10 +103,47 @@ if (!/^[a-f0-9]{64}$/.test(secret || '') || !Number.isInteger(port) || port < 1 
 }
 const host = `127.0.0.1:${port}`;
 const origin = `http://${host}`;
+const isAllowedHost = (reqHost) => (isWebMode ? Boolean(reqHost && !/[\r\n\s]/.test(reqHost)) : reqHost === host);
+const isAllowedOrigin = (reqOrigin, reqHost) => {
+  if (!reqOrigin) return true;
+  if (!isWebMode) return reqOrigin === origin;
+  try {
+    const parsed = new URL(reqOrigin);
+    return parsed.host === reqHost;
+  } catch {
+    return false;
+  }
+};
 const tokenMatches = (value) => {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) return false;
   return crypto.timingSafeEqual(Buffer.from(value, 'hex'), Buffer.from(secret, 'hex'));
 };
+function passcodeMatches(input) {
+  if (!webPasscode || typeof input !== 'string') return false;
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(webPasscode).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+function renderWebLoginPage(errorMsg = '') {
+  const escapedErr = errorMsg ? `<p style="color:#f87171;font-size:13px;margin:10px 0 0;">${errorMsg}</p>` : '';
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>JackYun Web · 访问验证</title><link rel="manifest" href="/manifest.webmanifest"/><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0a0c;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{width:min(380px,90vw);padding:28px;border-radius:18px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 60px rgba(0,0,0,.5)}h1{margin:0 0 8px;font-size:20px;font-weight:600}p.sub{margin:0 0 20px;font-size:13px;color:#a1a1aa}input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.35);color:#fff;font-size:14px;outline:none}button{margin-top:14px;width:100%;padding:12px;border-radius:10px;border:none;background:#f4f4f5;color:#0a0a0c;font-weight:600;font-size:14px;cursor:pointer}</style></head><body><form class="card" method="POST" action="/__web_login"><h1>JackYun Web</h1><p class="sub">当前实例已开启访问口令保护，请输入口令继续。</p><input type="password" name="passcode" placeholder="输入访问口令" autofocus required/><button type="submit">进入工作台</button>${escapedErr}</form></body></html>`;
+}
+function getWebManifestJson() {
+  for (const candidate of [join(__dirname, '..', 'web', 'manifest.webmanifest'), join(__dirname, 'manifest.webmanifest')]) {
+    try {
+      if (existsSync(candidate)) return readFileSync(candidate, 'utf8');
+    } catch {}
+  }
+  return JSON.stringify({
+    name: 'JackYun Web',
+    short_name: 'JackYun',
+    start_url: '/dashboard',
+    display: 'standalone',
+    background_color: '#0a0a0c',
+    theme_color: '#0a0a0c',
+    description: 'JackYun 本地优先学习与生产力工作台（Web 版）',
+  });
+}
 let cachedFocusBridgeToken = null;
 function getFocusBridgeToken() {
   if (cachedFocusBridgeToken) return cachedFocusBridgeToken;
@@ -145,8 +185,10 @@ const originalEmit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, ...args) {
   if (event === 'listening') {
     const address = this.address();
-    if (address && typeof address === 'object' && address.address === '127.0.0.1' && address.port === port) {
-      defaultFocusEngine.startDaemon();
+    if (address && typeof address === 'object' && address.port === port && (isWebMode || address.address === '127.0.0.1')) {
+      if (!isWebMode) {
+        defaultFocusEngine.startDaemon();
+      }
       const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
       if (dataDir) {
         startSeiueAutoSyncDaemon(dataDir);
@@ -596,7 +638,7 @@ http.Server.prototype.emit = function (event, ...args) {
   // The sandboxed plugin iframe has an opaque origin and cannot send our
   // SameSite session cookie. The SDK is static, contains no secrets, and only
   // communicates through the host's permission-checked message bridge.
-  if (url.pathname === '/__desktop/v1/sdk.js' && request.headers.host === host && request.method === 'GET') {
+  if (url.pathname === '/__desktop/v1/sdk.js' && isAllowedHost(request.headers.host) && request.method === 'GET') {
     response.writeHead(200, {
       'Content-Type': 'application/javascript; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -606,10 +648,19 @@ http.Server.prototype.emit = function (event, ...args) {
     return true;
   }
 
+  if (url.pathname === '/manifest.webmanifest' && isAllowedHost(request.headers.host) && request.method === 'GET') {
+    response.writeHead(200, {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    response.end(getWebManifestJson());
+    return true;
+  }
+
   // Static Next.js build chunks & shared scripts on exact local host contain zero user data.
   // Serving them without brittle SameSite cookie checks eliminates WKWebView ChunkLoadError / GlobalError crashes.
   if (
-    request.headers.host === host &&
+    isAllowedHost(request.headers.host) &&
     request.method === 'GET' &&
     (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/shared/'))
   ) {
@@ -617,17 +668,65 @@ http.Server.prototype.emit = function (event, ...args) {
   }
 
   // Allow /float/blocked to render cleanly when redirected from external browsers
-  if (url.pathname === '/float/blocked' && request.headers.host === host) {
+  if (url.pathname === '/float/blocked' && isAllowedHost(request.headers.host)) {
     return originalEmit.call(this, event, ...args);
   }
 
   if (
-    request.headers.host !== host ||
-    (request.headers.origin && request.headers.origin !== origin) ||
-    request.headers['sec-fetch-site'] === 'cross-site'
+    !isAllowedHost(request.headers.host) ||
+    !isAllowedOrigin(request.headers.origin, request.headers.host) ||
+    (!isWebMode && request.headers['sec-fetch-site'] === 'cross-site')
   ) {
     deny(response);
     return true;
+  }
+
+  if (isWebMode && url.pathname === '/__web_login') {
+    if (!webPasscode) {
+      response.writeHead(303, {
+        'Set-Cookie': `jackyun_desktop_session=${secret}; HttpOnly; SameSite=Lax; Path=/`,
+        Location: '/dashboard',
+      });
+      response.end();
+      return true;
+    }
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(renderWebLoginPage());
+      return true;
+    }
+    if (request.method === 'POST') {
+      const chunks = [];
+      let total = 0;
+      request.on('data', (c) => {
+        total += c.length;
+        if (total <= 4096) chunks.push(c);
+      });
+      request.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let submitted = '';
+        try {
+          const ct = String(request.headers['content-type'] || '');
+          if (ct.includes('application/json')) {
+            submitted = String(JSON.parse(raw || '{}').passcode || '');
+          } else {
+            submitted = String(new URLSearchParams(raw).get('passcode') || '');
+          }
+        } catch {}
+        if (passcodeMatches(submitted)) {
+          response.writeHead(303, {
+            'Set-Cookie': `jackyun_desktop_session=${secret}; HttpOnly; SameSite=Lax; Path=/`,
+            'Cache-Control': 'no-store',
+            Location: '/dashboard',
+          });
+          response.end();
+        } else {
+          response.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(renderWebLoginPage('口令错误，请重试'));
+        }
+      });
+      return true;
+    }
   }
 
   if (url.pathname === '/__desktop_bootstrap') {
@@ -651,9 +750,25 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   const cookies = (request.headers.cookie || '').split(';').map((cookie) => cookie.trim());
   const sessions = cookies.filter((cookie) => cookie.startsWith('jackyun_desktop_session='));
-  if (sessions.length !== 1 || !tokenMatches(sessions[0].slice('jackyun_desktop_session='.length))) {
-    deny(response);
-    return true;
+  const hasValidSession = sessions.length === 1 && tokenMatches(sessions[0].slice('jackyun_desktop_session='.length));
+  if (!hasValidSession) {
+    if (isWebMode) {
+      if (webPasscode) {
+        const acceptsHtml = String(request.headers.accept || '').includes('text/html');
+        if (request.method === 'GET' && acceptsHtml && !url.pathname.startsWith('/__desktop/')) {
+          response.writeHead(303, { Location: '/__web_login', 'Cache-Control': 'no-store' });
+          response.end();
+        } else {
+          response.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ error: 'Authentication required', loginUrl: '/__web_login' }));
+        }
+        return true;
+      }
+      response.setHeader('Set-Cookie', `jackyun_desktop_session=${secret}; HttpOnly; SameSite=Lax; Path=/`);
+    } else {
+      deny(response);
+      return true;
+    }
   }
 
   if (url.pathname.startsWith(inboxPrefix)) {
@@ -666,6 +781,30 @@ http.Server.prototype.emit = function (event, ...args) {
   // Versioned desktop capability bus (/ __desktop/v1/*) + legacy aliases
   if (url.pathname === '/__desktop/v1/health') {
     handleHealth(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/platform') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify({
+      result: {
+        platform: isWebMode ? 'web' : (process.platform === 'darwin' ? 'macos' : process.platform),
+        runtime: isWebMode ? 'web' : 'desktop',
+        version: resolvedDesktopVersion,
+        webMode: isWebMode,
+        passcodeProtected: Boolean(isWebMode && webPasscode),
+        capabilities: {
+          sqlite: true,
+          localAi: true,
+          plugins: true,
+          githubPluginStore: true,
+          notes: true,
+          googleDrive: true,
+          lanSync: true,
+          nativeWindows: !isWebMode,
+          focusDaemon: !isWebMode,
+        },
+      },
+    }));
     return true;
   }
   if (url.pathname === '/__desktop/v1/releases') {
@@ -874,6 +1013,10 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (url.pathname === '/__desktop/v1/storage') {
     handleUnifiedStorage(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/google-drive') {
+    handleGoogleDriveApi(request, response);
     return true;
   }
   if (url.pathname === '/__desktop/v1/packages' || url.pathname === '/__desktop/packages') {

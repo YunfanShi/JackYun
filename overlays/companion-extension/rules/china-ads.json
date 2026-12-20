@@ -43,7 +43,6 @@
         "pangle.io",
         "pangleglobal.com",
         "ad.toutiao.com",
-        "byteoversea.com",
         "dm.toutiao.com",
         "tunion-api.m.taobao.com",
         "s.click.taobao.com",
@@ -111,7 +110,7 @@
         "sugar.zhihu.com"
       ],
       "domainType": "thirdParty",
-      "resourceTypes": ["sub_frame", "script", "image", "stylesheet", "object", "xmlhttprequest", "ping", "media", "font", "websocket", "other"]
+      "resourceTypes": ["sub_frame", "script", "image", "object", "xmlhttprequest", "ping", "media", "other"]
     }
   },
   {

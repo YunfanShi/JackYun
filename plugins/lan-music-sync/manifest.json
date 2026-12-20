@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "lan-music-sync",
+  "name": "局域网同步音乐室",
+  "description": "基于 SDK 与 lan-sync 权限，向同 Wi-Fi 手机/平板广播毫秒同步音乐播放与进度。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage",
+    "lan-sync"
+  ],
+  "ui": {
+    "title": "局域网同步音乐室",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "graphic_eq",
+    "accent": "#c084fc",
+    "category": "lan"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "57c4a096b52af8bee2229f3621485acf0de90479a69853f6b4b06d13ea593969"
+  }
+}

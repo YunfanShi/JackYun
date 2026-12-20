@@ -30,7 +30,6 @@
     '[data-advertiser]',
     '[data-sponsored]',
     '[data-testid="ad"]',
-    '[data-testid="placementTracking"]',
     '.ad-banner',
     '.ad-slot',
     '.ad-unit',
@@ -60,7 +59,6 @@
     '[id^="kp_box_"]',
     '.mediav_ad',
     '.TopstoryItem--advertCard',
-    '.Pc-card-button',
     '.AdblockBanner',
     '.bili-dyn-item--ad',
     '.video-ad-creative-card',
@@ -68,23 +66,14 @@
     '.pop-live-small-mode',
   ];
 
-  // EasyList Cookie / Fanboy Annoyances selectors
+  // Non-blocking cookie banners only (never hide mandatory CMP consent dialogs
+  // that freeze scrolling or gate page rendering when not consented).
   const ANNOYANCE_SELECTORS = [
     '#onetrust-banner-sdk',
-    '#onetrust-consent-sdk',
-    '#CybotCookiebotDialog',
-    '.qc-cmp2-container',
-    '#truste-consent-track',
-    '.fc-consent-root',
     '.cc-window',
     '#cookie-law-info-bar',
     '.cookie-notice-container',
-    '#didomi-host',
     '.osano-cm-window',
-    '#usercentrics-root',
-    '[aria-label*="cookie" i][role="dialog"]',
-    '[id*="cookie-banner" i]',
-    '[class*="cookie-banner" i]',
   ];
 
   const VIDEO_SELECTORS = [
@@ -101,6 +90,20 @@
     '#player-ads',
   ];
 
+  // Critical auth / CAPTCHA / anti-bot hosts where cosmetic CSS & DOM touches must stay off
+  const COSMETIC_EXEMPT_HOSTS = [
+    'challenges.cloudflare.com',
+    'turnstile.cloudflare.com',
+    'arkoselabs.com',
+    'funcaptcha.com',
+    'hcaptcha.com',
+    'recaptcha.net',
+    'accounts.google.com',
+    'appleid.apple.com',
+    'login.microsoftonline.com',
+    'login.live.com',
+  ];
+
   function normalizeHost(value) {
     return String(value || '').toLowerCase().replace(/^www\./, '');
   }
@@ -109,7 +112,7 @@
     return allowlist.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
   }
 
-  function parseCustomCosmeticRules(rulesText, host) {
+  function parseCustomCosmeticRules(rulesText, host, { requireDomainScope = false } = {}) {
     const selectors = [];
     for (const rawLine of String(rulesText || '').split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -119,15 +122,18 @@
       const domainPart = line.slice(0, hashIdx).trim();
       const selector = line.slice(hashIdx + 2).trim();
       if (!selector || selector.startsWith('+js(')) continue;
+      if (/placementtracking/i.test(selector)) continue;
       if (!domainPart) {
-        selectors.push(selector);
+        if (!requireDomainScope) selectors.push(selector);
         continue;
       }
       const domains = domainPart.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
       const excluded = domains.some((d) => d.startsWith('~') && (host === d.slice(1) || host.endsWith(`.${d.slice(1)}`)));
       if (excluded) continue;
       const positives = domains.filter((d) => !d.startsWith('~'));
-      if (!positives.length || positives.some((d) => host === d || host.endsWith(`.${d}`))) {
+      if (!positives.length) {
+        if (!requireDomainScope) selectors.push(selector);
+      } else if (positives.some((d) => host === d || host.endsWith(`.${d}`))) {
         selectors.push(selector);
       }
     }
@@ -182,7 +188,7 @@
     for (const el of [html, body]) {
       if (!el) continue;
       const cls = String(el.className || '');
-      if (/cookie|consent|cmp-|onetrust|no-scroll|modal-open/i.test(cls)) {
+      if (/\b(?:onetrust-pc-dark-filter|didomi-popup-open|qc-cmp2-showing|cookie-consent-open|cmp-open)\b/i.test(cls)) {
         el.style.setProperty('overflow', 'auto', 'important');
       }
     }
@@ -432,6 +438,11 @@
   }
 
   const host = normalizeHost(location.hostname);
+  if (matchesAllowedHost(host, COSMETIC_EXEMPT_HOSTS)) {
+    window.postMessage({ type: 'JY_ADBLOCK_SCRIPTLETS_STATE', enabled: false }, '*');
+    return;
+  }
+
   Promise.all([
     chrome.storage.local.get(['adblock']).catch(() => ({})),
     chrome.runtime.sendMessage({ type: 'ADBLOCK_GET_SITE_STATE', hostname: host }).catch(() => null),
@@ -460,7 +471,7 @@
     if (config.cosmetic) {
       const customSelectors = [
         ...parseCustomCosmeticRules(config.customRules, host),
-        ...parseCustomCosmeticRules(config.subscribedRules, host),
+        ...parseCustomCosmeticRules(config.subscribedRules, host, { requireDomainScope: true }),
       ];
       const allSelectors = [
         ...CORE_SELECTORS,
@@ -476,17 +487,21 @@
       style.textContent = `${allSelectors.join(',')} { display: none !important; visibility: hidden !important; }`;
       (document.head || document.documentElement).append(style);
 
+      // Hide matched ad containers via CSS instead of element.remove() so React / Next.js
+      // SPAs (such as X.com) never crash with NotFoundError during virtual DOM reconciliation.
       const cleanDom = () => {
-        let removed = 0;
+        let hidden = 0;
         for (const element of document.querySelectorAll('aside, ins, iframe, [role="complementary"]')) {
+          if (!(element instanceof HTMLElement) || element.getAttribute('data-jy-ad-hidden') === '1') continue;
           const label = (element.getAttribute('aria-label') || element.getAttribute('title') || '').trim().toLowerCase();
           if (['广告', '推广', '赞助', 'advertisement', 'sponsored'].includes(label)) {
-            element.remove();
-            removed += 1;
+            element.style.setProperty('display', 'none', 'important');
+            element.setAttribute('data-jy-ad-hidden', '1');
+            hidden += 1;
           }
         }
         if (config.annoyances !== false) restoreCookieScrollLock();
-        if (removed > 0) reportHits(removed);
+        if (hidden > 0) reportHits(hidden);
       };
 
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', cleanDom, { once: true });

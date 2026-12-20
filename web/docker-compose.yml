@@ -1,0 +1,21 @@
+services:
+  jackyun-web:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    container_name: jackyun-web
+    restart: unless-stopped
+    ports:
+      - "45817:45817"
+    environment:
+      - PORT=45817
+      - HOSTNAME=0.0.0.0
+      - JACKYUN_WEB_MODE=1
+      - JACKYUN_DESKTOP_DATA_DIR=/data
+      # 可选：开启访问口令保护（留空则免密直连）
+      # - JACKYUN_WEB_PASSCODE=your-secret-passcode
+    volumes:
+      - jackyun_data:/data
+
+volumes:
+  jackyun_data:

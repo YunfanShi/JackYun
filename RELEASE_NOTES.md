@@ -2,8 +2,28 @@
 
 > 面向日常使用者的版本亮点记录，用通俗语言说明每次更新带来的实际改善。如需查看模块、接口与代码级变更，请查阅 [`CHANGELOG.md`](./CHANGELOG.md)。
 
-- **当前版本**：`v0.4.3`
-- **最近更新**：2026-12-15
+- **当前版本**：`v0.4.5`
+- **最近更新**：2026-12-19
+
+## v0.4.5 · 2026-12-19
+
+### macOS · Web · Android 三端齐发、独立插件目录与 GitHub 插件直连下载更新系统、全新 README
+
+JackYun 正式迈入三端时代：除 macOS 桌面端外，新增跨平台 Web 网页版（PWA / Docker / 局域网自托管）与原生 Android 客户端（离线工作台 + 服务器直连双模式）；将 12 款官方插件统一归档至独立 plugins/ 目录并上线 GitHub 插件市场，支持直接从 GitHub 一键下载、SHA-256 校验与批量更新；全面重写 README.md 并升级三端自动发版工作流。
+
+- **Web 网页版（PWA / Docker / 跨平台自托管）**：完整移植核心后端与前端工作台至跨平台浏览器模式，支持局域网与手机直连、可选访问口令保护（JACKYUN_WEB_PASSCODE）、PWA 独立窗口安装以及 Docker Compose 一键部署。
+- **Android 客户端（离线工作台 + 服务器直连双模式）**：全新 Kotlin 原生 Android 应用，内置 Obsidian 暗色毛玻璃离线工作台（CUE 记忆卡、任务、Markdown 笔记、番茄专注与白/粉噪音、AI 对话、GitHub 插件市场、JSON 备份），并支持一键连接局域网或自托管 JackYun Web 服务切换完整版。
+- **独立 plugins/ 目录与 GitHub 插件直连下载/更新系统**：12 款官方插件全部迁入顶级 plugins/ 文件夹并附带统一 registry.json；桌面端、Web 版与 Android 版均可直接从 GitHub 检查更新、下载安装与一键批量更新（优先 Release 归档并校验 SHA-256，自动降级 raw 逐文件校验）。
+- **全新重写 README.md 与三端自动化 CI 发版**：重写 README.md 全面介绍核心功能、三端对比矩阵、下载安装与插件体系；升级 GitHub Actions 工作流，打 tag 后并行构建并发布 macOS DMG、Web tar.gz、Android APK、插件归档与统一 SHA256SUMS.txt。
+
+## v0.4.4 · 2026-12-17
+
+### Google Drive 双向同步增强、桌面音乐工作室与原生插件宿主能力
+
+完善 Google Drive 双向同步与离线冲突恢复机制，新增桌面音乐工作室界面与原生插件宿主扩展，优化浏览器 Companion 联动体验。
+
+- **Google Drive 双引擎同步增强**：改进云端快照校验与本地变更合并流程，提升多设备数据同步可靠性。
+- **桌面音乐工作室与原生插件宿主**：新增桌面音乐工作室视图与原生插件宿主 API，并完善 PLUGIN_SPEC 规范文档。
 
 ## v0.4.3 · 2026-12-15
 

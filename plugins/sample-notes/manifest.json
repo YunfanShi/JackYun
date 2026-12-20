@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "sample-notes",
+  "name": "桌面随手记",
+  "description": "轻量级本地笔记工作台，支持关键字搜索与独立 SQLite 沙箱存储，可一键升级与回退。",
+  "version": "1.1.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web",
+    "android"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage"
+  ],
+  "ui": {
+    "title": "桌面随手记",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "edit_note",
+    "accent": "#60a5fa",
+    "category": "study"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "0322e7e48a1442e1cad00c4692e8bd03cf28fc18cf84fe780d04a15ef94df7c4"
+  }
+}

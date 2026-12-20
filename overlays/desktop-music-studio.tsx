@@ -10,8 +10,29 @@ type RepeatMode = 'list' | 'one' | 'shuffle';
 type LyricSize = 'sm' | 'md' | 'lg';
 type LyricAlign = 'left' | 'center';
 type LyricProviderPref = 'auto' | 'kugou' | 'netease' | 'lrclib';
-type LibraryDrawerTab = 'history' | 'favorites' | 'local';
+type LibraryDrawerTab = 'history' | 'favorites' | 'queue' | 'local' | 'stats';
 type LocalFilter = 'all' | 'frequent' | 'instrumental' | 'unfinished';
+type VisualizerMode = 'bars' | 'wave' | 'radial';
+type ReverbPreset = 'off' | 'studio' | 'hall' | 'cathedral';
+
+interface CustomPlaylist {
+  id: string;
+  name: string;
+  trackIds: string[];
+  createdAt: number;
+}
+
+interface TrackBookmark {
+  id: string;
+  timeSec: number;
+  label: string;
+}
+
+interface ListeningStats {
+  totalSeconds: number;
+  totalPlays: number;
+  trackPlays: Record<string, { title: string; artist: string; count: number }>;
+}
 
 interface TrackRecord {
   key: string;
@@ -29,6 +50,20 @@ interface SoundscapeLevels {
   brown: number;
   pink: number;
   gamma40: number;
+}
+
+function createReverbImpulseBuffer(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const length = Math.max(1, Math.floor(rate * durationSec));
+  const impulse = ctx.createBuffer(2, length, rate);
+  for (let ch = 0; ch < 2; ch += 1) {
+    const channelData = impulse.getChannelData(ch);
+    for (let i = 0; i < length; i += 1) {
+      const env = Math.pow(1 - i / length, decay);
+      channelData[i] = (Math.random() * 2 - 1) * env;
+    }
+  }
+  return impulse;
 }
 
 const EQ_BANDS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -144,6 +179,13 @@ function extractPaletteFromImage(url: string): Promise<[string, string, string]>
   });
 }
 
+function tokenizeLyricLine(text: string): string[] {
+  if (!text) return [];
+  // Split into CJK characters (keeping trailing punctuation attached) and Latin/number words
+  const raw = text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af][\u3000-\u303f\uff01-\uff0f\uff1a-\uff20,.!?;:]*|\S+\s*/g);
+  return raw && raw.length > 0 ? raw : [text];
+}
+
 export default function DesktopMusicStudio({
   initialTab = 'now-playing',
 }: {
@@ -170,7 +212,9 @@ export default function DesktopMusicStudio({
   const lastArtworkKeyRef = useRef('');
 
   const [showTranslation, setShowTranslation] = useState(true);
-  const [lyricAlign, setLyricAlign] = useState<LyricAlign>('left');
+  const [lyricAlign, setLyricAlign] = useState<LyricAlign>('center');
+  const [userScrollingLyrics, setUserScrollingLyrics] = useState(false);
+  const [stageSmoothTime, setStageSmoothTime] = useState(0);
   const [lyricProviderPref, setLyricProviderPref] = useState<LyricProviderPref>('auto');
   const [offsetMs, setOffsetMs] = useState(0);
   const [trackOffsets, setTrackOffsets] = useState<Record<string, number>>({});
@@ -216,6 +260,24 @@ export default function DesktopMusicStudio({
   const [eqGains, setEqGains] = useState<number[]>(() => [...EQ_PRESETS.flat.gains]);
   const [loudnessNorm, setLoudnessNorm] = useState<boolean>(true);
   const [crossfadeSec, setCrossfadeSec] = useState<number>(2);
+  const [vocalRemover, setVocalRemover] = useState<boolean>(false);
+  const [reverbPreset, setReverbPreset] = useState<ReverbPreset>('off');
+  const [spatial8D, setSpatial8D] = useState<boolean>(false);
+  const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars');
+
+  // Custom Playlists, Up-Next Play Queue, Timestamp Bookmarks & Listening Stats
+  const [customPlaylists, setCustomPlaylists] = useState<CustomPlaylist[]>([]);
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
+  const [showNewPlaylistInput, setShowNewPlaylistInput] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(null);
+  const [playQueue, setPlayQueue] = useState<string[]>([]);
+  const [bookmarksByTrack, setBookmarksByTrack] = useState<Record<string, TrackBookmark[]>>({});
+  const [listeningStats, setListeningStats] = useState<ListeningStats>({
+    totalSeconds: 0,
+    totalPlays: 0,
+    trackPlays: {},
+  });
 
   const localAudioRef = useRef<HTMLAudioElement | null>(null);
   const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -224,6 +286,13 @@ export default function DesktopMusicStudio({
   const eqFiltersRef = useRef<BiquadFilterNode[]>([]);
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
+  const dryVocalGainRef = useRef<GainNode | null>(null);
+  const cancelVocalGainRef = useRef<GainNode | null>(null);
+  const reverbConvolverRef = useRef<ConvolverNode | null>(null);
+  const reverbDryGainRef = useRef<GainNode | null>(null);
+  const reverbWetGainRef = useRef<GainNode | null>(null);
+  const spatialPannerRef = useRef<StereoPannerNode | null>(null);
+  const spatialLfoGainRef = useRef<GainNode | null>(null);
   const audioSourceConnectedRef = useRef(false);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -238,7 +307,16 @@ export default function DesktopMusicStudio({
   });
   const anySoundscapeOn = soundscape.rain > 0 || soundscape.brown > 0 || soundscape.pink > 0 || soundscape.gamma40 > 0;
 
-  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+  const fluidBgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lyricsStageRef = useRef<HTMLDivElement | null>(null);
+  const lyricItemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lyricPhysicsRef = useRef<Array<{ y: number; vy: number; s: number; vs: number; delayUntil: number; initialized: boolean }>>([]);
+  const manualOffsetTargetRef = useRef<number>(0);
+  const manualOffsetCurRef = useRef<number>(0);
+  const manualOffsetVelRef = useRef<number>(0);
+  const prevActiveIdxRef = useRef<number>(-999);
+  const touchLastYRef = useRef<number | null>(null);
+  const lyricManualTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToastMsg = useCallback((msg: string) => {
     setToast(msg);
@@ -340,23 +418,57 @@ export default function DesktopMusicStudio({
     })();
   }, []);
 
-  // Load persisted EQ / audio prefs
+  // Load persisted EQ / audio prefs, playlists, bookmarks & listening stats
   useEffect(() => {
     try {
       const raw = localStorage.getItem('jackyun_music_audio_prefs_v1');
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        eqPreset?: string;
-        eqGains?: number[];
-        loudnessNorm?: boolean;
-        crossfadeSec?: number;
-        lyricSize?: LyricSize;
-      };
-      if (typeof parsed.eqPreset === 'string') setEqPreset(parsed.eqPreset);
-      if (Array.isArray(parsed.eqGains) && parsed.eqGains.length === 10) setEqGains(parsed.eqGains);
-      if (typeof parsed.loudnessNorm === 'boolean') setLoudnessNorm(parsed.loudnessNorm);
-      if (typeof parsed.crossfadeSec === 'number') setCrossfadeSec(parsed.crossfadeSec);
-      if (parsed.lyricSize === 'sm' || parsed.lyricSize === 'md' || parsed.lyricSize === 'lg') setLyricSize(parsed.lyricSize);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          eqPreset?: string;
+          eqGains?: number[];
+          loudnessNorm?: boolean;
+          crossfadeSec?: number;
+          lyricSize?: LyricSize;
+          lyricAlign?: LyricAlign;
+          vocalRemover?: boolean;
+          reverbPreset?: ReverbPreset;
+          spatial8D?: boolean;
+          visualizerMode?: VisualizerMode;
+        };
+        if (typeof parsed.eqPreset === 'string') setEqPreset(parsed.eqPreset);
+        if (Array.isArray(parsed.eqGains) && parsed.eqGains.length === 10) setEqGains(parsed.eqGains);
+        if (typeof parsed.loudnessNorm === 'boolean') setLoudnessNorm(parsed.loudnessNorm);
+        if (typeof parsed.crossfadeSec === 'number') setCrossfadeSec(parsed.crossfadeSec);
+        if (parsed.lyricSize === 'sm' || parsed.lyricSize === 'md' || parsed.lyricSize === 'lg') setLyricSize(parsed.lyricSize);
+        if (parsed.lyricAlign === 'left' || parsed.lyricAlign === 'center') setLyricAlign(parsed.lyricAlign);
+        if (typeof parsed.vocalRemover === 'boolean') setVocalRemover(parsed.vocalRemover);
+        if (parsed.reverbPreset === 'off' || parsed.reverbPreset === 'studio' || parsed.reverbPreset === 'hall' || parsed.reverbPreset === 'cathedral') {
+          setReverbPreset(parsed.reverbPreset);
+        }
+        if (typeof parsed.spatial8D === 'boolean') setSpatial8D(parsed.spatial8D);
+        if (parsed.visualizerMode === 'bars' || parsed.visualizerMode === 'wave' || parsed.visualizerMode === 'radial') {
+          setVisualizerMode(parsed.visualizerMode);
+        }
+      }
+      const rawPl = localStorage.getItem('jackyun_music_playlists_v1');
+      if (rawPl) {
+        const pl = JSON.parse(rawPl);
+        if (Array.isArray(pl)) setCustomPlaylists(pl);
+      }
+      const rawBm = localStorage.getItem('jackyun_music_bookmarks_v1');
+      if (rawBm) {
+        const bm = JSON.parse(rawBm);
+        if (bm && typeof bm === 'object') setBookmarksByTrack(bm);
+      }
+      const rawStats = localStorage.getItem('jackyun_music_stats_v1');
+      if (rawStats) {
+        const st = JSON.parse(rawStats) as Partial<ListeningStats>;
+        setListeningStats({
+          totalSeconds: typeof st.totalSeconds === 'number' ? st.totalSeconds : 0,
+          totalPlays: typeof st.totalPlays === 'number' ? st.totalPlays : 0,
+          trackPlays: st.trackPlays && typeof st.trackPlays === 'object' ? st.trackPlays : {},
+        });
+      }
     } catch {
       // ignore
     }
@@ -366,12 +478,46 @@ export default function DesktopMusicStudio({
     try {
       localStorage.setItem(
         'jackyun_music_audio_prefs_v1',
-        JSON.stringify({ eqPreset, eqGains, loudnessNorm, crossfadeSec, lyricSize }),
+        JSON.stringify({ eqPreset, eqGains, loudnessNorm, crossfadeSec, lyricSize, lyricAlign, vocalRemover, reverbPreset, spatial8D, visualizerMode }),
       );
     } catch {
       // ignore
     }
-  }, [eqPreset, eqGains, loudnessNorm, crossfadeSec, lyricSize]);
+  }, [eqPreset, eqGains, loudnessNorm, crossfadeSec, lyricSize, lyricAlign, vocalRemover, reverbPreset, spatial8D, visualizerMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('jackyun_music_playlists_v1', JSON.stringify(customPlaylists));
+    } catch {
+      // ignore
+    }
+  }, [customPlaylists]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('jackyun_music_bookmarks_v1', JSON.stringify(bookmarksByTrack));
+    } catch {
+      // ignore
+    }
+  }, [bookmarksByTrack]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('jackyun_music_stats_v1', JSON.stringify(listeningStats));
+    } catch {
+      // ignore
+    }
+  }, [listeningStats]);
+
+  // Listening time tracker (increments every 5s while actively playing)
+  useEffect(() => {
+    const isPlayingNow = localPlaying || Boolean(snapshot?.playing);
+    if (!isPlayingNow) return;
+    const id = window.setInterval(() => {
+      setListeningStats((prev) => ({ ...prev, totalSeconds: prev.totalSeconds + 5 }));
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [localPlaying, snapshot?.playing]);
 
   // Sleep timer auto-pause (timed with 5s local fade-out)
   useEffect(() => {
@@ -438,10 +584,7 @@ export default function DesktopMusicStudio({
     return { elapsedSec, durationSec: dur, activeIndex, lines };
   }, [snapshot, tickNow, fetchedAt, offsetMs]);
 
-  useEffect(() => {
-    if (view !== 'now-playing') return;
-    activeLyricRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [live.activeIndex, view]);
+  // Scrolling is handled by the unified 60fps damped spring physics engine below.
 
   const sendControl = useCallback(async (command: 'prev' | 'playpause' | 'next') => {
     if (cmdBusy) return;
@@ -886,7 +1029,50 @@ export default function DesktopMusicStudio({
     }
   }, [loudnessNorm]);
 
-  // Real-time Web Audio 10-Band EQ + Compressor + Gain + Spectrum Visualizer for local audio
+  // Sync Vocal Remover (Mid-Side L-R cancel), Reverb (Studio/Hall/Cathedral), and 8D Spatial Pan
+  useEffect(() => {
+    const dry = dryVocalGainRef.current;
+    const cancel = cancelVocalGainRef.current;
+    const ctx = audioCtxRef.current;
+    if (!dry || !cancel || !ctx) return;
+    dry.gain.setTargetAtTime(vocalRemover ? 0 : 1, ctx.currentTime, 0.04);
+    cancel.gain.setTargetAtTime(vocalRemover ? 1.15 : 0, ctx.currentTime, 0.04);
+  }, [vocalRemover]);
+
+  useEffect(() => {
+    const conv = reverbConvolverRef.current;
+    const dry = reverbDryGainRef.current;
+    const wet = reverbWetGainRef.current;
+    const ctx = audioCtxRef.current;
+    if (!conv || !dry || !wet || !ctx) return;
+    if (reverbPreset === 'off') {
+      dry.gain.setTargetAtTime(1, ctx.currentTime, 0.05);
+      wet.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+      return;
+    }
+    const cfg =
+      reverbPreset === 'studio'
+        ? { dur: 0.9, decay: 3.4, wet: 0.24 }
+        : reverbPreset === 'hall'
+          ? { dur: 2.1, decay: 2.4, wet: 0.36 }
+          : { dur: 3.6, decay: 1.7, wet: 0.46 };
+    conv.buffer = createReverbImpulseBuffer(ctx, cfg.dur, cfg.decay);
+    dry.gain.setTargetAtTime(1 - cfg.wet * 0.45, ctx.currentTime, 0.05);
+    wet.gain.setTargetAtTime(cfg.wet, ctx.currentTime, 0.05);
+  }, [reverbPreset]);
+
+  useEffect(() => {
+    const lfoGain = spatialLfoGainRef.current;
+    const panner = spatialPannerRef.current;
+    const ctx = audioCtxRef.current;
+    if (!lfoGain || !panner || !ctx) return;
+    lfoGain.gain.setTargetAtTime(spatial8D ? 0.85 : 0, ctx.currentTime, 0.08);
+    if (!spatial8D) {
+      panner.pan.setTargetAtTime(0, ctx.currentTime, 0.08);
+    }
+  }, [spatial8D]);
+
+  // Real-time Web Audio 10-Band EQ + Vocal Remover + Reverb + 8D Spatial + Compressor + 3-Mode Visualizer
   useEffect(() => {
     if (view !== 'local' || !localPlaying) return;
     const audioEl = localAudioRef.current;
@@ -905,26 +1091,84 @@ export default function DesktopMusicStudio({
           f.gain.value = eqGains[idx] ?? 0;
           return f;
         });
+
+        let eqOut: AudioNode = src;
+        for (const f of filters) {
+          eqOut.connect(f);
+          eqOut = f;
+        }
+
+        // Stage 2: Vocal Remover (Mid-Side L-R cancellation) parallel to Dry bypass
+        const dryVocal = ctx.createGain();
+        dryVocal.gain.value = vocalRemover ? 0 : 1;
+        const cancelVocal = ctx.createGain();
+        cancelVocal.gain.value = vocalRemover ? 1.15 : 0;
+        const splitter = ctx.createChannelSplitter(2);
+        const invertR = ctx.createGain();
+        invertR.gain.value = -1;
+        const vocalDiffSum = ctx.createGain();
+        vocalDiffSum.gain.value = 0.7;
+        const vocalMix = ctx.createGain();
+
+        eqOut.connect(dryVocal);
+        dryVocal.connect(vocalMix);
+        eqOut.connect(splitter);
+        splitter.connect(vocalDiffSum, 0);
+        splitter.connect(invertR, 1);
+        invertR.connect(vocalDiffSum);
+        vocalDiffSum.connect(cancelVocal);
+        cancelVocal.connect(vocalMix);
+
+        // Stage 3: Procedural Stereo Reverb (ConvolverNode)
+        const convolver = ctx.createConvolver();
+        convolver.buffer = createReverbImpulseBuffer(ctx, 1.4, 2.6);
+        const revDry = ctx.createGain();
+        revDry.gain.value = reverbPreset === 'off' ? 1 : 0.85;
+        const revWet = ctx.createGain();
+        revWet.gain.value = reverbPreset === 'off' ? 0 : 0.32;
+        const revMix = ctx.createGain();
+        vocalMix.connect(revDry);
+        revDry.connect(revMix);
+        vocalMix.connect(convolver);
+        convolver.connect(revWet);
+        revWet.connect(revMix);
+
+        // Stage 4: 8D Spatial Auto-Pan (StereoPannerNode + slow LFO)
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = 0;
+        const lfo = ctx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = 0.14;
+        const lfoGain = ctx.createGain();
+        lfoGain.gain.value = spatial8D ? 0.85 : 0;
+        lfo.connect(lfoGain);
+        lfoGain.connect(panner.pan);
+        lfo.start();
+
+        // Stage 5: Loudness Compressor -> Master Gain -> Analyser -> Output
         const comp = ctx.createDynamicsCompressor();
         comp.threshold.value = loudnessNorm ? -18 : 0;
         comp.ratio.value = loudnessNorm ? 4 : 1;
         const masterGain = ctx.createGain();
         masterGain.gain.value = 1;
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 64;
+        analyser.fftSize = 128;
 
-        let node: AudioNode = src;
-        for (const f of filters) {
-          node.connect(f);
-          node = f;
-        }
-        node.connect(comp);
+        revMix.connect(panner);
+        panner.connect(comp);
         comp.connect(masterGain);
         masterGain.connect(analyser);
         analyser.connect(ctx.destination);
 
         audioCtxRef.current = ctx;
         eqFiltersRef.current = filters;
+        dryVocalGainRef.current = dryVocal;
+        cancelVocalGainRef.current = cancelVocal;
+        reverbConvolverRef.current = convolver;
+        reverbDryGainRef.current = revDry;
+        reverbWetGainRef.current = revWet;
+        spatialPannerRef.current = panner;
+        spatialLfoGainRef.current = lfoGain;
         compressorRef.current = comp;
         masterGainRef.current = masterGain;
         audioAnalyserRef.current = analyser;
@@ -939,25 +1183,75 @@ export default function DesktopMusicStudio({
     const analyser = audioAnalyserRef.current;
     const ctx2d = canvas.getContext('2d');
     if (!analyser || !ctx2d) return;
-    const dataArr = new Uint8Array(analyser.frequencyBinCount);
+    const freqArr = new Uint8Array(analyser.frequencyBinCount);
+    const waveArr = new Uint8Array(analyser.fftSize);
     let rafId = 0;
     const draw = () => {
       rafId = window.requestAnimationFrame(draw);
-      analyser.getByteFrequencyData(dataArr);
       const w = canvas.width;
       const h = canvas.height;
       ctx2d.clearRect(0, 0, w, h);
-      const bars = 28;
+
+      if (visualizerMode === 'wave') {
+        analyser.getByteTimeDomainData(waveArr);
+        const grad = ctx2d.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0, 'rgba(56,189,248,0.85)');
+        grad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+        grad.addColorStop(1, 'rgba(244,63,94,0.85)');
+        ctx2d.strokeStyle = grad;
+        ctx2d.lineWidth = 2.4;
+        ctx2d.beginPath();
+        const slice = w / Math.max(1, waveArr.length - 1);
+        for (let i = 0; i < waveArr.length; i += 1) {
+          const v = (waveArr[i] - 128) / 128;
+          const x = i * slice;
+          const y = h * 0.5 + v * h * 0.44;
+          if (i === 0) ctx2d.moveTo(x, y);
+          else ctx2d.lineTo(x, y);
+        }
+        ctx2d.stroke();
+        return;
+      }
+
+      analyser.getByteFrequencyData(freqArr);
+
+      if (visualizerMode === 'radial') {
+        const cx = w * 0.5;
+        const cy = h * 0.5;
+        const baseR = Math.min(w, h) * 0.2;
+        const spokes = 40;
+        for (let i = 0; i < spokes; i += 1) {
+          const val = freqArr[i % freqArr.length] / 255;
+          const angle = (i / spokes) * Math.PI * 2 - Math.PI / 2;
+          const len = baseR + val * Math.min(w, h) * 0.28;
+          const x1 = cx + Math.cos(angle) * baseR;
+          const y1 = cy + Math.sin(angle) * baseR;
+          const x2 = cx + Math.cos(angle) * len;
+          const y2 = cy + Math.sin(angle) * len;
+          ctx2d.strokeStyle = i % 2 === 0 ? 'rgba(56,189,248,0.88)' : 'rgba(244,63,94,0.85)';
+          ctx2d.lineWidth = 2.2;
+          ctx2d.lineCap = 'round';
+          ctx2d.beginPath();
+          ctx2d.moveTo(x1, y1);
+          ctx2d.lineTo(x2, y2);
+          ctx2d.stroke();
+        }
+        return;
+      }
+
+      // Default 'bars' mode
+      const bars = 32;
       const gap = 4;
       const barW = (w - gap * (bars - 1)) / bars;
       for (let i = 0; i < bars; i += 1) {
-        const val = dataArr[i] / 255;
+        const val = freqArr[i % freqArr.length] / 255;
         const barH = Math.max(4, val * h * 0.92);
         const x = i * (barW + gap);
         const y = h - barH;
         const grad = ctx2d.createLinearGradient(x, y, x, h);
         grad.addColorStop(0, 'rgba(255,255,255,0.92)');
-        grad.addColorStop(1, 'rgba(244,63,94,0.45)');
+        grad.addColorStop(0.55, 'rgba(56,189,248,0.78)');
+        grad.addColorStop(1, 'rgba(244,63,94,0.48)');
         ctx2d.fillStyle = grad;
         ctx2d.beginPath();
         ctx2d.roundRect(x, y, barW, barH, 4);
@@ -966,7 +1260,7 @@ export default function DesktopMusicStudio({
     };
     draw();
     return () => window.cancelAnimationFrame(rafId);
-  }, [view, localPlaying, eqGains, loudnessNorm]);
+  }, [view, localPlaying, eqGains, loudnessNorm, vocalRemover, reverbPreset, spatial8D, visualizerMode]);
 
   const selectLocalTrack = useCallback((nextId: string) => {
     if (crossfadeSec > 0 && masterGainRef.current && audioCtxRef.current && localPlaying && nextId !== activeLocalId) {
@@ -985,9 +1279,28 @@ export default function DesktopMusicStudio({
     } else {
       setActiveLocalId(nextId);
     }
-    setLocalTracks((prev) =>
-      prev.map((t) => (t.id === nextId ? { ...t, playCount: t.playCount + 1 } : t)),
-    );
+    setLocalTracks((prev) => {
+      const target = prev.find((t) => t.id === nextId);
+      if (target) {
+        const key = `local::${target.id}`;
+        setListeningStats((st) => {
+          const prevEntry = st.trackPlays[key];
+          return {
+            ...st,
+            totalPlays: st.totalPlays + 1,
+            trackPlays: {
+              ...st.trackPlays,
+              [key]: {
+                title: target.name,
+                artist: target.artist || target.folder || '',
+                count: (prevEntry?.count || 0) + 1,
+              },
+            },
+          };
+        });
+      }
+      return prev.map((t) => (t.id === nextId ? { ...t, playCount: t.playCount + 1 } : t));
+    });
   }, [crossfadeSec, localPlaying, activeLocalId]);
 
   const handleLocalFiles = (files: FileList | null) => {
@@ -1022,32 +1335,94 @@ export default function DesktopMusicStudio({
       showToastMsg(isEn ? 'Track finished · Sleep paused' : '本首已播完 · 已自动暂停');
       return;
     }
+    // Up-Next Play Queue takes priority before normal list/shuffle order
+    if (playQueue.length > 0) {
+      const [nextQueuedId, ...rest] = playQueue;
+      setPlayQueue(rest);
+      if (localTracks.some((t) => t.id === nextQueuedId)) {
+        selectLocalTrack(nextQueuedId);
+        return;
+      }
+    }
     if (localTracks.length === 0) return;
-    const idx = localTracks.findIndex((t) => t.id === activeLocalId);
+    const pool = activePlaylistId
+      ? localTracks.filter((t) => customPlaylists.find((p) => p.id === activePlaylistId)?.trackIds.includes(t.id))
+      : localTracks;
+    const list = pool.length > 0 ? pool : localTracks;
+    const idx = list.findIndex((t) => t.id === activeLocalId);
     if (repeatMode === 'one' && localAudioRef.current) {
       localAudioRef.current.currentTime = 0;
       void localAudioRef.current.play();
       return;
     }
     if (repeatMode === 'shuffle') {
-      const next = localTracks[Math.floor(Math.random() * localTracks.length)];
+      const next = list[Math.floor(Math.random() * list.length)];
       if (next) selectLocalTrack(next.id);
       return;
     }
-    const next = localTracks[(idx + 1) % localTracks.length];
+    const next = list[(idx + 1) % list.length];
     if (next) selectLocalTrack(next.id);
   };
 
+  const enqueueNext = useCallback((trackId: string, name?: string) => {
+    setPlayQueue((prev) => [trackId, ...prev.filter((id) => id !== trackId)]);
+    showToastMsg(isEn ? `Playing next: ${name || 'Track'}` : `已设为下一首播放：${name || '曲目'}`);
+  }, [isEn, showToastMsg]);
+
+  const enqueueEnd = useCallback((trackId: string, name?: string) => {
+    setPlayQueue((prev) => (prev.includes(trackId) ? prev : [...prev, trackId]));
+    showToastMsg(isEn ? `Added to queue: ${name || 'Track'}` : `已加入待播队列：${name || '曲目'}`);
+  }, [isEn, showToastMsg]);
+
+  const createCustomPlaylist = useCallback((rawName: string) => {
+    const name = rawName.trim();
+    if (!name) return;
+    const pl: CustomPlaylist = {
+      id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      trackIds: [],
+      createdAt: Date.now(),
+    };
+    setCustomPlaylists((prev) => [...prev, pl]);
+    setActivePlaylistId(pl.id);
+    setNewPlaylistName('');
+    setShowNewPlaylistInput(false);
+    showToastMsg(isEn ? `Created playlist "${name}"` : `已新建歌单「${name}」`);
+  }, [isEn, showToastMsg]);
+
+  const toggleTrackInPlaylist = useCallback((playlistId: string, trackId: string) => {
+    setCustomPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const exists = pl.trackIds.includes(trackId);
+        return {
+          ...pl,
+          trackIds: exists ? pl.trackIds.filter((id) => id !== trackId) : [...pl.trackIds, trackId],
+        };
+      }),
+    );
+  }, []);
+
+  const deleteCustomPlaylist = useCallback((playlistId: string) => {
+    setCustomPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+    setActivePlaylistId((cur) => (cur === playlistId ? null : cur));
+    showToastMsg(isEn ? 'Deleted playlist' : '已删除歌单');
+  }, [isEn, showToastMsg]);
+
   const filteredLocalTracks = useMemo(() => {
     const q = localSearch.trim().toLowerCase();
+    const activePl = activePlaylistId ? customPlaylists.find((p) => p.id === activePlaylistId) : null;
     return localTracks.filter((t) => {
-      if (q && !t.name.toLowerCase().includes(q) && !(t.folder || '').toLowerCase().includes(q)) return false;
-      if (localFilter === 'frequent') return t.playCount > 0;
-      if (localFilter === 'instrumental') return /piano|lofi|lo-fi|ambient|study|ost|纯音乐|轻音乐|钢琴|伴奏|instrumental/i.test(t.name);
-      if (localFilter === 'unfinished') return t.lastPositionSec > 10 && t.durationSec > 0 && t.lastPositionSec < t.durationSec - 15;
+      if (activePl && !activePl.trackIds.includes(t.id)) return false;
+      if (q && !t.name.toLowerCase().includes(q) && !(t.folder || '').toLowerCase().includes(q) && !(t.artist || '').toLowerCase().includes(q)) return false;
+      if (!activePl) {
+        if (localFilter === 'frequent') return t.playCount > 0;
+        if (localFilter === 'instrumental') return /piano|lofi|lo-fi|ambient|study|ost|纯音乐|轻音乐|钢琴|伴奏|instrumental/i.test(t.name);
+        if (localFilter === 'unfinished') return t.lastPositionSec > 10 && t.durationSec > 0 && t.lastPositionSec < t.durationSec - 15;
+      }
       return true;
-    }).sort((a, b) => (localFilter === 'frequent' ? b.playCount - a.playCount : 0));
-  }, [localTracks, localSearch, localFilter]);
+    }).sort((a, b) => (!activePl && localFilter === 'frequent' ? b.playCount - a.playCount : 0));
+  }, [localTracks, localSearch, localFilter, activePlaylistId, customPlaylists]);
 
   // Load persisted history, favorites, and per-track lyric offsets
   useEffect(() => {
@@ -1085,6 +1460,21 @@ export default function DesktopMusicStudio({
         localStorage.setItem('jackyun_music_history_v1', JSON.stringify(next));
       } catch {}
       return next;
+    });
+    setListeningStats((st) => {
+      const prevEntry = st.trackPlays[trackSimpleKey];
+      return {
+        ...st,
+        totalPlays: st.totalPlays + 1,
+        trackPlays: {
+          ...st.trackPlays,
+          [trackSimpleKey]: {
+            title: snapshot.track!.title,
+            artist: snapshot.track!.artist || '',
+            count: (prevEntry?.count || 0) + 1,
+          },
+        },
+      };
     });
   }, [trackSimpleKey, snapshot?.player]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1199,6 +1589,161 @@ export default function DesktopMusicStudio({
     }
   }, [usingLocalInDock, localLyrics, live.lines, showTranslation, isEn, showToastMsg]);
 
+  const currentTrackBookmarkKey = usingLocalInDock && activeLocalTrack
+    ? `local::${activeLocalTrack.id}`
+    : snapshot?.track
+      ? `${snapshot.track.title}::${snapshot.track.artist}`
+      : '';
+
+  const currentTrackBookmarks = useMemo(
+    () => (currentTrackBookmarkKey ? (bookmarksByTrack[currentTrackBookmarkKey] || []) : []),
+    [bookmarksByTrack, currentTrackBookmarkKey],
+  );
+
+  const addCurrentBookmark = useCallback(() => {
+    if (!currentTrackBookmarkKey) return;
+    const sec = usingLocalInDock ? localTime : live.elapsedSec;
+    const activeLines = usingLocalInDock ? localLyrics : live.lines;
+    const nearLine = activeLines.find((l) => Math.abs(l.timeSec - sec) < 6)?.text?.slice(0, 14);
+    const label = nearLine || (isEn ? 'Highlight' : '高光片段');
+    const bm: TrackBookmark = {
+      id: `bm-${Date.now()}`,
+      timeSec: Math.max(0, Math.round(sec)),
+      label,
+    };
+    setBookmarksByTrack((prev) => {
+      const list = [...(prev[currentTrackBookmarkKey] || []), bm].sort((a, b) => a.timeSec - b.timeSec);
+      return { ...prev, [currentTrackBookmarkKey]: list };
+    });
+    showToastMsg(isEn ? `Bookmarked ${formatClock(bm.timeSec)}` : `已标记高光书签 ${formatClock(bm.timeSec)}`);
+  }, [currentTrackBookmarkKey, usingLocalInDock, localTime, live.elapsedSec, localLyrics, live.lines, isEn, showToastMsg]);
+
+  const removeBookmark = useCallback((bmId: string) => {
+    if (!currentTrackBookmarkKey) return;
+    setBookmarksByTrack((prev) => ({
+      ...prev,
+      [currentTrackBookmarkKey]: (prev[currentTrackBookmarkKey] || []).filter((b) => b.id !== bmId),
+    }));
+  }, [currentTrackBookmarkKey]);
+
+  // Export 1080x1440 Obsidian Fluid Frosted Glass Lyric Share Card PNG
+  const handleExportLyricPoster = useCallback(async () => {
+    const srcLines = usingLocalInDock ? localLyrics : live.lines;
+    const titleText = usingLocalInDock && activeLocalTrack
+      ? activeLocalTrack.name
+      : (snapshot?.track?.title || 'JackYun Music');
+    const artistText = usingLocalInDock && activeLocalTrack
+      ? (activeLocalTrack.artist || (isEn ? 'Local Library' : '本机曲库'))
+      : (snapshot?.track?.artist || '');
+    const activeIdx = usingLocalInDock
+      ? Math.max(0, srcLines.findIndex((l, i) => l.timeSec <= localTime + 0.15 && (i === srcLines.length - 1 || srcLines[i + 1].timeSec > localTime + 0.15)))
+      : Math.max(0, live.activeIndex);
+    const selectedLines = srcLines.length > 0
+      ? srcLines.slice(Math.max(0, activeIdx - 1), Math.min(srcLines.length, activeIdx + 3))
+      : [{ timeSec: 0, text: titleText, translation: artistText }];
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1440;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Deep obsidian gradient backdrop using current track's dynamic palette
+    ctx.fillStyle = '#09090d';
+    ctx.fillRect(0, 0, 1080, 1440);
+    const g1 = ctx.createRadialGradient(220, 260, 40, 220, 260, 760);
+    g1.addColorStop(0, palette[0]);
+    g1.addColorStop(1, 'rgba(9,9,13,0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, 1080, 1440);
+
+    const g2 = ctx.createRadialGradient(860, 1140, 40, 860, 1140, 720);
+    g2.addColorStop(0, palette[1]);
+    g2.addColorStop(1, 'rgba(9,9,13,0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, 1080, 1440);
+
+    // Frosted glass card surface
+    ctx.fillStyle = 'rgba(20, 22, 32, 0.62)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(76, 96, 928, 1248, 48);
+    ctx.fill();
+    ctx.stroke();
+
+    // Opening quotation accent
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.font = '700 120px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText('“', 132, 265);
+
+    // Wrapped lyrics lines
+    const wrapLine = (text: string, maxWidth: number, font: string): string[] => {
+      ctx.font = font;
+      const out: string[] = [];
+      let cur = '';
+      for (const ch of text) {
+        if (ctx.measureText(cur + ch).width > maxWidth && cur) {
+          out.push(cur);
+          cur = ch;
+        } else {
+          cur += ch;
+        }
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
+
+    let y = 355;
+    selectedLines.forEach((line, idx) => {
+      const isMain = srcLines.length === 0 ? idx === 0 : (Math.max(0, activeIdx - 1) + idx === activeIdx);
+      const font = isMain
+        ? '700 54px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
+        : '500 38px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.fillStyle = isMain ? '#ffffff' : 'rgba(255, 255, 255, 0.56)';
+      const wrapped = wrapLine(line.text, 800, font);
+      for (const row of wrapped) {
+        if (y > 1020) break;
+        ctx.fillText(row, 140, y);
+        y += isMain ? 74 : 54;
+      }
+      if (line.translation && showTranslation && y <= 1040) {
+        ctx.fillStyle = isMain ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.36)';
+        const transFont = '400 30px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        for (const tRow of wrapLine(line.translation, 800, transFont)) {
+          if (y > 1060) break;
+          ctx.fillText(tRow, 140, y);
+          y += 42;
+        }
+      }
+      y += 28;
+    });
+
+    // Divider + Footer track metadata
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(140, 1145);
+    ctx.lineTo(940, 1145);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 36px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText(titleText.slice(0, 28), 140, 1215);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.font = '400 26px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText(artistText.slice(0, 36), 140, 1262);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.font = '600 22px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText('JACKYUN MUSIC STUDIO', 670, 1262);
+
+    const url = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `歌词卡片_${titleText.replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 24)}.png`;
+    a.click();
+    showToastMsg(isEn ? 'Exported lyric poster card (PNG)' : '已生成并导出高清歌词卡片 (PNG)');
+  }, [usingLocalInDock, localLyrics, live.lines, live.activeIndex, activeLocalTrack, snapshot?.track, localTime, palette, showTranslation, isEn, showToastMsg]);
+
   // Sync playbackSpeed (pitch-preserved) to local <audio>
   useEffect(() => {
     const el = localAudioRef.current as (HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }) | null;
@@ -1290,11 +1835,6 @@ export default function DesktopMusicStudio({
     return idx;
   }, [localLyrics, localTime, offsetMs]);
 
-  useEffect(() => {
-    if (view !== 'now-playing' || !usingLocalInDock) return;
-    activeLyricRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [localActiveLyricIndex, view, usingLocalInDock]);
-
   const stageCoverUrl = usingLocalInDock ? (activeLocalTrack?.coverUrl || '') : artworkUrl;
   const stageTitle = usingLocalInDock ? activeLocalTrack!.name : (snapshot?.track?.title || (isEn ? 'Ready to Play' : '等待音乐播放'));
   const stageSubtitle = usingLocalInDock
@@ -1307,6 +1847,312 @@ export default function DesktopMusicStudio({
   const stageActiveIndex = usingLocalInDock ? localActiveLyricIndex : live.activeIndex;
   const stageProvider = usingLocalInDock ? localLyricProvider : (snapshot?.provider || 'none');
   const stageHasTrack = Boolean(usingLocalInDock ? activeLocalTrack : snapshot?.track);
+
+  // 60fps smooth playback clock for Apple Music / SPlayer Next progressive karaoke glow sweep
+  useEffect(() => {
+    if (view !== 'now-playing') return;
+    if (!stagePlaying) {
+      setStageSmoothTime(usingLocalInDock ? localTime + offsetMs / 1000 : live.elapsedSec);
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      if (usingLocalInDock && localAudioRef.current) {
+        setStageSmoothTime(Math.max(0, localAudioRef.current.currentTime + offsetMs / 1000));
+      } else if (snapshot?.active) {
+        const base = Number.isFinite(snapshot.elapsedSec) ? Number(snapshot.elapsedSec) : 0;
+        const rate = snapshot.playbackRate || 1;
+        const delta = snapshot.syncedTimeline ? Math.max(0, (Date.now() - fetchedAt) / 1000) * rate : 0;
+        setStageSmoothTime(Math.max(0, base + delta + offsetMs / 1000));
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [view, stagePlaying, usingLocalInDock, localTime, live.elapsedSec, snapshot, fetchedAt, offsetMs]);
+
+  // Apple Music / SPlayer Next (AMLL): 60fps Fluid Album-Art Canvas Shader Backdrop
+  useEffect(() => {
+    const canvas = fluidBgCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let coverImg: HTMLImageElement | null = null;
+    let coverReady = false;
+    if (stageCoverUrl) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        coverImg = img;
+        coverReady = true;
+      };
+      img.onerror = () => {
+        coverReady = false;
+      };
+      img.src = stageCoverUrl;
+    }
+
+    let rafId = 0;
+    let phase = 0;
+    let lastTs = performance.now();
+
+    const renderFluid = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+      // Faster organic swirl while playing, serene breathing drift when paused
+      phase += dt * (stagePlaying ? 0.42 : 0.11);
+
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#09090d';
+      ctx.fillRect(0, 0, w, h);
+
+      // Base ambient palette radial washes
+      const blobs = [
+        { x: w * (0.28 + Math.sin(phase * 0.7) * 0.2), y: h * (0.3 + Math.cos(phase * 0.55) * 0.18), r: w * 0.72, color: palette[0] || '#4f46e5' },
+        { x: w * (0.74 + Math.cos(phase * 0.62) * 0.18), y: h * (0.68 + Math.sin(phase * 0.48) * 0.2), r: w * 0.76, color: palette[1] || '#db2777' },
+        { x: w * (0.5 + Math.sin(phase * 0.42 + 1.8) * 0.24), y: h * (0.52 + Math.cos(phase * 0.52 + 1.1) * 0.22), r: w * 0.68, color: palette[2] || '#0891b2' },
+      ];
+      for (const b of blobs) {
+        const grad = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
+        grad.addColorStop(0, b.color);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = 0.78;
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // 4 counter-rotating orbiting album-art slices (Apple Music Live Mesh)
+      if (coverReady && coverImg) {
+        const layers = [
+          { angle: phase * 0.35, ox: Math.sin(phase * 0.52) * 34, oy: Math.cos(phase * 0.44) * 28, scale: 1.55, alpha: 0.68, comp: 'source-over' as GlobalCompositeOperation },
+          { angle: -phase * 0.28 + 1.4, ox: Math.cos(phase * 0.48) * 40, oy: Math.sin(phase * 0.58) * 32, scale: 1.45, alpha: 0.52, comp: 'screen' as GlobalCompositeOperation },
+          { angle: phase * 0.22 + 3.1, ox: Math.sin(phase * 0.65 + 2.1) * 30, oy: Math.cos(phase * 0.39 + 0.9) * 36, scale: 1.38, alpha: 0.44, comp: 'lighter' as GlobalCompositeOperation },
+          { angle: -phase * 0.42 + 4.5, ox: Math.cos(phase * 0.36 + 1.7) * 26, oy: Math.sin(phase * 0.61 + 2.4) * 24, scale: 1.3, alpha: 0.36, comp: 'soft-light' as GlobalCompositeOperation },
+        ];
+        for (const l of layers) {
+          ctx.save();
+          ctx.globalCompositeOperation = l.comp;
+          ctx.globalAlpha = l.alpha;
+          ctx.translate(w / 2 + l.ox, h / 2 + l.oy);
+          ctx.rotate(l.angle);
+          const drawW = w * l.scale;
+          const drawH = h * l.scale;
+          ctx.drawImage(coverImg, -drawW / 2, -drawH / 2, drawW, drawH);
+          ctx.restore();
+        }
+      }
+
+      rafId = window.requestAnimationFrame(renderFluid);
+    };
+
+    rafId = window.requestAnimationFrame(renderFluid);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [stageCoverUrl, palette, stagePlaying]);
+
+  // Apple Music / SPlayer Next (AMLL): True Per-Line Independent Elastic Spring Physics Engine
+  useEffect(() => {
+    if (view !== 'now-playing') return;
+    const stageEl = lyricsStageRef.current;
+    const count = stageLines.length;
+    if (!stageEl || count === 0) return;
+
+    // Ensure physics state array matches line count
+    if (lyricPhysicsRef.current.length !== count) {
+      lyricPhysicsRef.current = Array.from({ length: count }, () => ({
+        y: 0,
+        vy: 0,
+        s: 0.94,
+        vs: 0,
+        delayUntil: 0,
+        initialized: false,
+      }));
+      prevActiveIdxRef.current = -999;
+      manualOffsetTargetRef.current = 0;
+      manualOffsetCurRef.current = 0;
+      manualOffsetVelRef.current = 0;
+    }
+
+    const nowInit = performance.now();
+    const activeChanged = prevActiveIdxRef.current !== stageActiveIndex;
+    if (activeChanged && prevActiveIdxRef.current !== -999 && !userScrollingLyrics) {
+      const anchorIdx = stageActiveIndex >= 0 ? stageActiveIndex : 0;
+      for (let i = 0; i < count; i++) {
+        const signed = i - anchorIdx;
+        // AMLL cascade wave: active line springs first, trailing lines ripple elastically behind
+        const staggerMs = signed >= 0
+          ? Math.min(signed, 9) * 52
+          : Math.min(Math.abs(signed), 6) * 34;
+        lyricPhysicsRef.current[i].delayUntil = nowInit + staggerMs;
+      }
+    }
+    prevActiveIdxRef.current = stageActiveIndex;
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    const yStiffness = 158;
+    const yDamping = 14.8;
+    const sStiffness = 225;
+    const sDamping = 15.5;
+    const manualStiffness = 185;
+    const manualDamping = 22;
+    const lineGap = 18;
+
+    const tickPhysics = (now: number) => {
+      const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+      const stageH = stageEl.clientHeight || 520;
+
+      // Smooth elastic spring for manual wheel/touch offset & auto snap-back
+      const mDisp = manualOffsetCurRef.current - manualOffsetTargetRef.current;
+      const mAccel = -manualStiffness * mDisp - manualDamping * manualOffsetVelRef.current;
+      manualOffsetVelRef.current += mAccel * dt;
+      manualOffsetCurRef.current += manualOffsetVelRef.current * dt;
+      if (Math.abs(mDisp) < 0.2 && Math.abs(manualOffsetVelRef.current) < 0.4) {
+        manualOffsetCurRef.current = manualOffsetTargetRef.current;
+        manualOffsetVelRef.current = 0;
+      }
+
+      // Measure actual rendered heights of every line
+      const heights: number[] = new Array(count);
+      for (let i = 0; i < count; i++) {
+        const el = lyricItemRefs.current[i];
+        heights[i] = el ? el.offsetHeight : 54;
+      }
+
+      const anchorIdx = stageActiveIndex >= 0 ? Math.min(stageActiveIndex, count - 1) : 0;
+      const anchorY = stageH * 0.44 - heights[anchorIdx] / 2 + manualOffsetCurRef.current;
+
+      // Stack target Y positions outward from anchorIdx so even Line 0 & last line stay optically centered
+      const targetsY: number[] = new Array(count);
+      targetsY[anchorIdx] = anchorY;
+      for (let i = anchorIdx - 1; i >= 0; i--) {
+        targetsY[i] = targetsY[i + 1] - heights[i] - lineGap;
+      }
+      for (let i = anchorIdx + 1; i < count; i++) {
+        targetsY[i] = targetsY[i - 1] + heights[i - 1] + lineGap;
+      }
+
+      const revealClear = lyricsHovered || userScrollingLyrics;
+
+      for (let i = 0; i < count; i++) {
+        const el = lyricItemRefs.current[i];
+        const p = lyricPhysicsRef.current[i];
+        if (!el || !p) continue;
+
+        const isCurrent = i === stageActiveIndex;
+        const dist = Math.abs(i - anchorIdx);
+        const targetY = targetsY[i];
+        const targetScale = isCurrent ? 1.06 : dist === 1 ? 0.955 : dist === 2 ? 0.925 : 0.895;
+
+        if (!p.initialized) {
+          p.y = targetY;
+          p.vy = 0;
+          p.s = targetScale;
+          p.vs = 0;
+          p.initialized = true;
+        } else if (userScrollingLyrics || now >= p.delayUntil) {
+          // Integrate independent per-line Y spring (creates physical jelly stretch & compression)
+          const dy = p.y - targetY;
+          const ay = -yStiffness * dy - yDamping * p.vy;
+          p.vy += ay * dt;
+          p.y += p.vy * dt;
+          if (Math.abs(dy) < 0.15 && Math.abs(p.vy) < 0.3) {
+            p.y = targetY;
+            p.vy = 0;
+          }
+
+          // Integrate independent per-line Scale spring
+          const ds = p.s - targetScale;
+          const as = -sStiffness * ds - sDamping * p.vs;
+          p.vs += as * dt;
+          p.s += p.vs * dt;
+          if (Math.abs(ds) < 0.0005 && Math.abs(p.vs) < 0.001) {
+            p.s = targetScale;
+            p.vs = 0;
+          }
+        }
+
+        // Skip painting far offscreen lines for peak 60fps performance
+        const offscreen = p.y + heights[i] < -140 || p.y > stageH + 140;
+        if (offscreen) {
+          el.style.visibility = 'hidden';
+          continue;
+        }
+        el.style.visibility = 'visible';
+        el.style.transform = `translate3d(0, ${p.y.toFixed(2)}px, 0) scale(${p.s.toFixed(4)})`;
+
+        const blurPx = isCurrent || revealClear || stageActiveIndex < 0
+          ? 0
+          : dist === 1
+            ? 0.7
+            : dist === 2
+              ? 1.9
+              : dist === 3
+                ? 3.1
+                : 4.4;
+        const opacity = isCurrent
+          ? 1
+          : revealClear
+            ? 0.82
+            : dist === 1
+              ? 0.56
+              : dist === 2
+                ? 0.35
+                : dist === 3
+                  ? 0.21
+                  : 0.12;
+
+        el.style.opacity = String(opacity);
+        el.style.filter = blurPx > 0 ? `blur(${blurPx}px)` : 'none';
+      }
+
+      rafId = window.requestAnimationFrame(tickPhysics);
+    };
+
+    rafId = window.requestAnimationFrame(tickPhysics);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [stageActiveIndex, view, userScrollingLyrics, lyricsHovered, stageLines.length, lyricSize, lyricAlign]);
+
+  const scheduleLyricSnapBack = useCallback(() => {
+    setUserScrollingLyrics(true);
+    if (lyricManualTimerRef.current) clearTimeout(lyricManualTimerRef.current);
+    lyricManualTimerRef.current = setTimeout(() => {
+      manualOffsetTargetRef.current = 0;
+      setUserScrollingLyrics(false);
+    }, 2600);
+  }, []);
+
+  const clampManualOffset = useCallback((nextVal: number) => {
+    const count = stageLines.length;
+    if (count === 0) return 0;
+    const anchorIdx = stageActiveIndex >= 0 ? stageActiveIndex : 0;
+    const maxUp = Math.max(0, anchorIdx) * 86 + 120;
+    const maxDown = Math.max(0, count - 1 - anchorIdx) * 86 + 120;
+    return Math.max(-maxDown, Math.min(maxUp, nextVal));
+  }, [stageLines.length, stageActiveIndex]);
+
+  const handleLyricsWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (stageLines.length === 0) return;
+    manualOffsetTargetRef.current = clampManualOffset(manualOffsetTargetRef.current - e.deltaY * 0.92);
+    scheduleLyricSnapBack();
+  }, [stageLines.length, clampManualOffset, scheduleLyricSnapBack]);
+
+  const handleLyricsTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length > 0) {
+      touchLastYRef.current = e.touches[0].clientY;
+    }
+  }, []);
+
+  const handleLyricsTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 0 || touchLastYRef.current === null) return;
+    const dy = e.touches[0].clientY - touchLastYRef.current;
+    touchLastYRef.current = e.touches[0].clientY;
+    manualOffsetTargetRef.current = clampManualOffset(manualOffsetTargetRef.current + dy * 1.15);
+    scheduleLyricSnapBack();
+  }, [clampManualOffset, scheduleLyricSnapBack]);
 
   const dockTitle = usingLocalInDock ? activeLocalTrack!.name : (snapshot?.track?.title || (isEn ? 'Not Playing' : '未在播放'));
   const dockArtist = usingLocalInDock
@@ -1381,38 +2227,42 @@ export default function DesktopMusicStudio({
         }
         .jy-mesh-a { animation: jy-mesh-drift-a 18s ease-in-out infinite; }
         .jy-mesh-b { animation: jy-mesh-drift-b 24s ease-in-out infinite; }
+        @keyframes jy-interlude-breathe {
+          0%, 100% { transform: scale(0.84); opacity: 0.34; }
+          50% { transform: scale(1.26); opacity: 1; }
+        }
         .jy-lyrics-mask {
-          -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 84%, transparent 100%);
-          mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 84%, transparent 100%);
+          -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 15%, #000 83%, transparent 100%);
+          mask-image: linear-gradient(180deg, transparent 0%, #000 15%, #000 83%, transparent 100%);
         }
         .jy-lyrics-scroll::-webkit-scrollbar { display: none; }
+        .jy-lyric-stage-item {
+          transition: opacity 420ms ease, filter 460ms ease;
+          will-change: transform, opacity, filter;
+        }
+        .jy-lyric-token {
+          display: inline-block;
+          white-space: pre-wrap;
+          transition:
+            transform 420ms cubic-bezier(0.22, 1.45, 0.36, 1),
+            color 240ms ease,
+            text-shadow 340ms ease;
+          will-change: transform, color;
+        }
+        .jy-interlude-dot {
+          animation: jy-interlude-breathe 1.6s ease-in-out infinite;
+        }
       `}</style>
 
-      {/* Dynamic Fluid Mesh Ambient Backdrop (Apple Music / Cider style) */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div
-          className="jy-mesh-a absolute -left-24 -top-24 h-[520px] w-[520px] rounded-full opacity-55 blur-[110px] transition-colors duration-1000"
-          style={{ backgroundColor: palette[0] }}
+      {/* 60fps Fluid Album-Art Canvas Shader Backdrop (Apple Music / SPlayer Next AMLL) */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-[#09090d]">
+        <canvas
+          ref={fluidBgCanvasRef}
+          width={240}
+          height={240}
+          className="h-full w-full scale-125 object-cover blur-[72px] saturate-[1.85] contrast-[1.12] transition-opacity duration-700"
         />
-        <div
-          className="jy-mesh-b absolute -bottom-28 right-[-80px] h-[560px] w-[560px] rounded-full opacity-50 blur-[120px] transition-colors duration-1000"
-          style={{ backgroundColor: palette[1] }}
-        />
-        <div
-          className="absolute left-1/3 top-1/3 h-[420px] w-[420px] rounded-full opacity-35 blur-[120px] transition-colors duration-1000"
-          style={{ backgroundColor: palette[2] }}
-        />
-        {artworkUrl && (
-          <div
-            className="absolute inset-0 opacity-20 blur-[90px] saturate-150 transition-opacity duration-1000"
-            style={{
-              backgroundImage: `url(${artworkUrl})`,
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
-            }}
-          />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/45 to-black/75" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/28 via-black/38 to-black/72" />
       </div>
 
       {/* Persistent Root Local Audio Engine (never stops when switching tabs; supports A-B loop & pitch-preserved speed) */}
@@ -1905,10 +2755,32 @@ export default function DesktopMusicStudio({
                   >
                     <span className="material-icons-round text-[14px]">content_copy</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={addCurrentBookmark}
+                    title={isEn ? 'Bookmark highlight timestamp' : '标记当前高光书签'}
+                    className="grid h-6 w-6 place-items-center rounded-full text-amber-300/85 hover:bg-amber-400/20 hover:text-amber-200"
+                  >
+                    <span className="material-icons-round text-[14px]">bookmark_add</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportLyricPoster()}
+                    title={isEn ? 'Export lyric share card (PNG)' : '生成高清歌词分享卡片 (PNG)'}
+                    className="grid h-6 w-6 place-items-center rounded-full text-sky-300/85 hover:bg-sky-400/20 hover:text-sky-200"
+                  >
+                    <span className="material-icons-round text-[14px]">photo_camera</span>
+                  </button>
                 </div>
               )}
 
-              <div className="jy-lyrics-mask jy-lyrics-scroll flex-1 space-y-4 overflow-y-auto px-4 py-24">
+              <div
+                ref={lyricsStageRef}
+                onWheel={handleLyricsWheel}
+                onTouchStart={handleLyricsTouchStart}
+                onTouchMove={handleLyricsTouchMove}
+                className="jy-lyrics-mask relative flex-1 overflow-hidden px-4 select-none"
+              >
                 {stageLines.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center text-white/45">
                     <span className="material-icons-round mb-3 text-5xl opacity-35">lyrics</span>
@@ -1944,51 +2816,138 @@ export default function DesktopMusicStudio({
                     )}
                   </div>
                 ) : (
-                  stageLines.map((line, idx) => {
-                    const isCurrent = idx === stageActiveIndex;
-                    const dist = Math.abs(idx - stageActiveIndex);
-                    const shouldBlur = !isCurrent && !lyricsHovered && stageActiveIndex >= 0 && dist >= 2;
-                    return (
-                      <button
-                        key={`${line.timeSec}-${idx}`}
-                        ref={isCurrent ? activeLyricRef : null}
-                        type="button"
-                        onClick={() => handleDockSeek(line.timeSec)}
-                        className={`block w-full appearance-none border-0 bg-transparent px-3 py-1.5 shadow-none outline-none transition-all duration-500 ease-out focus:outline-none ${
-                          lyricAlign === 'center' ? 'origin-center text-center' : 'origin-left text-left'
-                        } ${
-                          isCurrent
-                            ? lyricSize === 'lg'
-                              ? 'scale-[1.03] text-[30px] font-bold leading-snug text-white drop-shadow-[0_2px_18px_rgba(255,255,255,0.28)] sm:text-[34px]'
-                              : lyricSize === 'sm'
-                                ? 'scale-[1.02] text-[22px] font-bold leading-snug text-white drop-shadow-[0_2px_18px_rgba(255,255,255,0.28)] sm:text-[25px]'
-                                : 'scale-[1.03] text-[26px] font-bold leading-snug text-white drop-shadow-[0_2px_18px_rgba(255,255,255,0.28)] sm:text-[30px]'
-                            : lyricSize === 'lg'
-                              ? 'text-[22px] font-semibold leading-snug text-white/30 hover:text-white/80 sm:text-[24px]'
-                              : lyricSize === 'sm'
-                                ? 'text-[16px] font-semibold leading-snug text-white/30 hover:text-white/80 sm:text-[18px]'
-                                : 'text-[19px] font-semibold leading-snug text-white/30 hover:text-white/80 sm:text-[21px]'
+                  <>
+                    {/* Intro Instrumental Breathing Dots (Apple Music / SPlayer Next AMLL) */}
+                    {stageActiveIndex === -1 && stageLines[0] && stageLines[0].timeSec > 2.5 && stageSmoothTime < stageLines[0].timeSec && (
+                      <div
+                        className={`pointer-events-none absolute inset-x-6 top-[28%] z-10 flex items-center gap-2.5 ${
+                          lyricAlign === 'center' ? 'justify-center' : 'justify-start'
                         }`}
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          boxShadow: 'none',
-                          filter: shouldBlur ? 'blur(1.2px)' : 'none',
-                        }}
                       >
-                        <div>{line.text}</div>
-                        {showTranslation && line.translation && (
-                          <div
-                            className={`mt-1 font-medium transition-all ${
-                              isCurrent ? 'text-[15px] text-white/80' : 'text-[13.5px] text-white/28'
+                        {[0, 1, 2].map((dotIdx) => (
+                          <span
+                            key={dotIdx}
+                            className="jy-interlude-dot h-2.5 w-2.5 rounded-full bg-white/90 shadow-[0_0_14px_rgba(255,255,255,0.72)]"
+                            style={{ animationDelay: `${dotIdx * 240}ms` }}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {stageLines.map((line, idx) => {
+                      const isCurrent = idx === stageActiveIndex;
+                      const nextLine = stageLines[idx + 1];
+                      const lineSpan = nextLine ? Math.max(1.2, nextLine.timeSec - line.timeSec) : 4.5;
+                      const activeDuration = Math.min(lineSpan * 0.92, 7.2);
+                      const lineProgress = isCurrent
+                        ? Math.max(0, Math.min(1, (stageSmoothTime - line.timeSec) / Math.max(0.8, activeDuration)))
+                        : 0;
+                      const showInterludeAfter =
+                        isCurrent &&
+                        nextLine &&
+                        nextLine.timeSec - line.timeSec >= 5.5 &&
+                        stageSmoothTime - line.timeSec >= 3.0 &&
+                        stageSmoothTime < nextLine.timeSec - 0.5;
+                      const tokens = isCurrent ? tokenizeLyricLine(line.text) : null;
+
+                      return (
+                        <div
+                          key={`${line.timeSec}-${idx}`}
+                          ref={(el) => {
+                            lyricItemRefs.current[idx] = el;
+                          }}
+                          className="jy-lyric-stage-item absolute inset-x-3 top-0"
+                          style={{
+                            transformOrigin: lyricAlign === 'center' ? 'center center' : 'left center',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              manualOffsetTargetRef.current = 0;
+                              setUserScrollingLyrics(false);
+                              handleDockSeek(line.timeSec);
+                            }}
+                            className={`group relative block w-full appearance-none rounded-2xl border-0 bg-transparent px-4 py-2.5 shadow-none outline-none transition-colors duration-200 hover:bg-white/[0.08] active:scale-[0.985] focus:outline-none ${
+                              lyricAlign === 'center' ? 'text-center' : 'text-left'
+                            } ${
+                              isCurrent
+                                ? lyricSize === 'lg'
+                                  ? 'text-[32px] font-extrabold leading-snug tracking-[-0.025em] sm:text-[36px]'
+                                  : lyricSize === 'sm'
+                                    ? 'text-[24px] font-extrabold leading-snug tracking-[-0.02em] sm:text-[27px]'
+                                    : 'text-[28px] font-extrabold leading-snug tracking-[-0.025em] sm:text-[32px]'
+                                : lyricSize === 'lg'
+                                  ? 'text-[23px] font-bold leading-snug tracking-[-0.015em] text-white sm:text-[26px]'
+                                  : lyricSize === 'sm'
+                                    ? 'text-[17px] font-bold leading-snug tracking-[-0.01em] text-white sm:text-[19px]'
+                                    : 'text-[20px] font-bold leading-snug tracking-[-0.015em] text-white sm:text-[23px]'
                             }`}
                           >
-                            {line.translation}
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })
+                            <span className="pointer-events-none absolute right-3 top-2 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium tracking-normal text-white/75 opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover:opacity-100">
+                              {formatClock(line.timeSec)}
+                            </span>
+                            <div>
+                              {isCurrent && tokens ? (
+                                tokens.map((tok, tIdx) => {
+                                  const stepStart = tIdx / Math.max(1, tokens.length);
+                                  const stepEnd = (tIdx + 1) / Math.max(1, tokens.length);
+                                  const tokProg = Math.max(0, Math.min(1, (lineProgress - stepStart) / Math.max(0.05, stepEnd - stepStart)));
+                                  const isLit = tokProg > 0.02;
+                                  const isSinging = tokProg > 0.02 && tokProg < 0.99;
+                                  const liftY = isLit ? -3.4 * Math.min(1, tokProg * 1.15) : 0;
+                                  const popScale = isSinging ? 1.045 : isLit ? 1.02 : 1;
+                                  return (
+                                    <span
+                                      key={tIdx}
+                                      className="jy-lyric-token"
+                                      style={{
+                                        transform: `translate3d(0, ${liftY.toFixed(2)}px, 0) scale(${popScale.toFixed(3)})`,
+                                        color: isLit ? 'rgba(255,255,255,0.99)' : 'rgba(255,255,255,0.40)',
+                                        textShadow: isSinging
+                                          ? '0 0 24px rgba(255,255,255,0.72), 0 4px 18px rgba(255,255,255,0.36)'
+                                          : isLit
+                                            ? '0 2px 18px rgba(255,255,255,0.32)'
+                                            : 'none',
+                                      }}
+                                    >
+                                      {tok}
+                                    </span>
+                                  );
+                                })
+                              ) : (
+                                line.text
+                              )}
+                            </div>
+                            {showTranslation && line.translation && (
+                              <div
+                                className={`mt-1.5 font-medium tracking-normal transition-all duration-500 ${
+                                  isCurrent ? 'text-[15.5px] text-white/85' : 'text-[13.5px] text-white/52'
+                                }`}
+                              >
+                                {line.translation}
+                              </div>
+                            )}
+                          </button>
+                          {showInterludeAfter && (
+                            <div
+                              className={`mt-2.5 flex items-center gap-2 px-4 ${
+                                lyricAlign === 'center' ? 'justify-center' : 'justify-start'
+                              }`}
+                            >
+                              {[0, 1, 2].map((dotIdx) => (
+                                <span
+                                  key={dotIdx}
+                                  className="jy-interlude-dot h-2 w-2 rounded-full bg-white/85 shadow-[0_0_12px_rgba(255,255,255,0.65)]"
+                                  style={{ animationDelay: `${dotIdx * 240}ms` }}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </>
                 )}
               </div>
             </section>
@@ -2114,37 +3073,116 @@ export default function DesktopMusicStudio({
                 )}
               </div>
 
-              {/* Smart Playlist Filters & Search */}
+              {/* Smart Playlist Filters, Custom Playlists & Search */}
               {localTracks.length > 0 && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    {([
-                      { id: 'all', label: isEn ? `All (${localTracks.length})` : `全部 (${localTracks.length})` },
-                      { id: 'frequent', label: isEn ? 'Frequent' : '最近常听' },
-                      { id: 'instrumental', label: isEn ? 'Study / Lo-Fi' : '轻音乐 / 纯音' },
-                      { id: 'unfinished', label: isEn ? 'Unfinished' : '未听完' },
-                    ] as Array<{ id: LocalFilter; label: string }>).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setLocalFilter(f.id)}
-                        className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
-                          localFilter === f.id
-                            ? 'bg-white text-black'
-                            : 'bg-white/[0.08] text-white/70 hover:bg-white/15 hover:text-white'
+                <div className="mt-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {([
+                        { id: 'all', label: isEn ? `All (${localTracks.length})` : `全部 (${localTracks.length})` },
+                        { id: 'frequent', label: isEn ? 'Frequent' : '最近常听' },
+                        { id: 'instrumental', label: isEn ? 'Study / Lo-Fi' : '轻音乐 / 纯音' },
+                        { id: 'unfinished', label: isEn ? 'Unfinished' : '未听完' },
+                      ] as Array<{ id: LocalFilter; label: string }>).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            setActivePlaylistId(null);
+                            setLocalFilter(f.id);
+                          }}
+                          className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
+                            !activePlaylistId && localFilter === f.id
+                              ? 'bg-white text-black'
+                              : 'bg-white/[0.08] text-white/70 hover:bg-white/15 hover:text-white'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="search"
+                      value={localSearch}
+                      onChange={(e) => setLocalSearch(e.target.value)}
+                      placeholder={isEn ? 'Filter tracks...' : '搜索本地曲目…'}
+                      className="w-40 rounded-full bg-black/35 px-3 py-1 text-xs text-white placeholder-white/40 outline-none ring-1 ring-white/10 focus:ring-white/35"
+                    />
+                  </div>
+
+                  {/* Custom User Playlists Row */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {customPlaylists.map((pl) => (
+                      <span
+                        key={pl.id}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                          activePlaylistId === pl.id
+                            ? 'bg-sky-400 text-black'
+                            : 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-400/25 hover:bg-sky-500/25'
                         }`}
                       >
-                        {f.label}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setActivePlaylistId((cur) => (cur === pl.id ? null : pl.id))}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <span className="material-icons-round text-[13px]">playlist_play</span>
+                          <span>{pl.name} ({pl.trackIds.length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteCustomPlaylist(pl.id)}
+                          title={isEn ? 'Delete playlist' : '删除歌单'}
+                          className="ml-0.5 opacity-65 hover:opacity-100"
+                        >
+                          <span className="material-icons-round text-[12px]">close</span>
+                        </button>
+                      </span>
                     ))}
+                    {showNewPlaylistInput ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          createCustomPlaylist(newPlaylistName);
+                        }}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={newPlaylistName}
+                          onChange={(e) => setNewPlaylistName(e.target.value)}
+                          placeholder={isEn ? 'Playlist name...' : '输入歌单名…'}
+                          className="w-28 rounded-full bg-black/45 px-2.5 py-1 text-[11px] text-white placeholder-white/40 outline-none ring-1 ring-sky-400/45"
+                        />
+                        <button
+                          type="submit"
+                          className="rounded-full bg-sky-400 px-2.5 py-1 text-[11px] font-semibold text-black hover:opacity-90"
+                        >
+                          {isEn ? 'Save' : '创建'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowNewPlaylistInput(false);
+                            setNewPlaylistName('');
+                          }}
+                          className="rounded-full bg-white/10 px-2 py-1 text-[11px] text-white/70 hover:bg-white/20"
+                        >
+                          {isEn ? 'Cancel' : '取消'}
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPlaylistInput(true)}
+                        className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] text-white/65 ring-1 ring-white/10 transition hover:bg-white/15 hover:text-white"
+                      >
+                        <span className="material-icons-round text-[13px]">add</span>
+                        <span>{isEn ? 'New Playlist' : '新建歌单'}</span>
+                      </button>
+                    )}
                   </div>
-                  <input
-                    type="search"
-                    value={localSearch}
-                    onChange={(e) => setLocalSearch(e.target.value)}
-                    placeholder={isEn ? 'Filter tracks...' : '搜索本地曲目…'}
-                    className="w-40 rounded-full bg-black/35 px-3 py-1 text-xs text-white placeholder-white/40 outline-none ring-1 ring-white/10 focus:ring-white/35"
-                  />
                 </div>
               )}
 
@@ -2176,6 +3214,64 @@ export default function DesktopMusicStudio({
                     </div>
                   </div>
                   <canvas ref={spectrumCanvasRef} width={520} height={56} className="mt-3 h-14 w-full rounded-lg" />
+
+                  {/* 3-Mode Visualizer Switcher & Timestamp Bookmarks */}
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                    <div className="flex items-center gap-1">
+                      {([
+                        { id: 'bars', icon: 'bar_chart', label: isEn ? 'Bars' : '柱状' },
+                        { id: 'wave', icon: 'show_chart', label: isEn ? 'Wave' : '波形' },
+                        { id: 'radial', icon: 'radar', label: isEn ? 'Radial' : '环形' },
+                      ] as Array<{ id: VisualizerMode; icon: string; label: string }>).map((vm) => (
+                        <button
+                          key={vm.id}
+                          type="button"
+                          onClick={() => setVisualizerMode(vm.id)}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium transition ${
+                            visualizerMode === vm.id
+                              ? 'bg-white text-black'
+                              : 'bg-white/[0.07] text-white/65 hover:bg-white/15 hover:text-white'
+                          }`}
+                        >
+                          <span className="material-icons-round text-[12px]">{vm.icon}</span>
+                          <span>{vm.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={addCurrentBookmark}
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2.5 py-0.5 text-[10.5px] font-medium text-amber-200 ring-1 ring-amber-400/30 transition hover:bg-amber-400/25"
+                      >
+                        <span className="material-icons-round text-[12px]">bookmark_add</span>
+                        <span>{isEn ? 'Bookmark' : '标记高光'}</span>
+                      </button>
+                      {currentTrackBookmarks.map((bm) => (
+                        <span
+                          key={bm.id}
+                          className="inline-flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10.5px] text-amber-200"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleDockSeek(bm.timeSec)}
+                            className="font-mono hover:underline"
+                            title={bm.label}
+                          >
+                            {formatClock(bm.timeSec)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeBookmark(bm.id)}
+                            className="text-white/45 hover:text-white"
+                            aria-label={isEn ? 'Remove bookmark' : '删除书签'}
+                          >
+                            <span className="material-icons-round text-[11px]">close</span>
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -2184,30 +3280,84 @@ export default function DesktopMusicStudio({
                   <div className="rounded-2xl border border-dashed border-white/15 py-10 text-center text-xs text-white/45">
                     {localTracks.length === 0
                       ? (isEn ? 'Drop audio files here or click "+ Folder" / "+ Import"' : '把 MP3 / FLAC / M4A 文件直接拖到这里，或点击右上角「+ 文件夹」「+ 导入音频」')
-                      : (isEn ? 'No tracks match this smart filter' : '当前智能歌单下暂无匹配曲目')}
+                      : (isEn ? 'No tracks match this filter or playlist' : '当前筛选或歌单下暂无匹配曲目')}
                   </div>
                 ) : (
                   filteredLocalTracks.map((t, idx) => (
-                    <button
+                    <div
                       key={t.id}
-                      type="button"
-                      onClick={() => selectLocalTrack(t.id)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
+                      className={`group relative flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition ${
                         t.id === activeLocalId
                           ? 'bg-white/15 font-semibold text-white'
                           : 'text-white/70 hover:bg-white/[0.07] hover:text-white'
                       }`}
                     >
-                      <span className="truncate">
+                      <button
+                        type="button"
+                        onClick={() => selectLocalTrack(t.id)}
+                        className="min-w-0 flex-1 truncate text-left"
+                      >
                         {idx + 1}. {t.name}
                         {t.folder && <span className="ml-2 text-[10px] text-white/40">[{t.folder}]</span>}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] text-white/45">
-                        {t.playCount > 0 ? `${t.playCount}× · ` : ''}
-                        {t.id === activeLocalId && localPlaying ? '▶ ' : ''}
-                        {(t.sizeBytes / 1024 / 1024).toFixed(1)} MB
-                      </span>
-                    </button>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => enqueueNext(t.id, t.name)}
+                          title={isEn ? 'Play Next' : '设为下一首播放'}
+                          className="grid h-6 w-6 place-items-center rounded-full text-white/45 opacity-0 transition hover:bg-white/15 hover:text-white group-hover:opacity-100"
+                        >
+                          <span className="material-icons-round text-[14px]">queue_play_next</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => enqueueEnd(t.id, t.name)}
+                          title={isEn ? 'Add to Queue' : '加入待播队列'}
+                          className="grid h-6 w-6 place-items-center rounded-full text-white/45 opacity-0 transition hover:bg-white/15 hover:text-white group-hover:opacity-100"
+                        >
+                          <span className="material-icons-round text-[14px]">add_to_queue</span>
+                        </button>
+                        {customPlaylists.length > 0 && (
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setPlaylistMenuTrackId((cur) => (cur === t.id ? null : t.id))}
+                              title={isEn ? 'Add to Playlist' : '加入自定义歌单'}
+                              className={`grid h-6 w-6 place-items-center rounded-full transition hover:bg-white/15 hover:text-white ${
+                                playlistMenuTrackId === t.id ? 'opacity-100 text-sky-300' : 'text-white/45 opacity-0 group-hover:opacity-100'
+                              }`}
+                            >
+                              <span className="material-icons-round text-[14px]">playlist_add</span>
+                            </button>
+                            {playlistMenuTrackId === t.id && (
+                              <div className="absolute right-0 top-7 z-30 w-44 rounded-xl bg-zinc-900/95 p-1.5 shadow-2xl ring-1 ring-white/15 backdrop-blur-xl">
+                                {customPlaylists.map((pl) => {
+                                  const inPl = pl.trackIds.includes(t.id);
+                                  return (
+                                    <button
+                                      key={pl.id}
+                                      type="button"
+                                      onClick={() => toggleTrackInPlaylist(pl.id, t.id)}
+                                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-white/85 hover:bg-white/10"
+                                    >
+                                      <span className="truncate">{pl.name}</span>
+                                      <span className={`material-icons-round text-[14px] ${inPl ? 'text-sky-400' : 'text-white/25'}`}>
+                                        {inPl ? 'check_circle' : 'radio_button_unchecked'}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <span className="ml-1 shrink-0 font-mono text-[11px] text-white/45">
+                          {t.playCount > 0 ? `${t.playCount}× · ` : ''}
+                          {t.id === activeLocalId && localPlaying ? '▶ ' : ''}
+                          {(t.sizeBytes / 1024 / 1024).toFixed(1)} MB
+                        </span>
+                      </div>
+                    </div>
                   ))
                 )}
               </div>
@@ -2298,11 +3448,19 @@ export default function DesktopMusicStudio({
             }}
             className="group absolute inset-x-6 -top-[3px] flex h-3 items-center border-0 bg-transparent"
           >
-            <span className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/15 transition-all group-hover:h-[5px]">
+            <span className="relative h-[3px] w-full overflow-visible rounded-full bg-white/15 transition-all group-hover:h-[5px]">
               <span
                 className="block h-full rounded-full transition-all duration-200"
                 style={{ width: `${progressPct}%`, backgroundColor: '#ffffff' }}
               />
+              {dockDuration > 0 && currentTrackBookmarks.map((bm) => (
+                <span
+                  key={bm.id}
+                  title={`${formatClock(bm.timeSec)} · ${bm.label}`}
+                  className="pointer-events-none absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.9)]"
+                  style={{ left: `${Math.min(99, Math.max(1, (bm.timeSec / dockDuration) * 100))}%` }}
+                />
+              ))}
             </span>
           </button>
 
@@ -2623,15 +3781,17 @@ export default function DesktopMusicStudio({
         </div>
       </div>
 
-      {/* Slide-Over History, Favorites & Queue Drawer */}
+      {/* Slide-Over History, Favorites, Up-Next Queue & Listening Stats Drawer */}
       {showLibraryDrawer && (
-        <div className="fixed inset-y-4 right-4 z-40 flex w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-3xl bg-zinc-950/92 shadow-2xl ring-1 ring-white/15 backdrop-blur-3xl">
-          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
-            <div className="flex items-center gap-1 rounded-full bg-white/[0.08] p-0.5 text-[11px]">
+        <div className="fixed inset-y-4 right-4 z-40 flex w-[min(420px,calc(100vw-2rem))] flex-col overflow-hidden rounded-3xl bg-zinc-950/92 shadow-2xl ring-1 ring-white/15 backdrop-blur-3xl">
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-white/[0.08] p-0.5 text-[10.5px]">
               {([
-                { id: 'history', label: isEn ? `History (${history.length})` : `最近播放 (${history.length})` },
-                { id: 'favorites', label: isEn ? `Liked (${favorites.length})` : `我喜欢 (${favorites.length})` },
-                { id: 'local', label: isEn ? `Local (${localTracks.length})` : `本地 (${localTracks.length})` },
+                { id: 'queue', label: isEn ? `Queue (${playQueue.length})` : `队列 (${playQueue.length})` },
+                { id: 'history', label: isEn ? `History` : `最近` },
+                { id: 'favorites', label: isEn ? `Liked` : `喜欢` },
+                { id: 'local', label: isEn ? `Local` : `本地` },
+                { id: 'stats', label: isEn ? `Stats` : `统计` },
               ] as Array<{ id: LibraryDrawerTab; label: string }>).map((t) => (
                 <button
                   key={t.id}
@@ -2648,25 +3808,133 @@ export default function DesktopMusicStudio({
             <button
               type="button"
               onClick={() => setShowLibraryDrawer(false)}
-              className="grid h-7 w-7 place-items-center rounded-full bg-white/10 text-white/75 hover:bg-white/20 hover:text-white"
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/10 text-white/75 hover:bg-white/20 hover:text-white"
               aria-label={isEn ? 'Close drawer' : '关闭抽屉'}
             >
               <span className="material-icons-round text-[16px]">close</span>
             </button>
           </div>
 
-          <div className="px-4 pt-3">
-            <input
-              type="search"
-              value={librarySearch}
-              onChange={(e) => setLibrarySearch(e.target.value)}
-              placeholder={isEn ? 'Search tracks or artists...' : '搜索歌名或歌手…'}
-              className="w-full rounded-xl bg-white/[0.07] px-3 py-2 text-xs text-white placeholder-white/40 outline-none ring-1 ring-white/10 focus:ring-white/35"
-            />
-          </div>
+          {libraryTab !== 'stats' && libraryTab !== 'queue' && (
+            <div className="px-4 pt-3">
+              <input
+                type="search"
+                value={librarySearch}
+                onChange={(e) => setLibrarySearch(e.target.value)}
+                placeholder={isEn ? 'Search tracks or artists...' : '搜索歌名或歌手…'}
+                className="w-full rounded-xl bg-white/[0.07] px-3 py-2 text-xs text-white placeholder-white/40 outline-none ring-1 ring-white/10 focus:ring-white/35"
+              />
+            </div>
+          )}
 
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-4">
-            {libraryTab === 'local' ? (
+            {libraryTab === 'queue' ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-white/60">
+                  <span>{isEn ? 'Up Next in Local Queue' : '本机待播队列（当前曲目播完自动切入）'}</span>
+                  {playQueue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPlayQueue([])}
+                      className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10.5px] text-white/75 hover:bg-white/20 hover:text-white"
+                    >
+                      {isEn ? 'Clear' : '清空队列'}
+                    </button>
+                  )}
+                </div>
+                {playQueue.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-white/45">
+                    {isEn ? 'Queue is empty. Click "Play Next" or "Add to Queue" on any local track.' : '待播队列为空，在本机曲库点击曲目右侧「下一首」或「加入队列」即可排单。'}
+                  </div>
+                ) : (
+                  playQueue.map((qId, idx) => {
+                    const tr = localTracks.find((x) => x.id === qId);
+                    if (!tr) return null;
+                    return (
+                      <div key={`${qId}-${idx}`} className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.06] px-3 py-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlayQueue((prev) => prev.filter((_, i) => i !== idx));
+                            selectLocalTrack(tr.id);
+                          }}
+                          className="min-w-0 flex-1 truncate text-left font-medium text-white hover:underline"
+                        >
+                          <span className="mr-1.5 font-mono text-[10.5px] text-sky-300">{idx + 1}.</span>
+                          {tr.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPlayQueue((prev) => prev.filter((_, i) => i !== idx))}
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-white/45 hover:bg-white/15 hover:text-white"
+                          title={isEn ? 'Remove from queue' : '移出队列'}
+                        >
+                          <span className="material-icons-round text-[14px]">close</span>
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : libraryTab === 'stats' ? (
+              (() => {
+                const totalMins = Math.floor(listeningStats.totalSeconds / 60);
+                const topTracks = Object.values(listeningStats.trackPlays)
+                  .sort((a, b) => b.count - a.count)
+                  .slice(0, 6);
+                const maxCount = Math.max(1, topTracks[0]?.count || 1);
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-2xl bg-white/[0.06] p-3.5 ring-1 ring-white/10">
+                        <div className="text-[11px] text-white/50">{isEn ? 'Listening Time' : '累计专注听歌'}</div>
+                        <div className="mt-1 font-mono text-2xl font-bold text-white">
+                          {totalMins} <span className="text-xs font-normal text-white/55">{isEn ? 'min' : '分钟'}</span>
+                        </div>
+                      </div>
+                      <div className="rounded-2xl bg-white/[0.06] p-3.5 ring-1 ring-white/10">
+                        <div className="text-[11px] text-white/50">{isEn ? 'Tracks Played' : '累计播放次数'}</div>
+                        <div className="mt-1 font-mono text-2xl font-bold text-sky-300">
+                          {listeningStats.totalPlays} <span className="text-xs font-normal text-white/55">{isEn ? 'plays' : '次'}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl bg-white/[0.04] p-3.5 ring-1 ring-white/10">
+                      <div className="mb-2.5 flex items-center justify-between text-xs font-semibold text-white/85">
+                        <span>{isEn ? 'Top Played Tracks' : '单曲播放榜 Top 6'}</span>
+                        <span className="text-[10.5px] font-normal text-white/45">{customPlaylists.length} {isEn ? 'playlists' : '个自定义歌单'}</span>
+                      </div>
+                      {topTracks.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-white/45">
+                          {isEn ? 'Play songs to build your listening profile.' : '开始听歌后将自动统计你的高频曲目与学习伴奏偏好。'}
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {topTracks.map((tr, i) => (
+                            <div key={`${tr.title}-${i}`} className="space-y-1">
+                              <div className="flex items-center justify-between text-[11.5px]">
+                                <span className="truncate font-medium text-white">
+                                  <span className="mr-1.5 font-mono text-white/45">#{i + 1}</span>
+                                  {tr.title}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10.5px] text-sky-300">{tr.count}×</span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-sky-400 to-rose-400"
+                                  style={{ width: `${Math.max(12, Math.round((tr.count / maxCount) * 100))}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()
+            ) : libraryTab === 'local' ? (
               localTracks.length === 0 ? (
                 <div className="py-12 text-center text-xs text-white/45">
                   {isEn ? 'No local tracks imported yet' : '暂未导入本机音频，可切到「本机曲库」导入'}
@@ -2902,6 +4170,66 @@ export default function DesktopMusicStudio({
                     </button>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            {/* Pro DSP Engine: Vocal Remover (Karaoke), 8D Spatial Pan & Stereo Reverb */}
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded-2xl bg-white/[0.05] px-4 py-3 ring-1 ring-white/10">
+                <div>
+                  <div className="text-xs font-semibold">{isEn ? 'Vocal Remover (Karaoke)' : '人声消除 / 伴奏模式'}</div>
+                  <div className="text-[11px] text-white/50">{isEn ? 'Mid-Side L-R instrumental isolation' : '实时中置人声抵消，一键变伴奏'}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVocalRemover((v) => !v)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
+                    vocalRemover ? 'bg-sky-400 text-black' : 'bg-white/10 text-white/65'
+                  }`}
+                >
+                  {vocalRemover ? (isEn ? 'ON' : '开') : (isEn ? 'OFF' : '关')}
+                </button>
+              </div>
+              <div className="flex items-center justify-between rounded-2xl bg-white/[0.05] px-4 py-3 ring-1 ring-white/10">
+                <div>
+                  <div className="text-xs font-semibold">{isEn ? '8D Spatial Audio' : '8D 环绕声场'}</div>
+                  <div className="text-[11px] text-white/50">{isEn ? 'Smooth 360° stereo auto-pan' : '自动双耳声像缓慢环绕（推荐耳机）'}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSpatial8D((v) => !v)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
+                    spatial8D ? 'bg-rose-400 text-black' : 'bg-white/10 text-white/65'
+                  }`}
+                >
+                  {spatial8D ? (isEn ? 'ON' : '开') : (isEn ? 'OFF' : '关')}
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/[0.05] px-4 py-3 ring-1 ring-white/10">
+              <div>
+                <div className="text-xs font-semibold">{isEn ? 'Spatial Reverb' : '立体声空间混响'}</div>
+                <div className="text-[11px] text-white/50">{isEn ? 'Real-time stereo convolution room acoustics' : '卷积混响声场，模拟不同空间听感'}</div>
+              </div>
+              <div className="flex gap-1">
+                {([
+                  { id: 'off', label: isEn ? 'Off' : '关' },
+                  { id: 'studio', label: isEn ? 'Studio' : '录音棚' },
+                  { id: 'hall', label: isEn ? 'Hall' : '音乐厅' },
+                  { id: 'cathedral', label: isEn ? 'Cathedral' : '深夜礼堂' },
+                ] as Array<{ id: ReverbPreset; label: string }>).map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setReverbPreset(r.id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                      reverbPreset === r.id ? 'bg-white text-black' : 'bg-white/10 text-white/70 hover:bg-white/20'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
               </div>
             </div>
           </div>

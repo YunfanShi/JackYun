@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "id": "jackyun-scanner",
+  "name": "JackYun Scanner · 4K 试卷扫描",
+  "description": "Apple Silicon 原生 Swift/Metal 文档扫描软件：专配 DJI Osmo Pocket 4 与 iPhone 共享相机，空格即扫，本地 Vision OCR 可搜索 PDF，联动 Google Drive 自动上传与无限快捷归档路径。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos"
+  ],
+  "capabilities": [
+    "ui",
+    "storage",
+    "command",
+    "native-app",
+    "cloud-sync"
+  ],
+  "permissions": [
+    "native-app-launch",
+    "google-drive",
+    "filesystem-export",
+    "camera-device",
+    "module-storage"
+  ],
+  "ui": {
+    "title": "JackYun Scanner · 4K 试卷扫描",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "document_scanner",
+    "accent": "#60a5fa",
+    "category": "native-software"
+  },
+  "nativeApp": {
+    "kind": "macos-app",
+    "appPath": "/Applications/JackYun Scanner.app",
+    "fallbackPaths": [
+      "~/Applications/JackYun Scanner.app"
+    ],
+    "bundleId": "com.jackyun.scanner",
+    "processName": "JackYun Scanner"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "jackyun-scanner.launch",
+        "title": "启动原生 4K 试卷扫描仪",
+        "icon": "document_scanner",
+        "shortcut": "⌘⇧S",
+        "action": "native-launch",
+        "args": [
+          "--auto-upload"
+        ]
+      },
+      {
+        "id": "jackyun-scanner.preset-math",
+        "title": "切换 Google Drive 快捷路径：数学试卷",
+        "icon": "functions",
+        "shortcut": "⌘1",
+        "action": "drive-select-preset",
+        "args": [
+          "preset-math"
+        ]
+      },
+      {
+        "id": "jackyun-scanner.preset-physics",
+        "title": "切换 Google Drive 快捷路径：物理试卷",
+        "icon": "science",
+        "shortcut": "⌘2",
+        "action": "drive-select-preset",
+        "args": [
+          "preset-physics"
+        ]
+      },
+      {
+        "id": "jackyun-scanner.preset-cs",
+        "title": "切换 Google Drive 快捷路径：CS 资料",
+        "icon": "terminal",
+        "shortcut": "⌘3",
+        "action": "drive-select-preset",
+        "args": [
+          "preset-cs"
+        ]
+      },
+      {
+        "id": "jackyun-scanner.preset-mistakes",
+        "title": "切换 Google Drive 快捷路径：错题归档",
+        "icon": "bookmark",
+        "shortcut": "⌘4",
+        "action": "drive-select-preset",
+        "args": [
+          "preset-mistakes"
+        ]
+      }
+    ]
+  },
+  "minDesktopVersion": "0.4.3",
+  "files": {
+    "index.html": "8cd7e1401a323c074a37e38528b0eff7aa62920dcb0d4adfae782649eba35f8c"
+  }
+}

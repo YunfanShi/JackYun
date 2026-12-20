@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Class Island</title>
+  <script src="/__desktop/v1/sdk.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: transparent; color: #f4f4f5; user-select: none;
+    }
+    .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .tag { font-size: 11px; color: #8b8b94; }
+    .now {
+      padding: 10px 12px; border-radius: 12px;
+      background: #18181b; border: 1px solid rgba(255,255,255,0.08);
+      margin-bottom: 10px;
+    }
+    .now-title { font-size: 14px; font-weight: 600; letter-spacing: -0.02em; }
+    .now-sub { font-size: 11px; color: #8b8b94; margin-top: 2px; }
+    .list { max-height: 82px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+    .item {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 5px 8px; border-radius: 8px; background: rgba(255,255,255,0.04); font-size: 11px;
+    }
+    .del { border: 0; background: transparent; color: #71717a; cursor: pointer; font-size: 12px; padding: 0 4px; }
+    .del:hover { color: #f87171; }
+    form { display: flex; gap: 5px; }
+    input {
+      min-width: 0; background: #18181b; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 8px; padding: 5px 7px; color: #f4f4f5; font-size: 11px; outline: none;
+    }
+    button.add {
+      border: 0; border-radius: 8px; padding: 5px 10px; font-size: 11px; font-weight: 600;
+      background: #f4f4f5; color: #09090b; cursor: pointer; shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <span style="font-size:12px;font-weight:600;">今日课表</span>
+    <span id="clock" class="tag">--:--</span>
+  </div>
+  <div class="now">
+    <div id="nowTitle" class="now-title">暂无课程</div>
+    <div id="nowSub" class="now-sub">在下方添加课程与时间</div>
+  </div>
+  <div id="list" class="list"></div>
+  <form id="form">
+    <input id="time" type="time" value="09:00" style="width:74px" required />
+    <input id="name" placeholder="课程名（如 Physics）" style="flex:1" required />
+    <button class="add" type="submit">添加</button>
+  </form>
+  <script>
+    (function () {
+      var items = [
+        { time: '08:30', duration: 45, name: 'Mathematics' },
+        { time: '09:30', duration: 45, name: 'Physics' },
+        { time: '10:30', duration: 45, name: 'Computer Science' }
+      ];
+      var clockEl = document.getElementById('clock');
+      var nowTitle = document.getElementById('nowTitle');
+      var nowSub = document.getElementById('nowSub');
+      var listEl = document.getElementById('list');
+      var formEl = document.getElementById('form');
+      var timeEl = document.getElementById('time');
+      var nameEl = document.getElementById('name');
+
+      function toMin(hhmm) {
+        var p = String(hhmm || '00:00').split(':');
+        return Number(p[0] || 0) * 60 + Number(p[1] || 0);
+      }
+
+      function save() {
+        window.JackYunDesktop.storage.set('timetable', items).catch(function () {});
+      }
+
+      function render() {
+        items.sort(function (a, b) { return toMin(a.time) - toMin(b.time); });
+        var now = new Date();
+        var curMin = now.getHours() * 60 + now.getMinutes();
+        clockEl.textContent = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+
+        var current = null;
+        var next = null;
+        for (var i = 0; i < items.length; i++) {
+          var start = toMin(items[i].time);
+          var end = start + (items[i].duration || 45);
+          if (curMin >= start && curMin < end) { current = { item: items[i], left: end - curMin }; break; }
+          if (curMin < start && !next) { next = { item: items[i], until: start - curMin }; }
+        }
+
+        if (current) {
+          nowTitle.textContent = current.item.name;
+          nowSub.textContent = '上课中 · 距下课 ' + current.left + ' 分钟';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: current.item.name + ' · ' + current.left + 'm', running: true }, '*');
+        } else if (next) {
+          nowTitle.textContent = '下一节：' + next.item.name;
+          nowSub.textContent = next.item.time + ' 开始（' + next.until + ' 分钟后）';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: next.item.time + ' ' + next.item.name, running: false }, '*');
+        } else {
+          nowTitle.textContent = '今日课程已结束';
+          nowSub.textContent = items.length ? '共 ' + items.length + ' 节课' : '在下方添加今日课程';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Class Done', running: false }, '*');
+        }
+
+        listEl.innerHTML = '';
+        items.forEach(function (it, idx) {
+          var row = document.createElement('div');
+          row.className = 'item';
+          row.innerHTML = '<span><strong style="margin-right:6px;font-variant-numeric:tabular-nums">' + it.time + '</strong>' + it.name.replace(/</g, '&lt;') + '</span>';
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'del';
+          del.textContent = '×';
+          del.onclick = function () { items.splice(idx, 1); save(); render(); };
+          row.appendChild(del);
+          listEl.appendChild(row);
+        });
+      }
+
+      formEl.onsubmit = function (e) {
+        e.preventDefault();
+        var t = timeEl.value;
+        var n = nameEl.value.trim();
+        if (!t || !n) return;
+        items.push({ time: t, duration: 45, name: n.slice(0, 24) });
+        nameEl.value = '';
+        save();
+        render();
+      };
+
+      window.JackYunDesktop.storage.get('timetable').then(function (r) {
+        if (r && Array.isArray(r.value)) items = r.value;
+        render();
+      }).catch(render);
+      setInterval(render, 15000);
+    })();
+  </script>
+</body>
+</html>

@@ -336,28 +336,80 @@ export default function DesktopPluginHost() {
       { id: 'nav-settings', group: 'nav', title: isEn ? 'Settings & System Diagnostics' : '偏好设置与系统诊断', subtitle: '/settings', icon: 'settings', shortcut: '⌘,', keywords: 'settings diagnostics system backup lan 设置 诊断 备份 局域网', run: closeAnd(() => router.push('/settings')) },
     ];
 
-    const pluginCommands: CommandItem[] = plugins.map((plugin) => ({
-      id: `plugin-${plugin.id}`,
-      group: 'plugin',
-      title: plugin.name,
-      subtitle: `${plugin.ui?.surface === 'widget' ? t.surfaceWidget : t.surfaceWorkspace} · v${plugin.version}`,
-      icon: plugin.ui?.surface === 'widget' ? 'picture_in_picture_alt' : 'extension',
-      keywords: `${plugin.name} ${plugin.id} plugin widget 插件`,
-      plugin,
-      run: closeAnd(() => {
-        if (plugin.ui?.surface === 'widget') {
-          void openNativeWindow({
-            action: 'open-plugin',
-            pluginId: plugin.id,
-            title: plugin.name,
-            width: 320,
-            height: 290,
+    const pluginCommands: CommandItem[] = [];
+    for (const plugin of plugins) {
+      const runtimeTag = plugin.nativeApp
+        ? plugin.nativeApp.kind === 'macos-app'
+          ? (isEn ? 'Native macOS App' : 'macOS 原生软件')
+          : plugin.nativeApp.kind === 'url-scheme'
+            ? 'URL Scheme'
+            : (isEn ? 'Native CLI / Script' : '原生 CLI / 脚本')
+        : plugin.ui?.surface === 'widget'
+          ? t.surfaceWidget
+          : t.surfaceWorkspace;
+      pluginCommands.push({
+        id: `plugin-${plugin.id}`,
+        group: 'plugin',
+        title: plugin.name,
+        subtitle: `${runtimeTag} · v${plugin.version || plugin.active || '1.0.0'}`,
+        icon: plugin.ui?.icon || (plugin.nativeApp ? 'apps' : plugin.ui?.surface === 'widget' ? 'picture_in_picture_alt' : 'extension'),
+        keywords: `${plugin.name} ${plugin.id} plugin widget native app 插件 原生软件 扫描`,
+        plugin,
+        run: closeAnd(() => {
+          if (plugin.ui?.surface === 'widget') {
+            void openNativeWindow({
+              action: 'open-plugin',
+              pluginId: plugin.id,
+              title: plugin.name,
+              width: 320,
+              height: 290,
+            });
+          } else {
+            router.push(`/plugins?open=${encodeURIComponent(plugin.id)}`);
+          }
+        }),
+      });
+
+      if (plugin.enabled && Array.isArray(plugin.contributes?.commands)) {
+        for (const cmd of plugin.contributes.commands) {
+          pluginCommands.push({
+            id: `plugin-cmd-${plugin.id}-${cmd.id}`,
+            group: 'plugin',
+            title: `${plugin.name}: ${cmd.title}`,
+            subtitle: cmd.action === 'native-launch'
+              ? (isEn ? 'Launch native software directly' : '直接启动原生软件进程')
+              : cmd.action === 'drive-select-preset'
+                ? (isEn ? 'Switch Google Drive quick-save preset' : '切换 Google Drive 快捷保存路径')
+                : (isEn ? 'Plugin command' : '插件命令'),
+            icon: cmd.icon || plugin.ui?.icon || 'bolt',
+            shortcut: cmd.shortcut,
+            keywords: `${plugin.name} ${plugin.id} ${cmd.title} ${cmd.id} native command 扫描 google drive`,
+            run: closeAnd(async () => {
+              if (cmd.action === 'native-launch') {
+                await fetch('/__desktop/v1/packages', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    action: 'native-control',
+                    id: plugin.id,
+                    op: 'launch',
+                    args: Array.isArray(cmd.args) ? cmd.args : [],
+                  }),
+                }).catch(() => {});
+              } else if (cmd.action === 'drive-select-preset' && Array.isArray(cmd.args) && cmd.args[0]) {
+                await fetch('/__desktop/v1/google-drive', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'select-preset', presetId: cmd.args[0] }),
+                }).catch(() => {});
+              } else {
+                router.push(`/plugins?open=${encodeURIComponent(plugin.id)}`);
+              }
+            }),
           });
-        } else {
-          router.push(`/plugins?open=${encodeURIComponent(plugin.id)}`);
         }
-      }),
-    }));
+      }
+    }
 
     return [...systemCommands, ...navCommands, ...pluginCommands];
   }, [isEn, plugins, router, t.surfaceWidget, t.surfaceWorkspace]);

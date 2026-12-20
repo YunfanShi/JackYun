@@ -176,6 +176,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [studioOpen, setStudioOpen] = useState(false);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [localAiDrawerOpen, setLocalAiDrawerOpen] = useState(false);
 
   // Add/Edit Profile form
   const [pName, setPName] = useState('DeepSeek');
@@ -3665,8 +3666,27 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           </button>
           <button
             type="button"
+            title={isEn ? 'Connect Local AI (LM Studio / Ollama / MLX)' : '连接本地 AI（LM Studio / Ollama / MLX）'}
+            onClick={() => {
+              setLocalAiDrawerOpen((v) => !v);
+              setProfileDrawerOpen(false);
+            }}
+            className={`relative grid h-9 w-9 place-items-center rounded-xl transition-colors ${localAiDrawerOpen ? 'bg-emerald-500 text-zinc-950 shadow-sm' : 'text-white/55 hover:bg-white/[0.1] hover:text-white'}`}
+          >
+            <span className="material-icons-round text-[18px]">dns</span>
+            <span
+              className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-[#0c0d12] ${
+                servers.some((s) => s.online) ? 'bg-emerald-400' : 'bg-zinc-500'
+              }`}
+            />
+          </button>
+          <button
+            type="button"
             title={isEn ? 'API Profiles' : 'API 档案管理'}
-            onClick={() => setProfileDrawerOpen((v) => !v)}
+            onClick={() => {
+              setProfileDrawerOpen((v) => !v);
+              setLocalAiDrawerOpen(false);
+            }}
             className={`grid h-9 w-9 place-items-center rounded-xl transition-colors ${profileDrawerOpen ? 'bg-white text-zinc-950 shadow-sm' : 'text-white/55 hover:bg-white/[0.1] hover:text-white'}`}
           >
             <span className="material-icons-round text-[18px]">key</span>
@@ -3720,6 +3740,29 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
               </div>
               <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                {!modelOptions.some((m) => m.kind === 'local') && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.08] px-2.5 py-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[11px] font-semibold text-emerald-300">
+                        {isEn ? 'Local AI not connected' : '本机模型未连接'}
+                      </div>
+                      <div className="truncate text-[10px] text-white/55">
+                        LM Studio / Ollama / MLX
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        setLocalAiDrawerOpen(true);
+                        setProfileDrawerOpen(false);
+                        (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                      }}
+                      className="shrink-0 rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition-opacity hover:opacity-90"
+                    >
+                      {isEn ? 'Connect' : '连接本地 AI'}
+                    </button>
+                  </div>
+                )}
                 {modelOptions.length === 0 ? (
                   <div className="px-3 py-4 text-center text-xs text-[var(--muted-foreground)]">
                     {isEn ? 'No local models or API profiles yet.' : '暂未检测到本机模型或 API 档案'}
@@ -3761,25 +3804,51 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   })
                 )}
               </div>
-              <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--card-border)] pt-2">
-                <button
-                  type="button"
-                  onClick={() => void handleTestConnection()}
-                  disabled={connTestState.testing}
-                  className="flex-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30"
-                >
-                  {connTestState.testing ? (isEn ? 'Testing…' : '测速中…') : (connTestState.text || (isEn ? 'Test Latency' : '连通性测速'))}
-                </button>
+              <div className="mt-2 space-y-1.5 border-t border-[var(--card-border)] pt-2">
                 <button
                   type="button"
                   onClick={(e) => {
-                    setProfileDrawerOpen((v) => !v);
+                    setLocalAiDrawerOpen((v) => !v);
+                    setProfileDrawerOpen(false);
                     (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
                   }}
-                  className="flex-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30"
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                    servers.some((s) => s.online)
+                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  }`}
                 >
-                  {isEn ? `API Keys (${profiles.length})` : `API 档案 (${profiles.length})`}
+                  <span className={`h-1.5 w-1.5 rounded-full ${servers.some((s) => s.online) ? 'bg-emerald-400' : 'bg-zinc-400'}`} />
+                  <span className="material-icons-round text-[14px]">dns</span>
+                  <span>
+                    {servers.some((s) => s.online)
+                      ? (isEn
+                          ? `Local AI (${modelOptions.filter((m) => m.kind === 'local').length}) · Manage`
+                          : `本地 AI (${modelOptions.filter((m) => m.kind === 'local').length}) · 连接管理`)
+                      : (isEn ? 'Connect Local AI (LM Studio / Ollama)' : '连接本地 AI（LM Studio / Ollama）')}
+                  </span>
                 </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleTestConnection()}
+                    disabled={connTestState.testing}
+                    className="flex-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30"
+                  >
+                    {connTestState.testing ? (isEn ? 'Testing…' : '测速中…') : (connTestState.text || (isEn ? 'Test Latency' : '连通性测速'))}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      setProfileDrawerOpen((v) => !v);
+                      setLocalAiDrawerOpen(false);
+                      (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                    }}
+                    className="flex-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30"
+                  >
+                    {isEn ? `API Keys (${profiles.length})` : `API 档案 (${profiles.length})`}
+                  </button>
+                </div>
               </div>
             </div>
           </details>
@@ -4085,6 +4154,189 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {localAiDrawerOpen && (
+        <div className="jy-glass-popover mx-3 mt-1 rounded-[22px] px-5 py-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--foreground)]">
+                <span className="material-icons-round text-[16px] text-emerald-400">dns</span>
+                <span>{isEn ? 'Connect Local AI Models (LM Studio / Ollama / MLX)' : '连接本机大模型（LM Studio / Ollama / MLX）'}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                {isEn
+                  ? 'Zero-CORS local streaming alongside Companion Web AI & personal API keys.'
+                  : '本机零 CORS 真流式直连，可与浏览器 Companion AI 和个人 API 随时切换。'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLocalAiDrawerOpen(false)}
+              className="grid h-7 w-7 place-items-center rounded-lg text-[var(--muted-foreground)] hover:bg-white/10 hover:text-[var(--foreground)]"
+              title={isEn ? 'Close' : '关闭'}
+            >
+              <span className="material-icons-round text-[16px]">close</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {servers.map((s) => (
+              <div
+                key={s.id}
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] ${
+                  s.online
+                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-400'
+                    : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)]'
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${s.online ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
+                <span>
+                  {s.name} :{s.port} · {s.online ? (isEn ? `${s.models.length} model(s)` : `${s.models.length} 模型`) : (isEn ? 'Offline' : '未启动')}
+                </span>
+              </div>
+            ))}
+            <div className="ml-auto flex items-center gap-1.5">
+              <input
+                value={customPort}
+                onChange={(e) => setCustomPort(e.target.value)}
+                placeholder={isEn ? 'Custom port (e.g. 8080)' : '自定义端口（如 8080）'}
+                className="w-36 rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] text-[var(--foreground)] outline-none focus:border-emerald-500/50"
+              />
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => void scanLocalModels(customPort)}
+                className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30 disabled:opacity-50"
+              >
+                {scanning ? (isEn ? 'Scanning…' : '扫描中…') : (isEn ? 'Scan Port' : '扫描端口')}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={Boolean(startingServer)}
+              onClick={async () => {
+                setStartingServer('auto');
+                setLaunchNotice(null);
+                try {
+                  const res = await fetch('/__desktop/v1/local-ai/start-server', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ target: 'auto' }),
+                  });
+                  const j = await res.json().catch(() => ({}));
+                  if (!res.ok) throw new Error(j?.error || `HTTP ${res.status}`);
+                  setLaunchNotice({ ok: true, text: j?.result?.message || (isEn ? 'Local server started, scanning models…' : '已启动本机服务，正在扫描模型…') });
+                  window.setTimeout(() => void scanLocalModels(), 600);
+                } catch (err) {
+                  setLaunchNotice({ ok: false, text: err instanceof Error ? err.message : (isEn ? 'Auto-start failed' : '自动启动失败') });
+                } finally {
+                  setStartingServer('');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <span className="material-icons-round text-[15px]">bolt</span>
+              <span>{startingServer === 'auto' ? (isEn ? 'Starting…' : '正在探测并启动…') : (isEn ? 'Auto-Detect & Start Local AI' : '自动探测并启动本机模型')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(startingServer)}
+              onClick={async () => {
+                setStartingServer('lmstudio');
+                setLaunchNotice(null);
+                try {
+                  const res = await fetch('/__desktop/v1/local-ai/start-server', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ target: 'lmstudio' }),
+                  });
+                  const j = await res.json().catch(() => ({}));
+                  if (!res.ok) throw new Error(j?.error || `HTTP ${res.status}`);
+                  setLaunchNotice({ ok: true, text: j?.result?.message || (isEn ? 'LM Studio started, scanning models…' : '已启动 LM Studio，正在扫描模型…') });
+                  window.setTimeout(() => void scanLocalModels(), 600);
+                } catch (err) {
+                  setLaunchNotice({ ok: false, text: err instanceof Error ? err.message : (isEn ? 'Start failed' : '启动失败') });
+                } finally {
+                  setStartingServer('');
+                }
+              }}
+              className="rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              {startingServer === 'lmstudio' ? (isEn ? 'Starting…' : '启动中…') : (isEn ? 'Start LM Studio (:1234)' : '一键启动 LM Studio (:1234)')}
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(startingServer)}
+              onClick={async () => {
+                setStartingServer('ollama');
+                setLaunchNotice(null);
+                try {
+                  const res = await fetch('/__desktop/v1/local-ai/start-server', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ target: 'ollama' }),
+                  });
+                  const j = await res.json().catch(() => ({}));
+                  if (!res.ok) throw new Error(j?.error || `HTTP ${res.status}`);
+                  setLaunchNotice({ ok: true, text: j?.result?.message || (isEn ? 'Ollama started, scanning models…' : '已启动 Ollama，正在扫描模型…') });
+                  window.setTimeout(() => void scanLocalModels(), 600);
+                } catch (err) {
+                  setLaunchNotice({ ok: false, text: err instanceof Error ? err.message : (isEn ? 'Start failed' : '启动失败') });
+                } finally {
+                  setStartingServer('');
+                }
+              }}
+              className="rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              {startingServer === 'ollama' ? (isEn ? 'Starting…' : '启动中…') : (isEn ? 'Start Ollama (:11434)' : '一键启动 Ollama (:11434)')}
+            </button>
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => void scanLocalModels()}
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30 disabled:opacity-50"
+            >
+              <span className="material-icons-round text-[14px]">refresh</span>
+              <span>{scanning ? (isEn ? 'Scanning…' : '扫描中…') : (isEn ? 'Rescan Local Models' : '重新扫描本机模型')}</span>
+            </button>
+          </div>
+
+          {launchNotice && (
+            <div className={`rounded-xl border px-3 py-2 text-[11px] ${launchNotice.ok ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400' : 'border-amber-500/35 bg-amber-500/10 text-amber-400'}`}>
+              {launchNotice.text}
+            </div>
+          )}
+
+          <div className="grid gap-2 md:grid-cols-3">
+            {[
+              { id: 'drawer-lmstudio', label: 'LM Studio CLI (:1234)', cmd: '~/.lmstudio/bin/lms server start --port 1234' },
+              { id: 'drawer-ollama', label: 'Ollama (:11434)', cmd: 'ollama serve' },
+              { id: 'drawer-mlx', label: 'MLX Server (:8000)', cmd: 'mlx_lm.server --model mlx-community/Qwen2.5-7B-Instruct-4bit --port 8000' },
+            ].map((item) => (
+              <div key={item.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] font-medium text-[var(--muted-foreground)]">{item.label}</div>
+                  <code className="block truncate font-mono text-[10.5px] text-[var(--foreground)]">{item.cmd}</code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(item.cmd);
+                    setCopiedCmd(item.id);
+                    window.setTimeout(() => setCopiedCmd((cur) => (cur === item.id ? '' : cur)), 1600);
+                  }}
+                  className="shrink-0 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2 py-1 text-[10px] font-medium text-[var(--foreground)] hover:border-[var(--foreground)]/30"
+                >
+                  {copiedCmd === item.id ? (isEn ? 'Copied ✓' : '已复制') : (isEn ? 'Copy' : '复制')}
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -5105,6 +5357,21 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                             </button>
                           );
                         })}
+                      </div>
+                      <div className="mt-1.5 border-t border-white/[0.08] pt-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocalAiDrawerOpen(true);
+                            setProfileDrawerOpen(false);
+                            setComposerPopover('none');
+                          }}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1.5 text-[11.5px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20"
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${servers.some((s) => s.online) ? 'bg-emerald-400' : 'bg-zinc-400'}`} />
+                          <span className="material-icons-round text-[14px]">dns</span>
+                          <span>{isEn ? 'Connect / Start Local AI' : '连接本地 AI / 一键启动本机模型'}</span>
+                        </button>
                       </div>
                     </div>
                   )}

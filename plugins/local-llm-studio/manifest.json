@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "local-llm-studio",
+  "name": "Local LLM Studio 本地模型台",
+  "description": "由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp / MLX，含 3 步连接排查与零 CORS 推理。",
+  "version": "1.2.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos",
+    "web"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage",
+    "local-llm"
+  ],
+  "ui": {
+    "title": "Local LLM Studio",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "memory",
+    "accent": "#a78bfa",
+    "category": "ai"
+  },
+  "minDesktopVersion": "0.4.0",
+  "files": {
+    "index.html": "29a2abd7122407f26b69d23bd23c00e296e386be2b03745d2e3708093758903b"
+  }
+}

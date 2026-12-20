@@ -1,0 +1,507 @@
+{
+  "schemaVersion": 1,
+  "repo": "YunfanShi/JackYun",
+  "branch": "main",
+  "releaseTag": "v0.4.5",
+  "updatedAt": "2026-12-20",
+  "pluginCount": 12,
+  "plugins": [
+    {
+      "id": "lan-music-sync",
+      "name": "局域网同步音乐室",
+      "description": "基于 SDK 与 lan-sync 权限，向同 Wi-Fi 手机/平板广播毫秒同步音乐播放与进度。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage",
+        "lan-sync"
+      ],
+      "ui": {
+        "title": "局域网同步音乐室",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "graphic_eq",
+        "accent": "#c084fc",
+        "category": "lan"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-lan-music-sync-1.0.0.tar.gz",
+      "archiveSha256": "d59bf3e04d8b78694ed156319c23d4ee4ff1066c09170e28fa8f78ae60be9a02",
+      "archiveSize": 4133,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-lan-music-sync-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/lan-music-sync",
+      "files": {
+        "index.html": "57c4a096b52af8bee2229f3621485acf0de90479a69853f6b4b06d13ea593969"
+      }
+    },
+    {
+      "id": "sample-notes",
+      "name": "桌面随手记",
+      "description": "轻量级本地笔记工作台，支持关键字搜索与独立 SQLite 沙箱存储，可一键升级与回退。",
+      "version": "1.1.0",
+      "platforms": [
+        "macos",
+        "web",
+        "android"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage"
+      ],
+      "ui": {
+        "title": "桌面随手记",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "edit_note",
+        "accent": "#60a5fa",
+        "category": "study"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-sample-notes-1.1.0.tar.gz",
+      "archiveSha256": "693e78d3ff9d8a232a3c54d46f1c02b764f156ffb5166f0961d3723d4c95f313",
+      "archiveSize": 2426,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-sample-notes-1.1.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/sample-notes",
+      "files": {
+        "index.html": "0322e7e48a1442e1cad00c4692e8bd03cf28fc18cf84fe780d04a15ef94df7c4"
+      }
+    },
+    {
+      "id": "bionic-reader",
+      "name": "Bionic Reading 仿生速读台",
+      "description": "替代 Bionic。粘贴雅思阅读或 A-Level 英文文献，实时调节锚点加粗强度与字号，本地离线保存。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web",
+        "android"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage"
+      ],
+      "ui": {
+        "title": "Bionic Reader",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "auto_stories",
+        "accent": "#38bdf8",
+        "category": "study"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-bionic-reader-1.0.0.tar.gz",
+      "archiveSha256": "0b4fd018ded8d17e8600805941fd39ff48e9f54b77e66856f7a49a81de6cfc8b",
+      "archiveSize": 3112,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-bionic-reader-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/bionic-reader",
+      "files": {
+        "index.html": "313e7623be60930328b44c970a070281a1cd608f74293f66b2cc57485b42cc78"
+      }
+    },
+    {
+      "id": "class-island",
+      "name": "Class Island 课表灵动岛",
+      "description": "参考 ClassIsland。常驻顶部的极简课表胶囊，实时显示当前课程与下课倒计时。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web",
+        "android"
+      ],
+      "capabilities": [
+        "ui",
+        "storage",
+        "widget"
+      ],
+      "permissions": [
+        "module-storage"
+      ],
+      "ui": {
+        "title": "Class Island",
+        "entry": "index.html",
+        "surface": "widget",
+        "icon": "event",
+        "accent": "#60a5fa",
+        "category": "study"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-class-island-1.0.0.tar.gz",
+      "archiveSha256": "28dd30d45a79f4fb93d65999509ca5e87a9fa76f4cad581ea07e723f36610adb",
+      "archiveSize": 3248,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-class-island-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/class-island",
+      "files": {
+        "index.html": "4b0ddcff0ff0c9a60116d12fca8086e589d833c4cb1e4d323a019531d47267f9"
+      }
+    },
+    {
+      "id": "cue-explorer",
+      "name": "CUE SQL 检索器",
+      "description": "基于桌面 SDK 与 read-cues 权限，按学科与关键字毫秒检索 SQLite 错题库并收藏。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage",
+        "read-cues"
+      ],
+      "ui": {
+        "title": "CUE SQL 检索器",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "manage_search",
+        "accent": "#818cf8",
+        "category": "study"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-cue-explorer-1.0.0.tar.gz",
+      "archiveSha256": "6f5e96ed0650da28326ff4dcc68685d9c5077473b7b768be69dc41715d4c10df",
+      "archiveSize": 2654,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-cue-explorer-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/cue-explorer",
+      "files": {
+        "index.html": "31713e9ce8afa3fd76942fc8ce0c60e562c964c7387b144858004fd608c86c3e"
+      }
+    },
+    {
+      "id": "deep-calmness",
+      "name": "Deep Calmness 专注声景工坊",
+      "description": "100% 本地 Web Audio 实时合成白噪音（雨声/褐噪/粉噪/海浪/风声）、40Hz Gamma 专注双耳节拍与 4-7-8/盒式呼吸引导。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web",
+        "android"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage"
+      ],
+      "ui": {
+        "title": "Deep Calmness",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "spa",
+        "accent": "#34d399",
+        "category": "focus"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-deep-calmness-1.0.0.tar.gz",
+      "archiveSha256": "1ff9a83ce51130c36653daaf651ba25257006483adcc983ab2bb5efe6344afdf",
+      "archiveSize": 6046,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-deep-calmness-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/deep-calmness",
+      "files": {
+        "index.html": "b8caa8e79d8e73aa74aae73c0623064e3687eb057d1b5f7d35bbf085d5b5f371"
+      }
+    },
+    {
+      "id": "jackyun-scanner",
+      "name": "JackYun Scanner · 4K 试卷扫描",
+      "description": "Apple Silicon 原生 Swift/Metal 文档扫描软件：专配 DJI Osmo Pocket 4 与 iPhone 共享相机，空格即扫，本地 Vision OCR 可搜索 PDF，联动 Google Drive 自动上传与无限快捷归档路径。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos"
+      ],
+      "capabilities": [
+        "ui",
+        "storage",
+        "command",
+        "native-app",
+        "cloud-sync"
+      ],
+      "permissions": [
+        "native-app-launch",
+        "google-drive",
+        "filesystem-export",
+        "camera-device",
+        "module-storage"
+      ],
+      "ui": {
+        "title": "JackYun Scanner · 4K 试卷扫描",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "document_scanner",
+        "accent": "#60a5fa",
+        "category": "native-software"
+      },
+      "nativeApp": {
+        "kind": "macos-app",
+        "appPath": "/Applications/JackYun Scanner.app",
+        "fallbackPaths": [
+          "~/Applications/JackYun Scanner.app"
+        ],
+        "bundleId": "com.jackyun.scanner",
+        "processName": "JackYun Scanner"
+      },
+      "contributes": {
+        "commands": [
+          {
+            "id": "jackyun-scanner.launch",
+            "title": "启动原生 4K 试卷扫描仪",
+            "icon": "document_scanner",
+            "shortcut": "⌘⇧S",
+            "action": "native-launch",
+            "args": [
+              "--auto-upload"
+            ]
+          },
+          {
+            "id": "jackyun-scanner.preset-math",
+            "title": "切换 Google Drive 快捷路径：数学试卷",
+            "icon": "functions",
+            "shortcut": "⌘1",
+            "action": "drive-select-preset",
+            "args": [
+              "preset-math"
+            ]
+          },
+          {
+            "id": "jackyun-scanner.preset-physics",
+            "title": "切换 Google Drive 快捷路径：物理试卷",
+            "icon": "science",
+            "shortcut": "⌘2",
+            "action": "drive-select-preset",
+            "args": [
+              "preset-physics"
+            ]
+          },
+          {
+            "id": "jackyun-scanner.preset-cs",
+            "title": "切换 Google Drive 快捷路径：CS 资料",
+            "icon": "terminal",
+            "shortcut": "⌘3",
+            "action": "drive-select-preset",
+            "args": [
+              "preset-cs"
+            ]
+          },
+          {
+            "id": "jackyun-scanner.preset-mistakes",
+            "title": "切换 Google Drive 快捷路径：错题归档",
+            "icon": "bookmark",
+            "shortcut": "⌘4",
+            "action": "drive-select-preset",
+            "args": [
+              "preset-mistakes"
+            ]
+          }
+        ]
+      },
+      "minDesktopVersion": "0.4.3",
+      "archive": "plugin-jackyun-scanner-1.0.0.tar.gz",
+      "archiveSha256": "31cdf715212ec4040a96c4c2e4e627407b0ce421a6dd8a2babca55601194d293",
+      "archiveSize": 14642,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-jackyun-scanner-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/jackyun-scanner",
+      "files": {
+        "index.html": "8cd7e1401a323c074a37e38528b0eff7aa62920dcb0d4adfae782649eba35f8c"
+      }
+    },
+    {
+      "id": "keep-awake",
+      "name": "Keep Awake 防休眠引擎",
+      "description": "替代 Amphetamine（安非他命）。调用 macOS 原生 caffeinate，支持 30m/1h/2h/无限常亮与顶部悬浮胶囊。",
+      "version": "1.1.0",
+      "platforms": [
+        "macos"
+      ],
+      "capabilities": [
+        "ui",
+        "storage",
+        "widget"
+      ],
+      "permissions": [
+        "module-storage",
+        "power-control"
+      ],
+      "ui": {
+        "title": "Keep Awake",
+        "entry": "index.html",
+        "surface": "widget",
+        "icon": "bolt",
+        "accent": "#fbbf24",
+        "category": "system"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-keep-awake-1.1.0.tar.gz",
+      "archiveSha256": "5b713d41284754358a538e5c3f8b1315bbdb2524b433501427edfa6936c6013f",
+      "archiveSize": 4209,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-keep-awake-1.1.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/keep-awake",
+      "files": {
+        "index.html": "7c6508139d651ab8031278c536274a2d73cd064861c358e18378ee2af8fc242b"
+      }
+    },
+    {
+      "id": "local-llm-studio",
+      "name": "Local LLM Studio 本地模型台",
+      "description": "由桌面兼容层自动探测并直连本机 LM Studio / Ollama / llama.cpp / MLX，含 3 步连接排查与零 CORS 推理。",
+      "version": "1.2.0",
+      "platforms": [
+        "macos",
+        "web"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage",
+        "local-llm"
+      ],
+      "ui": {
+        "title": "Local LLM Studio",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "memory",
+        "accent": "#a78bfa",
+        "category": "ai"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-local-llm-studio-1.2.0.tar.gz",
+      "archiveSha256": "6f4db9d98ecb0eaad9fa95d91636504baf9698b48dd3cc71fe52054ac70e49bd",
+      "archiveSize": 5059,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-local-llm-studio-1.2.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/local-llm-studio",
+      "files": {
+        "index.html": "29a2abd7122407f26b69d23bd23c00e296e386be2b03745d2e3708093758903b"
+      }
+    },
+    {
+      "id": "lan-file-drop",
+      "name": "LocalDrop 校园免发现快传",
+      "description": "替代 LocalSend。不依赖 mDNS 发现，校园网直连 IP 或热点/USB 共享即可与手机互传文件、图片和文本。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web"
+      ],
+      "capabilities": [
+        "ui",
+        "storage"
+      ],
+      "permissions": [
+        "module-storage",
+        "lan-sync"
+      ],
+      "ui": {
+        "title": "LocalDrop 快传",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "swap_horiz",
+        "accent": "#22d3ee",
+        "category": "lan"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-lan-file-drop-1.0.0.tar.gz",
+      "archiveSha256": "3a0b9880d2e30673fdafcd88a7043844525fd465e8a8b6b066fa6e32b4eb8880",
+      "archiveSize": 4433,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-lan-file-drop-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/lan-file-drop",
+      "files": {
+        "index.html": "0d9ded607fe7d8555dfeb8fd57104570959413523195470738ee779037214dc9"
+      }
+    },
+    {
+      "id": "pomodoro-focus",
+      "name": "Pomodoro Focus 番茄钟",
+      "description": "常驻工作台的可拖动黑曜石番茄专注悬浮组件，支持折叠胶囊态（25:00 Focus）与本地专注轮次统计。",
+      "version": "1.1.0",
+      "platforms": [
+        "macos",
+        "web",
+        "android"
+      ],
+      "capabilities": [
+        "ui",
+        "storage",
+        "widget"
+      ],
+      "permissions": [
+        "module-storage"
+      ],
+      "ui": {
+        "title": "Pomodoro Focus",
+        "entry": "index.html",
+        "surface": "widget",
+        "icon": "timer",
+        "accent": "#f43f5e",
+        "category": "focus"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-pomodoro-focus-1.1.0.tar.gz",
+      "archiveSha256": "22c21c765cbebc00e414035eacee167d490816aa5438f321b4852505c4619ce7",
+      "archiveSize": 5275,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-pomodoro-focus-1.1.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/pomodoro-focus",
+      "files": {
+        "index.html": "71c3ea0ecc945dbc20cfda5eeacab93769e012cd4b4b07eb7cf7532957801688"
+      }
+    },
+    {
+      "id": "python-study-engine",
+      "name": "Python Study Engine 原生后端",
+      "description": "多语言后端兼容层示例：由桌面核心拉起独立 Python 3 进程处理 SM-2 记忆曲线与成绩统计。",
+      "version": "1.0.0",
+      "platforms": [
+        "macos",
+        "web"
+      ],
+      "capabilities": [
+        "ui",
+        "storage",
+        "backend"
+      ],
+      "permissions": [
+        "module-storage",
+        "native-backend"
+      ],
+      "ui": {
+        "title": "Python Study Engine",
+        "entry": "index.html",
+        "surface": "workspace",
+        "icon": "terminal",
+        "accent": "#fb923c",
+        "category": "study"
+      },
+      "backend": {
+        "runtime": "python3",
+        "entry": "backend/server.py",
+        "healthPath": "/health"
+      },
+      "minDesktopVersion": "0.4.0",
+      "archive": "plugin-python-study-engine-1.0.0.tar.gz",
+      "archiveSha256": "a715225697e1a3fdff62c3f7fc8c97569331cef9dadd4cd1f80733aeff41038b",
+      "archiveSize": 4887,
+      "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.4.5/plugin-python-study-engine-1.0.0.tar.gz",
+      "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/python-study-engine",
+      "files": {
+        "backend/server.py": "264a1c408f6d9078a183fb65887080250109b72705a55030604e9718f7e112fd",
+        "index.html": "e8ccb4c330e1b4b18407a3fbac7a095c39f2d9a4b8acc9e226f0ca32e8f05a34"
+      }
+    }
+  ]
+}

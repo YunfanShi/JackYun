@@ -153,7 +153,7 @@ export default function DesktopPackagesPanel() {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(msg.body || {}),
             });
-          } else if (msg.channel === 'ai' || msg.channel === 'power' || msg.channel === 'backend') {
+          } else if (msg.channel === 'ai' || msg.channel === 'power' || msg.channel === 'backend' || msg.channel === 'native' || msg.channel === 'drive') {
             response = await fetch(`/__desktop/v1/modules/${encodeURIComponent(currentModuleId)}/${msg.channel}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
