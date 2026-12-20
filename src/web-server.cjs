@@ -61,7 +61,7 @@ function main() {
     process.exit(1);
   }
 
-  const port = Number(process.env.PORT || process.env.JACKYUN_WEB_PORT || 45817);
+  const port = Number(process.env.PORT || process.env.JACKYUN_WEB_PORT || 45820);
   const hostname = process.env.HOSTNAME || process.env.JACKYUN_WEB_HOST || '0.0.0.0';
   const dataDir = path.resolve(
     process.env.JACKYUN_DESKTOP_DATA_DIR ||
