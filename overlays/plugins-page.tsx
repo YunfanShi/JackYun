@@ -2321,7 +2321,7 @@ export default function PluginsPlatformPage() {
                 spellCheck={false}
                 value={nativeCommandsJson}
                 onChange={(e) => setNativeCommandsJson(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-[var(--card-border)] bg-[#09090d] p-3 font-mono text-[11px] leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
+                className="mt-1.5 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-elevated)] p-3 font-mono text-[11px] leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
               />
             </label>
           </div>
@@ -2879,7 +2879,7 @@ export default function PluginsPlatformPage() {
                   运行只读测试
                 </button>
                 {testingToolResult && (
-                  <pre className="max-h-56 overflow-auto rounded-lg border border-[var(--card-border)] bg-[#09090d] p-3 font-mono text-[11px] text-zinc-200">
+                  <pre className="max-h-56 overflow-auto rounded-lg border border-[var(--card-border)] bg-[var(--card-elevated)] p-3 font-mono text-[11px] text-zinc-200">
                     {testingToolResult}
                   </pre>
                 )}
@@ -3361,7 +3361,7 @@ export default function PluginsPlatformPage() {
                 value={creatorHtml}
                 onChange={(e) => setCreatorHtml(e.target.value)}
                 spellCheck={false}
-                className="mt-2 h-72 w-full rounded-xl border border-[var(--card-border)] bg-[#09090d] p-4 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
+                className="mt-2 h-72 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-elevated)] p-4 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
               />
             </label>
 
@@ -3375,7 +3375,7 @@ export default function PluginsPlatformPage() {
                     value={creatorBackendCode}
                     onChange={(e) => setCreatorBackendCode(e.target.value)}
                     spellCheck={false}
-                    className="mt-2 h-52 w-full rounded-xl border border-[var(--card-border)] bg-[#09090d] p-4 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
+                    className="mt-2 h-52 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-elevated)] p-4 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
                   />
                 </label>
                 <label className="block text-xs">
@@ -3387,7 +3387,7 @@ export default function PluginsPlatformPage() {
                     onChange={(e) => setCreatorAgentToolsJson(e.target.value)}
                     placeholder='[{"name":"my_tool","description":"...","endpoint":"/tool","parameters":{"type":"object","properties":{}}}]'
                     spellCheck={false}
-                    className="mt-1.5 h-32 w-full rounded-xl border border-[var(--card-border)] bg-[#09090d] p-3 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
+                    className="mt-1.5 h-32 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-elevated)] p-3 font-mono text-xs leading-5 text-zinc-200 outline-none focus:border-sky-400/45"
                   />
                 </label>
               </div>

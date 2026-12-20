@@ -21,7 +21,7 @@ export default function ThemeProvider({ children }: { children: React.ReactNode 
     const broadcastToFrames = (theme: 'light' | 'gray' | 'dark') => {
       document.querySelectorAll('iframe').forEach((frame) => {
         try {
-          frame.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, window.location.origin);
+          frame.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, '*');
         } catch {}
       });
     };
@@ -57,7 +57,7 @@ export default function ThemeProvider({ children }: { children: React.ReactNode 
       if (target instanceof HTMLIFrameElement) {
         const theme = readTheme();
         try {
-          target.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, window.location.origin);
+          target.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, '*');
         } catch {}
       }
     };

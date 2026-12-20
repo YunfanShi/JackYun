@@ -254,7 +254,8 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
   }, [plugin.id, plugin.name, plugin.ui?.accent, plugin.ui?.icon]);
 
   if (!plugin.ui?.entry) return null;
-  const src = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/${plugin.ui.entry}?v=${encodeURIComponent(plugin.version)}&lang=${encodeURIComponent(langRef.current)}`;
+  const currentTheme = typeof document !== 'undefined' && (document.documentElement.dataset.theme === 'light' || document.documentElement.dataset.theme === 'gray' || document.documentElement.dataset.theme === 'dark') ? document.documentElement.dataset.theme : 'dark';
+  const src = `/__desktop/v1/modules/${encodeURIComponent(plugin.id)}/${plugin.ui.entry}?v=${encodeURIComponent(plugin.version)}&lang=${encodeURIComponent(langRef.current)}&theme=${encodeURIComponent(currentTheme)}`;
 
   return (
     <iframe
@@ -263,7 +264,9 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
       src={src}
       onLoad={() => {
         try {
+          const liveTheme = typeof document !== 'undefined' ? (document.documentElement.dataset.theme || currentTheme) : currentTheme;
           iframeRef.current?.contentWindow?.postMessage({ type: 'jackyun-language', language: langRef.current }, '*');
+          iframeRef.current?.contentWindow?.postMessage({ type: 'jackyun-theme', theme: liveTheme }, '*');
         } catch {
           // ignore
         }
@@ -271,7 +274,7 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
       className={className}
-      style={style}
+      style={{ background: 'transparent', ...style }}
     />
   );
 }

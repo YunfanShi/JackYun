@@ -24,6 +24,120 @@
   }
 
   var currentLang = detectInitialLang();
+
+  // ── Unified 3-Theme Obsidian/Alabaster Fluid Glass Sync for All Desktop Plugins ──
+  var themeListeners = [];
+  function detectInitialTheme() {
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      var t = params.get('theme');
+      if (t === 'light' || t === 'gray' || t === 'dark') return t;
+    } catch (e) {}
+    try {
+      var stored = window.localStorage.getItem('jackyun_theme');
+      if (stored === 'light' || stored === 'gray' || stored === 'dark') return stored;
+    } catch (e) {}
+    return 'dark';
+  }
+  var currentTheme = detectInitialTheme();
+
+  function ensurePluginThemeStyle() {
+    if (!document.head || document.getElementById('jy-plugin-unified-theme')) return;
+    var style = document.createElement('style');
+    style.id = 'jy-plugin-unified-theme';
+    style.textContent = [
+      ':root[data-jy-theme="dark"], html[data-jy-theme="dark"] {',
+      '  color-scheme: dark;',
+      '  --bg: transparent; --bg-page: transparent; --background: transparent;',
+      '  --card: rgba(255, 255, 255, 0.048); --bg-card: rgba(255, 255, 255, 0.048); --surface: rgba(255, 255, 255, 0.048);',
+      '  --card-alt: rgba(255, 255, 255, 0.075); --bg-elev: rgba(15, 17, 26, 0.86);',
+      '  --input-bg: rgba(0, 0, 0, 0.30); --option-bg: #141620;',
+      '  --fg: #f5f5f7; --text: #f5f5f7; --foreground: #f5f5f7;',
+      '  --muted: rgba(245, 245, 247, 0.62); --text-muted: rgba(245, 245, 247, 0.62);',
+      '  --border: rgba(255, 255, 255, 0.095); --card-border: rgba(255, 255, 255, 0.095);',
+      '  --accent: #60a5fa; --brand: #60a5fa;',
+      '  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085), 0 12px 32px -16px rgba(0, 0, 0, 0.62);',
+      '}',
+      ':root[data-jy-theme="gray"], html[data-jy-theme="gray"] {',
+      '  color-scheme: dark;',
+      '  --bg: transparent; --bg-page: transparent; --background: transparent;',
+      '  --card: rgba(255, 255, 255, 0.062); --bg-card: rgba(255, 255, 255, 0.062); --surface: rgba(255, 255, 255, 0.062);',
+      '  --card-alt: rgba(255, 255, 255, 0.092); --bg-elev: rgba(24, 27, 38, 0.88);',
+      '  --input-bg: rgba(10, 12, 18, 0.34); --option-bg: #1c1f2b;',
+      '  --fg: #f4f5f8; --text: #f4f5f8; --foreground: #f4f5f8;',
+      '  --muted: rgba(244, 245, 248, 0.66); --text-muted: rgba(244, 245, 248, 0.66);',
+      '  --border: rgba(255, 255, 255, 0.115); --card-border: rgba(255, 255, 255, 0.115);',
+      '  --accent: #74b0ff; --brand: #74b0ff;',
+      '  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 12px 30px -16px rgba(0, 0, 0, 0.5);',
+      '}',
+      ':root[data-jy-theme="light"], html[data-jy-theme="light"] {',
+      '  color-scheme: light;',
+      '  --bg: transparent; --bg-page: transparent; --background: transparent;',
+      '  --card: rgba(255, 255, 255, 0.74); --bg-card: rgba(255, 255, 255, 0.74); --surface: rgba(255, 255, 255, 0.74);',
+      '  --card-alt: rgba(255, 255, 255, 0.56); --bg-elev: rgba(255, 255, 255, 0.94);',
+      '  --input-bg: rgba(255, 255, 255, 0.86); --option-bg: #ffffff;',
+      '  --fg: #0d0f14; --text: #0d0f14; --foreground: #0d0f14;',
+      '  --muted: rgba(15, 23, 42, 0.62); --text-muted: rgba(15, 23, 42, 0.62);',
+      '  --border: rgba(15, 23, 42, 0.095); --card-border: rgba(15, 23, 42, 0.095);',
+      '  --accent: #2563eb; --brand: #2563eb;',
+      '  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 10px 26px -14px rgba(15, 23, 42, 0.12);',
+      '}',
+      'html[data-jy-theme], html[data-jy-theme] body {',
+      '  background: transparent !important;',
+      '  background-color: transparent !important;',
+      '  background-image: none !important;',
+      '  color: var(--fg) !important;',
+      '}',
+      'html[data-jy-theme] :is(.card, .panel, .box, .section, .hero, .preset-card, .cue-card, .note-card, .item, .device-card) {',
+      '  background-color: var(--card) !important;',
+      '  border-color: var(--border) !important;',
+      '  color: var(--fg) !important;',
+      '  backdrop-filter: blur(20px) saturate(150%);',
+      '  -webkit-backdrop-filter: blur(20px) saturate(150%);',
+      '  box-shadow: var(--glass-shadow);',
+      '}',
+      'html[data-jy-theme] :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]):not([type="range"]) {',
+      '  background-color: var(--input-bg) !important;',
+      '  color: var(--fg) !important;',
+      '  border-color: var(--border) !important;',
+      '}',
+      'html[data-jy-theme] option { background-color: var(--option-bg) !important; color: var(--fg) !important; }',
+      'html[data-jy-theme="light"] button:not(.primary):not(.btn-primary):not(.active):not([class*="accent"]) {',
+      '  background-color: var(--card) !important; color: var(--fg) !important; border-color: var(--border) !important;',
+      '}',
+      'html[data-jy-theme="dark"] button:not(.primary):not(.btn-primary):not(.active):not([class*="accent"]),',
+      'html[data-jy-theme="gray"] button:not(.primary):not(.btn-primary):not(.active):not([class*="accent"]) {',
+      '  background-color: var(--card-alt) !important; color: var(--fg) !important; border-color: var(--border) !important;',
+      '}'
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
+  function applyPluginTheme(next) {
+    var normalized = next === 'light' || next === 'gray' || next === 'dark' ? next : 'dark';
+    var changed = normalized !== currentTheme;
+    currentTheme = normalized;
+    try {
+      document.documentElement.dataset.jyTheme = normalized;
+      document.documentElement.dataset.theme = normalized;
+      document.documentElement.style.colorScheme = normalized === 'light' ? 'light' : 'dark';
+      document.documentElement.classList.toggle('dark', normalized !== 'light');
+    } catch (e) {}
+    ensurePluginThemeStyle();
+    if (!changed) return;
+    for (var i = 0; i < themeListeners.length; i++) {
+      try { themeListeners[i](currentTheme); } catch (e) {}
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('jackyun-theme-change', { detail: { theme: currentTheme } }));
+    } catch (e) {}
+  }
+
+  applyPluginTheme(currentTheme);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { applyPluginTheme(currentTheme); });
+  }
+
   try {
     document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-CN';
   } catch (e) {}
@@ -338,6 +452,10 @@
   window.addEventListener('message', function (event) {
     var msg = event && event.data;
     if (!msg) return;
+    if (msg.type === 'jackyun-theme' && (msg.theme === 'light' || msg.theme === 'gray' || msg.theme === 'dark')) {
+      applyPluginTheme(msg.theme);
+      return;
+    }
     if (msg.type === 'jackyun-language' && (msg.language === 'zh' || msg.language === 'en')) {
       setCurrentLang(msg.language);
       return;
@@ -416,6 +534,13 @@
 
   window.JackYunDesktop = Object.freeze({
     sdkVersion: '2.3.0',
+    theme: Object.freeze({
+      get: function () { return currentTheme; },
+      onChange: function (cb) {
+        if (typeof cb === 'function') themeListeners.push(cb);
+        return function () { var idx = themeListeners.indexOf(cb); if (idx !== -1) themeListeners.splice(idx, 1); };
+      },
+    }),
     sandboxed: true,
     i18n: Object.freeze({
       getLang: function () {

@@ -228,7 +228,8 @@ export default function PracticeTimerFrame() {
           } catch {}
         }
       }}
-      className={focused ? 'block h-dvh w-screen border-0 rounded-none bg-[var(--background)]' : 'h-[calc(100dvh-5.5rem)] min-h-[640px] w-full rounded-2xl border-0 bg-[var(--background)]'}
+      className={focused ? 'block h-dvh w-screen border-0 rounded-none bg-[var(--background)]' : 'h-[calc(100dvh-5.5rem)] min-h-[640px] w-full rounded-2xl border-0 bg-transparent'}
+      style={{ background: focused ? undefined : 'transparent' }}
       sandbox="allow-scripts allow-same-origin allow-downloads allow-top-navigation-by-user-activation"
     />
   );

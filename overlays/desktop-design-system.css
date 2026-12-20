@@ -1166,3 +1166,11 @@ html[data-reduced-motion="true"] .jy-ai-fluid-c {
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 32px 96px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
+
+/* Seamless transparent iframe integration for all legacy apps & plugins */
+.portal-legacy-frame,
+.portal-legacy-frame > iframe,
+[data-portal-main] iframe:not([data-practice-focused="true"]) {
+  background: transparent !important;
+  background-color: transparent !important;
+}
