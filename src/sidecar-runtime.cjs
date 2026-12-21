@@ -75,9 +75,10 @@ function createSidecarManager() {
 
   async function waitReady(port, healthPath = '/health', timeoutMs = 6000) {
     const deadline = Date.now() + timeoutMs;
+    let pollDelayMs = 25;
     while (Date.now() < deadline) {
       const ok = await new Promise((done) => {
-        const req = http.get({ hostname: '127.0.0.1', port, path: healthPath, timeout: 500 }, (res) => {
+        const req = http.get({ hostname: '127.0.0.1', port, path: healthPath, timeout: 400 }, (res) => {
           res.resume();
           done(res.statusCode >= 200 && res.statusCode < 500);
         });
@@ -88,7 +89,8 @@ function createSidecarManager() {
         });
       });
       if (ok) return true;
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, pollDelayMs));
+      pollDelayMs = Math.min(100, pollDelayMs * 2);
     }
     return false;
   }

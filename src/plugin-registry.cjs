@@ -26,10 +26,26 @@ const {
 
 const DEFAULT_BRANCH = 'main';
 const REGISTRY_TIMEOUT_MS = 12_000;
+const REGISTRY_CACHE_TTL_MS = 90_000;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_SINGLE_PLUGIN_FILE_BYTES = 15 * 1024 * 1024;
 const VALID_REPO_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
 const VALID_BRANCH_RE = /^[a-zA-Z0-9._\/-]{1,80}$/;
+
+const registryMemoryCache = new Map();
+
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 function validateRepo(repo) {
   const clean = String(repo || process.env.JACKYUN_UPDATE_REPO || DEFAULT_REPO).trim();
@@ -87,10 +103,7 @@ async function fetchJsonWithTimeout(url, { fetchImpl, headers, timeoutMs = REGIS
 }
 
 /**
- * Fetch the remote plugin registry from GitHub.
- * Tries:
- *   1. GitHub Releases latest `plugins-registry.json` asset (via releases/latest/download)
- *   2. GitHub raw `https://raw.githubusercontent.com/<repo>/<branch>/plugins/registry.json`
+ * Fetch the remote plugin registry from GitHub with a 90s in-memory TTL cache.
  */
 async function fetchGitHubPluginRegistry(options = {}) {
   const repo = validateRepo(options.repo);
@@ -99,40 +112,57 @@ async function fetchGitHubPluginRegistry(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const headers = buildHeaders(desktopVersion, options.token);
 
-  const candidates = [
-    {
-      source: 'github-raw',
-      url: `https://raw.githubusercontent.com/${repo}/${branch}/plugins/registry.json`,
-    },
-    {
-      source: 'github-release',
-      url: `https://github.com/${repo}/releases/latest/download/plugins-registry.json`,
-    },
-  ];
-
-  // Prefer GitHub Release asset when preferRelease is explicitly requested; default tries raw first for freshest plugins/ folder
-  if (options.preferRelease) {
-    candidates.reverse();
-  }
+  const cacheKey = `${repo}@${branch}:${options.preferRelease ? 'rel' : 'raw'}`;
+  const useCache = !options.forceRefresh && !options.fetchImpl;
+  const cached = useCache ? registryMemoryCache.get(cacheKey) : null;
 
   let registry = null;
   let resolvedSource = '';
   let resolvedUrl = '';
   const errors = [];
 
-  for (const cand of candidates) {
-    const res = await fetchJsonWithTimeout(cand.url, {
-      fetchImpl,
-      headers,
-      timeoutMs: options.timeoutMs || REGISTRY_TIMEOUT_MS,
-    });
-    if (res.ok && res.data && Array.isArray(res.data.plugins)) {
-      registry = res.data;
-      resolvedSource = cand.source;
-      resolvedUrl = cand.url;
-      break;
+  if (cached && Date.now() - cached.ts < REGISTRY_CACHE_TTL_MS) {
+    registry = cached.registry;
+    resolvedSource = cached.source;
+    resolvedUrl = cached.url;
+  } else {
+    const candidates = [
+      {
+        source: 'github-raw',
+        url: `https://raw.githubusercontent.com/${repo}/${branch}/plugins/registry.json`,
+      },
+      {
+        source: 'github-release',
+        url: `https://github.com/${repo}/releases/latest/download/plugins-registry.json`,
+      },
+    ];
+
+    if (options.preferRelease) {
+      candidates.reverse();
     }
-    errors.push(`${cand.source}: ${res.error || `HTTP ${res.status}`}`);
+
+    for (const cand of candidates) {
+      const res = await fetchJsonWithTimeout(cand.url, {
+        fetchImpl,
+        headers,
+        timeoutMs: options.timeoutMs || REGISTRY_TIMEOUT_MS,
+      });
+      if (res.ok && res.data && Array.isArray(res.data.plugins)) {
+        registry = res.data;
+        resolvedSource = cand.source;
+        resolvedUrl = cand.url;
+        if (useCache) {
+          registryMemoryCache.set(cacheKey, {
+            ts: Date.now(),
+            registry,
+            source: resolvedSource,
+            url: resolvedUrl,
+          });
+        }
+        break;
+      }
+      errors.push(`${cand.source}: ${res.error || `HTTP ${res.status}`}`);
+    }
   }
 
   if (!registry) {
@@ -251,7 +281,7 @@ async function downloadRawPluginDir({
     throw new Error('远端插件 manifest.json 未声明任何文件');
   }
 
-  for (const [relPath, expectedSha] of entries) {
+  await runWithConcurrency(entries, 4, async ([relPath, expectedSha]) => {
     const safeRel = safeRelativePath(relPath);
     if (!safeRel) throw new Error(`远端插件包含非法文件路径：${relPath}`);
     if (!/^[a-f0-9]{64}$/i.test(String(expectedSha || ''))) {
@@ -283,7 +313,7 @@ async function downloadRawPluginDir({
     const destPath = join(stageDir, safeRel);
     await mkdir(dirname(destPath), { recursive: true });
     await writeFile(destPath, buf);
-  }
+  });
 
   return { manifest, fileCount: entries.length };
 }
@@ -394,7 +424,7 @@ async function updateAllPluginsFromGitHub(options = {}) {
   const updated = [];
   const failed = [];
 
-  for (const item of targets) {
+  await runWithConcurrency(targets, 3, async (item) => {
     try {
       const res = await installPluginFromGitHub({
         ...options,
@@ -415,7 +445,7 @@ async function updateAllPluginsFromGitHub(options = {}) {
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  }
+  });
 
   return {
     ok: failed.length === 0,

@@ -16,6 +16,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
@@ -113,7 +114,8 @@ class MainActivity : AppCompatActivity() {
     private var safeRightPx: Int = 0
     private var imeBottomPx: Int = 0
 
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newFixedThreadPool(3)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val prefs by lazy {
         getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
@@ -158,6 +160,11 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    private val encodedDesignCss: String by lazy {
+        if (bundledDesignCss.isEmpty()) ""
+        else Base64.encodeToString(bundledDesignCss.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -218,6 +225,7 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor(OBSIDIAN_BG))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -288,6 +296,9 @@ class MainActivity : AppCompatActivity() {
         configureDownloads()
         configureBackNavigation()
 
+        registerNetworkRecoveryCallback()
+        rootContainer.postDelayed({ dismissSplashOverlay() }, 3500L)
+
         val initialUrl = resolveLaunchUrl(intent)
         loadPortalUrl(initialUrl)
         handleShortcutActions(intent)
@@ -328,7 +339,31 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        networkCallback?.let { cb ->
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {}
+        }
         ioExecutor.shutdownNow()
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        val current = webView.url.orEmpty()
+                        if (current.startsWith(offlineFallbackUrl)) {
+                            loadPortalUrl(resolveTargetUrl())
+                        }
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {}
     }
 
     private fun resolveLaunchUrl(intent: Intent?): String {
@@ -680,7 +715,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun injectMacOsParityAndBridges(view: WebView) {
         pushDeviceLayoutToWeb()
-        val encodedCss = Base64.encodeToString(bundledDesignCss.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val encodedCss = encodedDesignCss
         val js = """
             (function() {
               try {
@@ -784,6 +819,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 if (webView.canGoBack()) {
+                    performHaptic("light")
                     webView.goBack()
                     return
                 }
@@ -1282,6 +1318,41 @@ class MainActivity : AppCompatActivity() {
             container.addView(keepAwakeRow)
 
             var dialogRef: AlertDialog? = null
+            container.addView(makeActionButton("📡 测试 Mac LocalDrop 连通性与延迟") {
+                val testUrl = normalizeLanUrl(macUrlInput.text.toString().trim().trimEnd('/'))
+                val testPin = macPinInput.text.toString().trim()
+                if (testUrl.isEmpty() || !Regex("^\\d{6}$").matches(testPin)) {
+                    Toast.makeText(this, "请先填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_SHORT).show()
+                    return@makeActionButton
+                }
+                Toast.makeText(this, "正在测速连接 Mac…", Toast.LENGTH_SHORT).show()
+                ioExecutor.execute {
+                    val started = System.currentTimeMillis()
+                    try {
+                        val conn = (URL("$testUrl/lan/files").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 4000
+                            readTimeout = 4000
+                            setRequestProperty("X-JackYun-Pin", testPin)
+                        }
+                        val code = conn.responseCode
+                        conn.disconnect()
+                        val ms = System.currentTimeMillis() - started
+                        runOnUiThread {
+                            if (code in 200..299) {
+                                performHaptic("success")
+                                Toast.makeText(this, "Mac LocalDrop 已连通 · 延迟 ${ms}ms", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(this, "连接返回 HTTP $code，请核对 6 位配对码", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "无法连接 Mac：${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            })
             container.addView(makeActionButton("📥 查看 Mac 发来的文件与文字（LocalDrop 收件箱）") {
                 prefs.edit()
                     .putString(KEY_MAC_LAN_URL, macUrlInput.text.toString().trim().trimEnd('/'))
