@@ -375,6 +375,8 @@ function createLanHostGateway({
     }
     headers.cookie = `jackyun_desktop_session=${desktopSecret}`;
     headers['x-jackyun-remote-lan'] = '1';
+    const remoteIp = String(request.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    if (remoteIp) headers['x-forwarded-for'] = remoteIp;
 
     const upstreamReq = http.request(
       {

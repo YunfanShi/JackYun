@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allow cleartext HTTP for local LAN JackYun Web/Desktop servers and Ollama -->
+    <!-- Enforce HTTPS for all public cloud domains -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">jackyun.top</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">supabase.co</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+    </domain-config>
+    <!-- Allow cleartext HTTP for local LAN JackYun Desktop/Web hosts (RFC1918 IPs & .local) -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
