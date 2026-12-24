@@ -1676,6 +1676,42 @@ ${schemaText}
         });
       }
     }
+    // 3. Fenced JSON code blocks or unclosed </tool_call> emitted by local models (e.g. Qwen3.5-4B-MLX)
+    //    Only accept calls whose `name` matches an actual registered tool to avoid hijacking normal code blocks.
+    if (out.length === 0) {
+      const knownTools = new Set(kernel.listTools().map((t) => t.name));
+      const candidateBodies = [];
+      for (const m of src.matchAll(/```(?:json|tool_call)?\s*(\{[\s\S]*?\})\s*(?:<\/tool_call>)?\s*```/gi)) {
+        candidateBodies.push(m[1]);
+      }
+      for (const m of src.matchAll(/(\{[\s\S]*?"name"\s*:\s*"[a-zA-Z0-9_:-]+"[\s\S]*?\})\s*<\/tool_call>/gi)) {
+        candidateBodies.push(m[1]);
+      }
+      const seen = new Set();
+      for (const rawJson of candidateBodies) {
+        const trimmed = String(rawJson || '').trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        try {
+          const parsed = JSON.parse(trimmed);
+          const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+          if (!name || !knownTools.has(name)) continue;
+          const rawArgs = parsed.args ?? parsed.arguments;
+          let args = {};
+          if (rawArgs && typeof rawArgs === 'object') args = rawArgs;
+          else if (typeof rawArgs === 'string') {
+            try { args = JSON.parse(rawArgs); } catch {}
+          }
+          out.push({
+            id: `fenced_${out.length}_${Date.now()}`,
+            name,
+            args,
+          });
+        } catch {
+          // Ignore malformed JSON candidate
+        }
+      }
+    }
     return out;
   }
 

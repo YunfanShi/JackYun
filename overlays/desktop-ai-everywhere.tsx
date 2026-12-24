@@ -1868,7 +1868,7 @@ export default function DesktopAiEverywhere({
                 key={chip}
                 type="button"
                 onClick={() => void msgActionsRef.current.sendMessage(chip)}
-                className="rounded-full border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] shadow-sm hover:border-[var(--foreground)]/35"
+                className="rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.06] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] backdrop-blur-md transition-colors hover:bg-[var(--foreground)]/[0.12]"
               >
                 {chip}
               </button>
@@ -1887,7 +1887,7 @@ export default function DesktopAiEverywhere({
             className={`max-w-[92%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
               m.role === 'user'
                 ? 'bg-[var(--foreground)] text-[var(--background)]'
-                : 'border border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)]'
+                : 'border border-[var(--card-border)]/70 bg-[var(--foreground)]/[0.05] text-[var(--foreground)] backdrop-blur-md'
             }`}
           >
             {m.role === 'assistant' && m.thinking && (
@@ -2197,12 +2197,12 @@ export default function DesktopAiEverywhere({
       </div>
 
       {/* Sleek Frosted Control Pill Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)]/60 bg-[var(--foreground)]/[0.025] px-3.5 py-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)]/50 bg-transparent px-3.5 py-2 text-[11px]">
         <select
           aria-label={isEn ? 'Select AI model' : '选择本地或云端模型'}
           value={activeModel?.modelSpec || selectedModelKey}
           onChange={(e) => handleSelectModel(e.target.value)}
-          className="max-w-[168px] truncate rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.05] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] outline-none"
+          className="max-w-[168px] truncate rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.06] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] outline-none backdrop-blur-md"
         >
           {models.length === 0 && <option value="">无可用模型</option>}
           {localModels.length > 0 && (
@@ -2323,7 +2323,7 @@ export default function DesktopAiEverywhere({
               setNotePickerOpen(next);
               if (next) void loadVaultNotes();
             }}
-            className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[var(--foreground)] hover:border-[var(--foreground)]/30"
+            className="rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.04] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             title={isEn ? 'Attach a note from local Notes Vault' : '引用本地笔记库中的笔记作为上下文'}
           >
             {isEn ? 'Notes' : '引用笔记'}
@@ -2356,7 +2356,7 @@ export default function DesktopAiEverywhere({
             </div>
           )}
         </div>
-        <div className="flex items-center gap-0.5 rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-0.5">
+        <div className="flex items-center gap-0.5 rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.05] p-0.5">
           {([
             ['off', '不思考'],
             ['low', '轻'],
@@ -2367,7 +2367,7 @@ export default function DesktopAiEverywhere({
               key={val}
               type="button"
               onClick={() => setThinkingEffort(val)}
-              className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
                 thinkingEffort === val
                   ? 'bg-[var(--foreground)] text-[var(--background)]'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
@@ -2395,13 +2395,13 @@ export default function DesktopAiEverywhere({
 
       {/* Context Pill */}
       {contextText && (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)] bg-blue-500/[0.06] px-3 py-1.5 text-[11px]">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)]/50 bg-[var(--foreground)]/[0.03] px-3.5 py-1.5 text-[11px]">
           <label className="flex min-w-0 cursor-pointer items-center gap-1.5">
             <input
               type="checkbox"
               checked={attachContext}
               onChange={(e) => setAttachContext(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--brand)]"
+              className="h-3.5 w-3.5 accent-[var(--foreground)]"
             />
             <span className="truncate font-medium text-[var(--foreground)]">
               {isEn ? 'Bound: ' : '已绑定：'}{contextLabel || (isEn ? 'Current context' : '当前内容')}
@@ -2410,7 +2410,7 @@ export default function DesktopAiEverywhere({
           <div className="flex shrink-0 items-center gap-1.5">
             <span
               title={isEn ? 'Chat clears automatically when switching CUE, note, task, or page' : '切换 CUE / 笔记 / 任务或页面时自动清空对话，避免上下文冲突'}
-              className="rounded bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-medium text-[var(--brand)]"
+              className="rounded-full bg-[var(--foreground)]/[0.07] px-2 py-0.5 text-[9.5px] font-medium text-[var(--muted-foreground)]"
             >
               {isEn ? 'Auto-reset' : '切换自动清空'}
             </span>
@@ -2456,7 +2456,7 @@ export default function DesktopAiEverywhere({
 
         {/* Inline Save-as-CUE Card Form (zero page switch!) */}
         {cueDraft.open && (
-          <div className="space-y-2 rounded-xl border border-[var(--brand)]/40 bg-[var(--background)] p-3 text-xs">
+          <div className="space-y-2 rounded-2xl border border-[var(--card-border-hover)] bg-[var(--foreground)]/[0.05] p-3 text-xs backdrop-blur-md">
             <div className="flex items-center justify-between">
               <strong className="text-[var(--brand)]">原地保存为 CUE 卡片</strong>
               <button
@@ -2518,7 +2518,7 @@ export default function DesktopAiEverywhere({
               }
             }}
             title={isEn ? 'Scroll to bottom' : '回到底部'}
-            className="jy-spring-btn absolute bottom-2.5 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--card-border-hover)] bg-[var(--background)] text-[var(--foreground)] shadow-lg backdrop-blur-xl"
+            className="jy-spring-btn absolute bottom-2.5 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--card-border-hover)] bg-[var(--card)]/80 text-[var(--foreground)] shadow-lg backdrop-blur-xl"
           >
             <span className="material-icons-round text-base">arrow_downward</span>
           </button>
@@ -2526,7 +2526,7 @@ export default function DesktopAiEverywhere({
       </div>
 
       {streaming && (
-        <div className="border-t border-[var(--card-border)] bg-[var(--background)] px-2.5 pt-2">
+        <div className="border-t border-[var(--card-border)]/50 bg-transparent px-3 pt-2">
           <AiProgressBar
             active={streaming}
             stepIndex={quickAiStage}
