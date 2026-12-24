@@ -284,6 +284,9 @@ function parseMediaControlPayload(data, nowMs = Date.now()) {
     // macOS MediaRemote elapsedTime is the position at `timestamp`; extrapolate live position.
     const driftSec = Math.max(0, (nowMs - timestampMs) / 1000);
     elapsedSec = baseElapsedSec + driftSec * playbackRate;
+  } else if (!playing && baseElapsedSec !== null) {
+    // When paused, freeze at MediaRemote's base elapsedTime instead of `--now` extrapolated time.
+    elapsedSec = baseElapsedSec;
   } else if (elapsedNowSec !== null) {
     elapsedSec = elapsedNowSec;
   } else if (baseElapsedSec !== null) {

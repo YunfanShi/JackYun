@@ -2,9 +2,31 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.5`
+- **Current Desktop Version**: `v0.4.6`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-19
+- **Last Updated**: 2026-12-22
+
+## [v0.4.6] - 2026-12-22
+
+### Companion v2.6.0 分屏工作台、局域网反向代理网关、任务按科子任务引擎与全新 React 帮助中心
+
+新增 chatgpt-study-cockpit.js 与 companion-cue-quiz.cjs 费曼闭环；新增 lan-host-gateway.cjs / qr-svg.cjs 局域网共享与扫码能力；重构 learning-db.cjs 滚动合并与按科子任务同步；新增 desktop-help-center.tsx 替换旧 HelpCenter.html iframe。
+
+#### Added
+- overlays/companion-extension/chatgpt-study-cockpit.js & src/companion-cue-quiz.cjs：构建 ChatGPT 右侧分屏工作台、AI 主导费曼复习闭环、Mark Scheme 采分点解析（|M+...|M-...）、单题改档与一键打卡保存（/__desktop/v1/companion/cue-direct-rate、finish-session）。
+- src/lan-host-gateway.cjs & src/qr-svg.cjs：新增局域网全功能共享网关（0.0.0.0:45820 -> 127.0.0.1:45817）、一次性扫码鉴权与设备连接管理。
+- overlays/desktop-help-center.tsx：全新原生 React Obsidian Glass 帮助中心，覆盖全模块使用指南、快捷键速查、实时搜索与工作台直达链接。
+
+#### Changed
+- src/learning-db.cjs：createManualTasks 与 mergeSimilarTasks 针对 note / cue-review 汇总任务实现按单科拆分与去重（splitSubjectTokens / syncPerSubjectSubtasks），保留 done 状态与最新待复习题量，避免误合并普通自定义任务。
+- overlays/desktop-cue-practice.ts & website/jackyun-portal/src/lib/learning/cue-practice.ts：校准默认重练间隔与呼吸窗口（jackyun_cue_practice_policy_v4），默认关闭已通过卡片插队。
+- overlays/companion-extension/content.js & background.js：防剧透遮罩扩展覆盖提示词参考答案区，复用已打开 ChatGPT 标签页并隐藏旧悬浮窗。
+- overlays/desktop-update-showcase.tsx & scripts/adapt-portal.mjs：接入 Obsidian Glass 视觉与 /help 原生页面替换。
+
+#### Fixed
+- 修复 rateCuePractice 撤回后重新评为 stable 仍滞留待重练队列的问题，并补齐 tests/cue-retry-regression.test.mts 7 项回归测试。
+- 修复 /schedule 页面重复渲染 DesktopCueBudgetPanel 与顽固错题 0 次失误文案异常。
+- 修复 ChatGPT 页面 [data-app-shell-frame="true"] 在 100vw 下滑入右侧分屏面板遮挡语音和发送按钮的问题。
 
 ## [v0.4.5] - 2026-12-19
 

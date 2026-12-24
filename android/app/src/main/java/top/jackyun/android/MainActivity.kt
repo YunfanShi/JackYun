@@ -19,6 +19,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -116,6 +118,9 @@ class MainActivity : AppCompatActivity() {
 
     private val ioExecutor = Executors.newFixedThreadPool(3)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var nsdManager: NsdManager? = null
+    private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
+    private val discoveredLanHosts = linkedMapOf<String, String>() // serviceName -> "http://ip:port"
 
     private val prefs by lazy {
         getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
@@ -332,9 +337,77 @@ class MainActivity : AppCompatActivity() {
         pushDeviceLayoutToWeb()
     }
 
+    override fun onResume() {
+        super.onResume()
+        startLanHostDiscovery()
+    }
+
     override fun onPause() {
         super.onPause()
+        stopLanHostDiscovery()
         CookieManager.getInstance().flush()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startLanHostDiscovery() {
+        if (nsdDiscoveryListener != null) return
+        try {
+            val mgr = (getSystemService(Context.NSD_SERVICE) as? NsdManager) ?: return
+            nsdManager = mgr
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {}
+                override fun onDiscoveryStopped(serviceType: String) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    stopLanHostDiscovery()
+                }
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    nsdDiscoveryListener = null
+                }
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                    synchronized(discoveredLanHosts) {
+                        discoveredLanHosts.remove(serviceInfo.serviceName)
+                    }
+                }
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (!serviceInfo.serviceType.contains("_jackyun._tcp")) return
+                    try {
+                        mgr.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                            override fun onServiceResolved(info: NsdServiceInfo) {
+                                val hostAddr = info.host?.hostAddress ?: return
+                                val hostPort = info.port
+                                if (hostPort <= 0) return
+                                val url = "http://$hostAddr:$hostPort"
+                                val isNew: Boolean
+                                synchronized(discoveredLanHosts) {
+                                    isNew = !discoveredLanHosts.containsKey(info.serviceName)
+                                    discoveredLanHosts[info.serviceName] = url
+                                }
+                                if (isNew) {
+                                    runOnUiThread {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "发现局域网主机：${info.serviceName}（Mac 互联中心可一键直连）",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        })
+                    } catch (_: Exception) {}
+                }
+            }
+            nsdDiscoveryListener = listener
+            mgr.discoverServices("_jackyun._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (_: Exception) {}
+    }
+
+    private fun stopLanHostDiscovery() {
+        val listener = nsdDiscoveryListener ?: return
+        nsdDiscoveryListener = null
+        try {
+            nsdManager?.stopServiceDiscovery(listener)
+        } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
@@ -1267,6 +1340,44 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dpToPx(4), 0, dpToPx(6))
             }
 
+            val discoveredSnapshot: List<Pair<String, String>> = synchronized(discoveredLanHosts) {
+                discoveredLanHosts.entries.map { it.key to it.value }
+            }
+            val currentConfiguredUrl = prefs.getString(KEY_SERVER_URL, "").orEmpty()
+            val isMacHostMode = currentConfiguredUrl.contains(":45820") || (webView.url?.contains(":45820") == true)
+            val modeSummary = if (isMacHostMode) "当前模式：连接 Mac 主机（全功能 + 本地 AI）" else "当前模式：独立运行（云端 / 离线可用）"
+
+            container.addView(header)
+            container.addView(sub)
+            container.addView(makeLabel(modeSummary))
+            container.addView(
+                makeActionButton(if (isMacHostMode) "☁️ 切回独立运行模式（脱离 Mac 使用）" else "🖥️ 切换至 Mac 主机模式（同 Wi-Fi 全功能）") {
+                    if (isMacHostMode) {
+                        prefs.edit().remove(KEY_SERVER_URL).apply()
+                        loadPortalUrl(defaultPortalUrl)
+                        Toast.makeText(this, "已切换为独立运行模式", Toast.LENGTH_SHORT).show()
+                    } else if (discoveredSnapshot.isNotEmpty()) {
+                        val firstHost = discoveredSnapshot.first().second
+                        prefs.edit().putString(KEY_SERVER_URL, "$firstHost/dashboard").apply()
+                        loadPortalUrl("$firstHost/dashboard")
+                        Toast.makeText(this, "已连接局域网 Mac 主机：$firstHost", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "未自动发现 Mac 主机，请在下方填入 Mac 局域网地址（端口 45820）", Toast.LENGTH_LONG).show()
+                    }
+                }
+            )
+            if (discoveredSnapshot.isNotEmpty()) {
+                container.addView(makeLabel("已自动发现局域网全功能 Mac 主机（_jackyun._tcp）"))
+                for ((serviceName, hostUrl) in discoveredSnapshot) {
+                    container.addView(
+                        makeActionButton("⚡ 直连 $serviceName ($hostUrl)") {
+                            prefs.edit().putString(KEY_SERVER_URL, "$hostUrl/dashboard").apply()
+                            loadPortalUrl("$hostUrl/dashboard")
+                        }
+                    )
+                }
+            }
+
             val macUrlInput = makeInput(
                 prefs.getString(KEY_MAC_LAN_URL, "").orEmpty(),
                 "例如 192.168.1.10:45818",
@@ -1307,8 +1418,6 @@ class MainActivity : AppCompatActivity() {
             keepAwakeRow.addView(keepAwakeLabel)
             keepAwakeRow.addView(keepAwakeSwitch)
 
-            container.addView(header)
-            container.addView(sub)
             container.addView(makeLabel("1. Mac 局域网 LocalDrop 地址（端口 45818，文件/文字/数据双向互通）"))
             container.addView(macUrlInput)
             container.addView(makeLabel("Mac 6 位配对码"))

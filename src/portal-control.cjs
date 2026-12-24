@@ -15,7 +15,7 @@ async function main() {
     process.exit(2);
   }
   const store = join(dataDir, 'packages');
-  const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+  const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
   if (command === 'resolve') {
     try {
       const active = await resolveActivePortal(store, { desktopVersion });

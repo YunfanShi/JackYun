@@ -113,8 +113,8 @@ export default function UpdateShowcase() {
   );
 
   return (
-    <div className="relative -m-3 min-h-full bg-[var(--background)] text-[var(--foreground)] sm:-m-6 lg:-m-8">
-      <nav className="sticky top-0 z-30 border-b border-[var(--card-border)] bg-[var(--background)] px-5 py-3 backdrop-blur-xl sm:px-9">
+    <div className="relative -m-3 min-h-full bg-transparent text-[var(--foreground)] sm:-m-6 lg:-m-8">
+      <nav className="sticky top-0 z-30 border-b border-[var(--card-border)] bg-[var(--background)]/72 px-5 py-3 backdrop-blur-2xl sm:px-9">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3">
           <Link href="/dashboard" className="flex min-w-0 items-center gap-2.5 text-sm font-semibold tracking-tight">
             <Image src="/jackyun-logo.png" alt="" width={28} height={28} className="h-7 w-7 rounded-lg" />
@@ -160,8 +160,14 @@ export default function UpdateShowcase() {
               </button>
             </div>
             <Link
+              href="/help"
+              className="hidden h-8 items-center rounded-xl border border-[var(--card-border)] bg-[var(--card)]/80 px-3 text-xs font-medium backdrop-blur-md transition hover:bg-black/5 dark:hover:bg-white/10 sm:inline-flex"
+            >
+              {en ? 'Help Center' : '帮助中心'}
+            </Link>
+            <Link
               href="/settings?section=about"
-              className="hidden h-8 items-center rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10 sm:inline-flex"
+              className="hidden h-8 items-center rounded-xl border border-[var(--card-border)] bg-[var(--card)]/80 px-3 text-xs font-medium backdrop-blur-md transition hover:bg-black/5 dark:hover:bg-white/10 sm:inline-flex"
             >
               {en ? 'Settings' : '关于'}
             </Link>
@@ -173,7 +179,7 @@ export default function UpdateShowcase() {
         {viewMode === 'user' && (
           <div className="space-y-12">
             {/* User-Friendly Hero Card */}
-            <section className="rounded-3xl border border-[var(--card-border)] bg-[var(--card)] p-6 sm:p-10">
+            <section className="rounded-3xl border border-[var(--card-border)] bg-[var(--card)]/75 p-6 backdrop-blur-2xl shadow-[0_8px_32px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.32)] sm:p-10">
               <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--muted-foreground)]">
                 <span className="rounded-full bg-[var(--foreground)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--background)]">
                   v{currentRelease.version}
@@ -194,7 +200,7 @@ export default function UpdateShowcase() {
                 {currentRelease.user.highlights.map((item) => (
                   <div
                     key={item.label}
-                    className="rounded-2xl border border-[var(--card-border)] bg-[var(--background)] p-4"
+                    className="rounded-2xl border border-[var(--card-border)] bg-[var(--background)]/55 p-4 backdrop-blur-md transition hover:border-[var(--foreground)]/20"
                   >
                     <h2 className="text-sm font-semibold text-[var(--foreground)]">{item.label}</h2>
                     <p className="mt-1.5 text-xs leading-6 text-[var(--muted-foreground)] sm:text-[13px]">
@@ -240,7 +246,7 @@ export default function UpdateShowcase() {
                 {visibleUserReleases.map((rel, idx) => (
                   <article
                     key={rel.version}
-                    className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 sm:p-6"
+                    className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/72 p-5 backdrop-blur-xl sm:p-6"
                   >
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span className="rounded-md border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-0.5 font-mono text-xs font-semibold">

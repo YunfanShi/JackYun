@@ -106,6 +106,9 @@ for (const [overlayFile, target] of [
   ['desktop-ai-canvas.tsx', 'src/components/ai/desktop-ai-canvas.tsx'],
   ['desktop-tool-feedback.ts', 'src/components/ai/desktop-tool-feedback.ts'],
   ['desktop-markdown-renderer.tsx', 'src/components/ai/desktop-markdown-renderer.tsx'],
+  ['desktop-interactive-viz.tsx', 'src/components/ai/desktop-interactive-viz.tsx'],
+  ['desktop-interactive-labs-ext.tsx', 'src/components/ai/desktop-interactive-labs-ext.tsx'],
+  ['desktop-ai-openai-parity.tsx', 'src/components/ai/desktop-ai-openai-parity.tsx'],
   ['desktop-repetition-guard.ts', 'src/components/ai/desktop-repetition-guard.ts'],
   ['desktop-ai-study-tools.tsx', 'src/components/ai/desktop-ai-study-tools.tsx'],
   ['desktop-ai-context.ts', 'src/lib/desktop-ai-context.ts'],
@@ -137,6 +140,8 @@ for (const [overlayFile, target] of [
   ['desktop-start-study-button.tsx', 'src/components/modules/study/start-study-button.tsx'],
   ['desktop-releases.generated.ts', 'src/lib/desktop-releases.ts'],
   ['desktop-update-showcase.tsx', 'src/components/modules/update-showcase.tsx'],
+  ['desktop-help-knowledge.ts', 'src/lib/desktop-help-knowledge.ts'],
+  ['desktop-help-center.tsx', 'src/app/(portal)/help/page.tsx'],
   ['desktop-review-page.tsx', 'src/app/(portal)/review/page.tsx'],
   ['desktop-supabase-server.ts', 'src/lib/supabase/server.ts'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
@@ -413,10 +418,12 @@ if (!schedule.includes(cueSummaryRetry)) {
 }
 const cueBudgetImport = "import DesktopCueBudgetPanel from './desktop-cue-budget-panel';";
 if (!schedule.includes(cueBudgetImport)) {
+  schedule = schedule.replace(cueImport, `${cueImport}\n${cueBudgetImport}`);
+}
+if (!schedule.includes('<DesktopCueBudgetPanel')) {
   const mount = "      {view === 'cue' && ready && <CueEntryPreview";
   if (!schedule.includes(mount)) throw new Error('Desktop CUE budget view anchor changed');
-  schedule = schedule.replace(cueImport, `${cueImport}\n${cueBudgetImport}`)
-    .replace(mount, `      {view === 'cue' && ready && <DesktopCueBudgetPanel state={state} today={dateKey(now)} onSchedule={scheduleCueBudget} />}\n${mount}`);
+  schedule = schedule.replace(mount, `      {view === 'cue' && ready && <DesktopCueBudgetPanel state={state} today={dateKey(now)} onSchedule={scheduleCueBudget} onStartNow={startBudgetCueStudy} />}\n${mount}`);
 }
 await writeFile(schedulePath, schedule);
 

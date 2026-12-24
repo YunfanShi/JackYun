@@ -31,10 +31,15 @@ if (!version) {
 
 // 1. Sync overlays/companion-extension -> website/jackyun-portal/companion-extension
 mkdirSync(dstDir, { recursive: true });
+rmSync(join(dstDir, '_metadata'), { recursive: true, force: true });
 cpSync(srcDir, dstDir, {
   recursive: true,
   force: true,
-  filter: (source) => !source.endsWith('.DS_Store') && !source.includes('__MACOSX'),
+  filter: (source) =>
+    !source.endsWith('.DS_Store') &&
+    !source.includes('__MACOSX') &&
+    !source.includes('/_metadata') &&
+    !source.includes('\\_metadata'),
 });
 
 // 2. Pack ZIP
@@ -43,7 +48,7 @@ const zipName = `jackyun-companion-v${version}.zip`;
 const zipPath = join(downloadsDir, zipName);
 rmSync(zipPath, { force: true });
 
-const zipRes = spawnSync('zip', ['-qr', zipPath, '.', '-x', '*.DS_Store', '*__MACOSX*'], {
+const zipRes = spawnSync('zip', ['-qr', zipPath, '.', '-x', '*.DS_Store', '*__MACOSX*', '_metadata/*', '*/_metadata/*'], {
   cwd: dstDir,
   stdio: 'inherit',
 });

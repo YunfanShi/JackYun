@@ -296,13 +296,30 @@ function streamHttpChat({ host = '127.0.0.1', port, path, body, protocol, modelI
                   : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
                 if (Array.isArray(delta.tool_calls)) {
                   for (const tc of delta.tool_calls) {
-                    const idx = Number.isInteger(tc?.index) ? tc.index : 0;
+                    const idx = Number.isInteger(tc?.index) ? tc.index : toolCallMap.size;
                     const entry = toolCallMap.get(idx) || { id: '', name: '', rawArgs: '' };
                     if (tc.id) entry.id = tc.id;
                     if (tc.function?.name) entry.name += tc.function.name;
-                    if (typeof tc.function?.arguments === 'string') entry.rawArgs += tc.function.arguments;
+                    if (typeof tc.function?.arguments === 'string') {
+                      entry.rawArgs += tc.function.arguments;
+                    } else if (tc.function?.arguments && typeof tc.function.arguments === 'object') {
+                      entry.rawArgs = JSON.stringify(tc.function.arguments);
+                    }
                     toolCallMap.set(idx, entry);
                   }
+                }
+                if (Array.isArray(choice?.message?.tool_calls)) {
+                  choice.message.tool_calls.forEach((tc, idx) => {
+                    if (!tc?.function?.name) return;
+                    const argsStr = typeof tc.function.arguments === 'string'
+                      ? tc.function.arguments
+                      : JSON.stringify(tc.function.arguments || {});
+                    toolCallMap.set(idx, {
+                      id: tc.id || `call_${idx}`,
+                      name: tc.function.name,
+                      rawArgs: argsStr,
+                    });
+                  });
                 }
                 if (token) content += token;
                 if (reasoningToken) reasoning += reasoningToken;
@@ -317,6 +334,34 @@ function streamHttpChat({ host = '127.0.0.1', port, path, body, protocol, modelI
         });
         res.on('end', () => {
           if (settled) return;
+          if (buf.trim()) {
+            const tail = buf.trim();
+            if (protocol === 'openai' && tail.startsWith('data:')) {
+              const data = tail.slice(5).trim();
+              if (data && data !== '[DONE]') {
+                try {
+                  const item = JSON.parse(data);
+                  const choice = item?.choices?.[0];
+                  if (choice?.finish_reason) finishReason = choice.finish_reason;
+                  const delta = choice?.delta || {};
+                  if (typeof delta.content === 'string') content += delta.content;
+                  if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content;
+                  else if (typeof delta.reasoning === 'string') reasoning += delta.reasoning;
+                  if (Array.isArray(delta.tool_calls)) {
+                    for (const tc of delta.tool_calls) {
+                      const idx = Number.isInteger(tc?.index) ? tc.index : toolCallMap.size;
+                      const entry = toolCallMap.get(idx) || { id: '', name: '', rawArgs: '' };
+                      if (tc.id) entry.id = tc.id;
+                      if (tc.function?.name) entry.name += tc.function.name;
+                      if (typeof tc.function?.arguments === 'string') entry.rawArgs += tc.function.arguments;
+                      else if (tc.function?.arguments && typeof tc.function.arguments === 'object') entry.rawArgs = JSON.stringify(tc.function.arguments);
+                      toolCallMap.set(idx, entry);
+                    }
+                  }
+                } catch {}
+              }
+            }
+          }
           settled = true;
           cleanup();
           resolve({ content, reasoning, model: resolvedModel, toolCalls: buildToolCalls(), finishReason });

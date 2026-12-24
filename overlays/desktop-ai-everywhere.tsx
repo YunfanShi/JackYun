@@ -6,12 +6,14 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useLanguage } from '@/components/language-provider';
 import { workspaceStorage } from '@/lib/sync/repository';
 import { readAiStream } from '@/lib/ai-stream';
-import MarkdownRenderer from '@/components/modules/markdown-renderer';
+import DesktopMarkdownRenderer from './desktop-markdown-renderer';
+import { formatCustomInstructionsPrompt, loadCustomInstructions } from './desktop-ai-openai-parity';
 import { AiProgressBar, useSmoothAiProgress } from '@/components/ui/ai-progress-bar';
 import { useDesktopLiveActivity } from '@/lib/desktop-live-activities';
 import { getSavedBuiltinWhisperModel, transcribeWithBuiltinWhisper } from '@/lib/learning/local-whisper-stt';
 import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
 import { speakWithConfig, stopSpeaking } from '@/lib/tts-config';
+import { buildAiHelpKnowledgeContext } from '@/lib/desktop-help-knowledge';
 import {
   DESKTOP_AI_CONTEXT_EVENT,
   normalizeScopeKey,
@@ -73,6 +75,7 @@ interface QuickToolTraceItem {
     tool?: string;
     pendingApproval?: boolean;
     approvalId?: string;
+    approvalKind?: 'read' | 'write' | 'command';
     rejected?: boolean;
     blocked?: boolean;
     error?: string;
@@ -266,6 +269,13 @@ export default function DesktopAiEverywhere({
   const [expandedThinkIds, setExpandedThinkIds] = useState<Record<string, boolean>>({});
   const [agentMode, setAgentMode] = useState(true);
   const [allowWebSearch, setAllowWebSearch] = useState(false);
+  const [permissionMode, setPermissionMode] = useState<'review' | 'auto' | 'turbo'>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage.getItem('jackyun_ai_permission_mode_v1') : '';
+      if (saved === 'review' || saved === 'auto' || saved === 'turbo') return saved;
+    } catch {}
+    return 'auto';
+  });
   const [approvingToolKey, setApprovingToolKey] = useState<string | null>(null);
   const sessionIdRef = useRef<string>(`quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
 
@@ -830,10 +840,15 @@ export default function DesktopAiEverywhere({
     abortRef.current = controller;
 
     try {
+      const helpKnowledgeBlock = buildAiHelpKnowledgeContext(userMsg.content, { alwaysIncludeDirectory: true, maxArticles: 3 });
       const systemPrompt = [
         '你是 JackYun Desktop 的随处悬浮 AI 助手。',
         '请直接、清晰、简明地回答，避免冗长寒暄；涉及公式时使用标准 LaTeX（行内 \\(...\\) 或 $...$）。',
+        '当用户询问本软件功能、入口或使用方法（例如「怎么打开 LAN」「费曼复习怎么用」「任务怎么合并」等）时，务必优先依据下方【JackYun Desktop 帮助中心参考】直接给出精确的菜单路径与操作步骤，不要把它当成泛泛的外部网络/系统概念来拒绝回答。',
+        '当用户要求交互式可视化、物理模拟或动态函数图像时，可直接输出 ```jackyun-viz JSON（支持 malus_law / doppler_effect / wave_superposition / function_transform / projectile_motion / derivative_tangent / generic_formula）或深色主题 ```interactive HTML+SVG+JS 代码块，前端会在对话中原地自动渲染。',
         '务必严格围绕用户最新一次引用或提问的内容作答，不要沿用或重复无关的历史主题。',
+        helpKnowledgeBlock ? `\n${helpKnowledgeBlock}` : '',
+        formatCustomInstructionsPrompt(loadCustomInstructions(), isEn),
         effectiveCtxText ? `\n【当前学习/选区上下文（${effectiveCtxLabel || '页面内容'}）】\n${effectiveCtxText.slice(0, 3000)}` : '',
       ].filter(Boolean).join('\n');
 
@@ -877,8 +892,12 @@ export default function DesktopAiEverywhere({
             );
             relayParts.push(`[历史对话]\n${priorLines.join('\n\n')}`);
           }
-        } else if (effectiveCtxText) {
-          relayParts.push(`[当前页面/选区上下文（${effectiveCtxLabel || '页面内容'}）]\n${effectiveCtxText.slice(0, 2400)}`);
+        } else {
+          const targetedHelp = buildAiHelpKnowledgeContext(userMsg.content, { alwaysIncludeDirectory: false, maxArticles: 2 });
+          if (targetedHelp) relayParts.push(targetedHelp);
+          if (effectiveCtxText) {
+            relayParts.push(`[当前页面/选区上下文（${effectiveCtxLabel || '页面内容'}）]\n${effectiveCtxText.slice(0, 2400)}`);
+          }
         }
         relayParts.push(`[用户当前消息]\n${formatUserTurn(userMsg)}`);
         const relayPrompt = relayParts.join('\n\n').trim();
@@ -1011,6 +1030,8 @@ export default function DesktopAiEverywhere({
             thinking_effort: thinkingEffort,
             sandboxMode: 'workspace-write',
             allowWebSearch,
+            permissionMode,
+            activeRoute: pathname || '/',
             interfaceLanguage: isEn ? 'en' : 'zh',
           }),
         });
@@ -1218,7 +1239,7 @@ export default function DesktopAiEverywhere({
       abortRef.current = null;
       setStreaming(false);
     }
-  }, [activeModel, agentMode, allowWebSearch, attachContext, attachedImages, contextLabel, contextText, fetchAllModels, input, isEn, messages, pickDefaultModel, streaming, thinkingEffort]);
+  }, [activeModel, agentMode, allowWebSearch, attachContext, attachedImages, contextLabel, contextText, fetchAllModels, input, isEn, messages, pathname, permissionMode, pickDefaultModel, streaming, thinkingEffort]);
 
   const handlePendingToolDecision = useCallback(async (msgId: string, traceIdx: number, decision: 'approve-continue' | 'reject') => {
     const targetMsg = messages.find((m) => m.id === msgId);
@@ -1904,6 +1925,8 @@ export default function DesktopAiEverywhere({
               <div className="mb-2 space-y-1.5">
                 {m.toolTrace.map((tr, tIdx) => {
                   const isPending = Boolean(tr.output?.pendingApproval);
+                  const isReadGuard = tr.output?.approvalKind === 'read';
+                  const isCommandGuard = tr.output?.approvalKind === 'command';
                   const isRejected = Boolean(tr.output?.rejected);
                   const isError = Boolean(tr.output?.error || tr.output?.blocked);
                   const approveKey = `${m.id}:${tIdx}`;
@@ -1936,7 +1959,11 @@ export default function DesktopAiEverywhere({
                                 : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         }`}>
                           {isPending
-                            ? (isEn ? 'Approval needed' : '等待确认')
+                            ? (isReadGuard
+                                ? (isEn ? 'Read approval' : '数据检索授权')
+                                : isCommandGuard
+                                  ? (isEn ? 'Command approval' : '命令执行授权')
+                                  : (isEn ? 'Write approval' : '写入变更授权'))
                             : isRejected
                               ? (isEn ? 'Cancelled' : '已取消')
                               : isError
@@ -1945,7 +1972,12 @@ export default function DesktopAiEverywhere({
                           {typeof tr.durationMs === 'number' && !isPending ? ` · ${tr.durationMs}ms` : ''}
                         </span>
                       </div>
-                      {argPreview && (
+                      {tr.output?.summary && isPending && (
+                        <div className="mt-1 text-[10.5px] leading-snug font-medium text-[var(--foreground)]">
+                          {String(tr.output.summary)}
+                        </div>
+                      )}
+                      {argPreview && !(tr.output?.summary && isPending) && (
                         <div className="mt-0.5 truncate font-mono text-[9.5px] text-[var(--muted-foreground)]">
                           {argPreview}
                         </div>
@@ -1968,7 +2000,13 @@ export default function DesktopAiEverywhere({
                             onClick={() => void msgActionsRef.current.handlePendingToolDecision(m.id, tIdx, 'approve-continue')}
                             className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                           >
-                            {busy ? (isEn ? 'Running…' : '执行中…') : (isEn ? 'Approve & Continue' : '批准并继续')}
+                            {busy
+                              ? (isEn ? 'Running…' : '执行中…')
+                              : (isReadGuard
+                                  ? (isEn ? 'Allow Read' : '允许检索并继续')
+                                  : isCommandGuard
+                                    ? (isEn ? 'Run Command' : '允许执行并继续')
+                                    : (isEn ? 'Approve & Continue' : '确认写入并继续'))}
                           </button>
                           <button
                             type="button"
@@ -1976,7 +2014,7 @@ export default function DesktopAiEverywhere({
                             onClick={() => void msgActionsRef.current.handlePendingToolDecision(m.id, tIdx, 'reject')}
                             className="rounded-md border border-[var(--card-border)] px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-50"
                           >
-                            {isEn ? 'Reject' : '取消'}
+                            {isEn ? 'Reject' : '拒绝'}
                           </button>
                         </div>
                       )}
@@ -1998,9 +2036,8 @@ export default function DesktopAiEverywhere({
               </div>
             )}
             {m.role === 'assistant' && m.content ? (
-              <div className="prose prose-xs max-w-none break-words dark:prose-invert">
-                <MarkdownRenderer content={m.content} />
-                {m.status === 'streaming' && <span className="jy-stream-cursor" />}
+              <div className="max-w-none break-words">
+                <DesktopMarkdownRenderer content={m.content} streaming={m.status === 'streaming'} />
               </div>
             ) : (
               <div className="whitespace-pre-wrap break-words">
@@ -2064,7 +2101,7 @@ export default function DesktopAiEverywhere({
       className={
         embedded
           ? 'flex h-[100dvh] w-full flex-col bg-[var(--background)] text-[var(--foreground)]'
-          : `${open ? 'jy-modal-in' : 'jy-ai-exit'} fixed z-[220] flex h-[min(580px,calc(100dvh-100px))] w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-[var(--card-border-hover)] bg-[var(--background)] text-[var(--foreground)] shadow-[0_28px_72px_rgba(0,0,0,0.62)]`
+          : `${open ? 'jy-ai-quick-panel' : 'jy-ai-exit'} fixed z-[220] flex h-[min(600px,calc(100dvh-104px))] w-[min(430px,calc(100vw-24px))] flex-col overflow-hidden rounded-[26px] border border-[var(--card-border-hover)] text-[var(--foreground)] shadow-[0_32px_90px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)]`
       }
       style={
         embedded
@@ -2072,47 +2109,47 @@ export default function DesktopAiEverywhere({
           : {
               right: pos.right,
               bottom: pos.bottom,
-              backgroundColor: 'color-mix(in srgb, var(--background) 95%, transparent)',
-              backdropFilter: 'blur(28px) saturate(160%)',
-              WebkitBackdropFilter: 'blur(28px) saturate(160%)',
+              backgroundColor: 'color-mix(in srgb, var(--card) 76%, transparent)',
+              backdropFilter: 'blur(48px) saturate(185%)',
+              WebkitBackdropFilter: 'blur(48px) saturate(185%)',
             }
       }
     >
-      {/* Draggable Header */}
+      {/* Draggable Obsidian Glass Header */}
       <div
         onPointerDown={onHeaderPointerDown}
         onPointerMove={onHeaderPointerMove}
         onPointerUp={onHeaderPointerUp}
-        className={`flex items-center justify-between gap-2 border-b border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5 ${embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}
+        className={`flex items-center justify-between gap-2 border-b border-[var(--card-border)]/70 bg-transparent px-4 py-3 ${embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[var(--foreground)] text-[var(--background)]">
-            <span className="material-icons-round text-sm">auto_awesome</span>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/10 text-[var(--foreground)] backdrop-blur-md">
+            <span className="material-icons-round text-[15px]">auto_awesome</span>
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-xs font-semibold">AI 悬浮快问</span>
+              <span className="truncate text-[13px] font-semibold tracking-tight">AI 快问</span>
               {activeModel && (
                 <span
-                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] font-medium ${
                     activeModel.kind === 'profile'
                       ? 'bg-sky-500/15 text-sky-400'
                       : activeModel.kind === 'companion'
                         ? activeModel.companionOnline
                           ? 'bg-emerald-500/15 text-emerald-400'
                           : 'bg-amber-500/15 text-amber-400'
-                        : 'bg-zinc-500/15 text-[var(--muted-foreground)]'
+                        : 'bg-[var(--foreground)]/[0.08] text-[var(--muted-foreground)]'
                   }`}
                 >
                   {activeModel.kind === 'profile'
-                    ? (isEn ? 'Cloud API' : '云端 API')
+                    ? (isEn ? 'Cloud' : '云端')
                     : activeModel.kind === 'companion'
-                      ? (activeModel.companionOnline ? (isEn ? 'Cloud' : '云端中转') : (isEn ? 'Cloud·Offline' : '云端·需插件'))
+                      ? (activeModel.companionOnline ? (isEn ? 'Relay' : '中转') : (isEn ? 'Offline' : '需插件'))
                       : (isEn ? 'Local' : '本地')}
                 </span>
               )}
             </div>
-            <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+            <div className="truncate text-[10.5px] text-[var(--muted-foreground)]">
               {activeModel ? `${activeModel.providerName} · ${activeModel.id}` : (isEn ? 'No model selected' : '未选择模型')}
             </div>
           </div>
@@ -2123,7 +2160,7 @@ export default function DesktopAiEverywhere({
               type="button"
               onClick={() => { stopGeneration(); companionSessionRef.current = { provider: '', url: '' }; setMessages([]); setAttachedImages([]); setError(''); sessionIdRef.current = `quick-ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; }}
               title="清空当前悬浮对话"
-              className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              className="rounded-full bg-[var(--foreground)]/[0.06] px-2.5 py-1 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
             >
               清空
             </button>
@@ -2133,25 +2170,25 @@ export default function DesktopAiEverywhere({
               type="button"
               onClick={() => void openNativeFloatAi()}
               title="弹出独立桌面置顶小窗（跨应用悬浮）"
-              className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              className="rounded-full bg-[var(--foreground)]/[0.06] px-2.5 py-1 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
             >
-              置顶小窗
+              置顶
             </button>
           )}
           <button
             type="button"
             onClick={() => void promoteToWorkspace()}
             title={messages.length > 0 ? '将当前悬浮对话转存到主工作台并打开' : '打开完整 JackYun AI 工作台'}
-            className="rounded-lg border border-[var(--card-border)] px-2 py-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            className="rounded-full bg-[var(--foreground)]/[0.06] px-2.5 py-1 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
           >
-            {messages.length > 0 ? '转存工作台' : '完整版'}
+            {messages.length > 0 ? '转存' : '工作台'}
           </button>
           {!embedded && (
             <button
               type="button"
               onClick={() => setOpen(false)}
               aria-label="收起 AI 悬浮窗"
-              className="grid h-7 w-7 place-items-center rounded-lg text-[var(--muted-foreground)] hover:bg-black/5 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+              className="grid h-7 w-7 place-items-center rounded-full text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]"
             >
               <span className="material-icons-round text-base">close</span>
             </button>
@@ -2159,13 +2196,13 @@ export default function DesktopAiEverywhere({
         </div>
       </div>
 
-      {/* Model & Thinking Control Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-[11px]">
+      {/* Sleek Frosted Control Pill Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)]/60 bg-[var(--foreground)]/[0.025] px-3.5 py-2 text-[11px]">
         <select
           aria-label={isEn ? 'Select AI model' : '选择本地或云端模型'}
           value={activeModel?.modelSpec || selectedModelKey}
           onChange={(e) => handleSelectModel(e.target.value)}
-          className="max-w-[175px] truncate rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--foreground)]"
+          className="max-w-[168px] truncate rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.05] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] outline-none"
         >
           {models.length === 0 && <option value="">无可用模型</option>}
           {localModels.length > 0 && (
@@ -2215,28 +2252,59 @@ export default function DesktopAiEverywhere({
                 type="button"
                 onClick={() => setAgentMode((v) => !v)}
                 title={agentMode ? (isEn ? 'Agent Mode ON: AI can call tasks, notes, timetable, CUE & plugins' : 'Agent 模式已开启：可直接调用任务、笔记、课表、CUE 卡与插件工具') : (isEn ? 'Switch to Agent Mode' : '点击开启 Agent 工具调用模式')}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
                   agentMode
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[var(--card-border)] bg-[var(--foreground)]/[0.04] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                 }`}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${agentMode ? 'bg-emerald-500' : 'bg-[var(--muted-foreground)]/50'}`} />
                 {agentMode ? 'Agent' : (isEn ? 'Chat' : '普通')}
               </button>
               {agentMode && (
-                <button
-                  type="button"
-                  onClick={() => setAllowWebSearch((v) => !v)}
-                  title={allowWebSearch ? (isEn ? 'Web search enabled for Agent' : 'Agent 联网搜索已开启') : (isEn ? 'Allow Agent web search' : '允许 Agent 联网搜索')}
-                  className={`rounded-lg border px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                    allowWebSearch
-                      ? 'border-blue-500/40 bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                      : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                  }`}
-                >
-                  {isEn ? 'Web' : '联网'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order: Array<'review' | 'auto' | 'turbo'> = ['review', 'auto', 'turbo'];
+                      const next = order[(order.indexOf(permissionMode) + 1) % order.length];
+                      setPermissionMode(next);
+                      try { window.localStorage.setItem('jackyun_ai_permission_mode_v1', next); } catch {}
+                    }}
+                    title={
+                      permissionMode === 'review'
+                        ? (isEn ? 'Request to Review: Ask approval before reading data, writing data, or running commands' : 'Request to Review：读取数据、写入修改、执行命令前均需你确认（点击切换）')
+                        : permissionMode === 'auto'
+                          ? (isEn ? 'Auto: Read data automatically; ask approval before writes or commands' : 'Auto：可读数据，写入修改与执行命令前需你授权（点击切换）')
+                          : (isEn ? 'Turbo: Run reads, writes, and commands automatically without prompts' : 'Turbo：读取、写入与命令全部自动执行，不弹窗打断（点击切换）')
+                    }
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      permissionMode === 'review'
+                        ? 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                        : permissionMode === 'auto'
+                          ? 'border-[var(--card-border)] bg-[var(--foreground)]/[0.06] text-[var(--foreground)]'
+                          : 'border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300'
+                    }`}
+                  >
+                    {permissionMode === 'review'
+                      ? 'Review'
+                      : permissionMode === 'auto'
+                        ? 'Auto'
+                        : 'Turbo'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllowWebSearch((v) => !v)}
+                    title={allowWebSearch ? (isEn ? 'Web search enabled for Agent' : 'Agent 联网搜索已开启') : (isEn ? 'Allow Agent web search' : '允许 Agent 联网搜索')}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      allowWebSearch
+                        ? 'border-blue-500/35 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                        : 'border-[var(--card-border)] bg-[var(--foreground)]/[0.04] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    {isEn ? 'Web' : '联网'}
+                  </button>
+                </>
               )}
             </>
           )}
@@ -2244,7 +2312,7 @@ export default function DesktopAiEverywhere({
             type="button"
             disabled={loadingModels}
             onClick={() => void loadModels()}
-            className="rounded-lg border border-[var(--card-border)] px-2 py-1 disabled:opacity-50"
+            className="rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.04] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-50"
           >
             {isEn ? 'Rescan' : '重扫'}
           </button>
@@ -2491,9 +2559,9 @@ export default function DesktopAiEverywhere({
         </div>
       )}
 
-      {/* Composer */}
+      {/* Floating Glass Capsule Composer */}
       <div
-        className="border-t border-[var(--card-border)] bg-[var(--background)] p-2.5"
+        className="border-t border-[var(--card-border)]/60 bg-transparent p-3"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -2568,7 +2636,7 @@ export default function DesktopAiEverywhere({
             </div>
           </div>
         )}
-        <div className="flex items-end gap-1.5">
+        <div className="rounded-[22px] border border-[var(--card-border-hover)] bg-[var(--foreground)]/[0.045] p-2 backdrop-blur-xl transition-colors focus-within:border-[var(--foreground)]/30">
           <input
             ref={imageInputRef}
             type="file"
@@ -2580,40 +2648,6 @@ export default function DesktopAiEverywhere({
               e.target.value = '';
             }}
           />
-          <button
-            type="button"
-            title="上传或粘贴截图（支持 ⌘V 粘贴图片）"
-            onClick={() => imageInputRef.current?.click()}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-          >
-            <span className="material-icons-round text-base">image</span>
-          </button>
-          <button
-            type="button"
-            disabled={voiceTranscribing}
-            title={voiceRecording ? (isEn ? 'Stop mic & transcribe' : '停止录音并转写') : (isEn ? 'Mic dictation (Whisper)' : '麦克风模式（语音转文字）')}
-            onClick={() => (voiceRecording ? stopQuickVoiceRecording(false) : void startQuickVoiceRecording(false))}
-            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-all ${
-              voiceRecording
-                ? 'animate-pulse border-rose-500 bg-rose-500 text-white'
-                : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <span className="material-icons-round text-base">{voiceRecording ? 'stop' : 'mic_none'}</span>
-          </button>
-          <button
-            type="button"
-            disabled={voiceTranscribing && !voiceMode}
-            title={voiceMode ? (isEn ? 'Exit Voice Mode' : '退出语音模式') : (isEn ? 'Voice Mode (Hands-free + TTS)' : '语音模式（免动手对话 + 朗读）')}
-            onClick={toggleQuickVoiceMode}
-            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-all ${
-              voiceMode
-                ? 'border-emerald-500 bg-emerald-500 text-white'
-                : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <span className="material-icons-round text-base">graphic_eq</span>
-          </button>
           <textarea
             ref={inputRef}
             value={input}
@@ -2636,28 +2670,68 @@ export default function DesktopAiEverywhere({
             placeholder={
               attachContext && contextText && (contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted'))
                 ? (isEn ? 'Ask about the quote above, or press Enter to explain…' : '针对上方引用提问，或直接按 Enter 解释…')
-                : (isEn ? 'Ask anything or paste screenshot (⌘V), Enter to send, Esc to close…' : '提问或 ⌘V 粘贴截图，Enter 发送，Esc 收起…')
+                : (isEn ? 'Ask anything or paste screenshot (⌘V), Enter to send…' : '输入问题或 ⌘V 粘贴截图，Enter 发送…')
             }
-            className="min-h-[42px] max-h-28 flex-1 resize-none rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs leading-5 outline-none focus:border-[var(--brand)]"
+            className="min-h-[38px] max-h-28 w-full resize-none bg-transparent px-2 py-1 text-xs leading-5 text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] outline-none"
           />
-          {streaming ? (
-            <button
-              type="button"
-              onClick={stopGeneration}
-              className="h-9 shrink-0 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500"
-            >
-              {isEn ? 'Stop' : '停止'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!input.trim() && attachedImages.length === 0 && !(attachContext && contextText && (contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted')))}
-              onClick={() => void sendMessage()}
-              className="h-9 shrink-0 rounded-xl bg-[var(--foreground)] px-3.5 text-xs font-semibold text-[var(--background)] disabled:opacity-35"
-            >
-              {isEn ? 'Send' : '发送'}
-            </button>
-          )}
+          <div className="mt-1 flex items-center justify-between gap-1.5 px-0.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="上传或粘贴截图（支持 ⌘V 粘贴图片）"
+                onClick={() => imageInputRef.current?.click()}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+              >
+                <span className="material-icons-round text-[17px]">image</span>
+              </button>
+              <button
+                type="button"
+                disabled={voiceTranscribing}
+                title={voiceRecording ? (isEn ? 'Stop mic & transcribe' : '停止录音并转写') : (isEn ? 'Mic dictation (Whisper)' : '麦克风模式（语音转文字）')}
+                onClick={() => (voiceRecording ? stopQuickVoiceRecording(false) : void startQuickVoiceRecording(false))}
+                className={`grid h-8 w-8 shrink-0 place-items-center rounded-full transition-all ${
+                  voiceRecording
+                    ? 'animate-pulse bg-rose-500 text-white'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <span className="material-icons-round text-[17px]">{voiceRecording ? 'stop' : 'mic_none'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={voiceTranscribing && !voiceMode}
+                title={voiceMode ? (isEn ? 'Exit Voice Mode' : '退出语音模式') : (isEn ? 'Voice Mode (Hands-free + TTS)' : '语音模式（免动手对话 + 朗读）')}
+                onClick={toggleQuickVoiceMode}
+                className={`grid h-8 w-8 shrink-0 place-items-center rounded-full transition-all ${
+                  voiceMode
+                    ? 'bg-emerald-500 text-white'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <span className="material-icons-round text-[17px]">graphic_eq</span>
+              </button>
+            </div>
+            {streaming ? (
+              <button
+                type="button"
+                onClick={stopGeneration}
+                aria-label={isEn ? 'Stop' : '停止生成'}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-rose-600 text-white hover:bg-rose-500"
+              >
+                <span className="material-icons-round text-base">stop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label={isEn ? 'Send' : '发送'}
+                disabled={!input.trim() && attachedImages.length === 0 && !(attachContext && contextText && (contextLabel.includes('划选') || contextLabel.includes('引用') || contextLabel.includes('Quoted')))}
+                onClick={() => void sendMessage()}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--foreground)] text-[var(--background)] disabled:opacity-30"
+              >
+                <span className="material-icons-round text-base">arrow_upward</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -2716,15 +2790,22 @@ export default function DesktopAiEverywhere({
       {/* Draggable In-Page Floating AI Widget */}
       {widgetVisible && widgetPanel}
 
-      {/* Sleek Bottom-Right Floating Launcher (replaces cloud web FAB in desktop mode) */}
+      {/* Sleek Obsidian Glass Bottom-Right Floating Launcher */}
       <button
         type="button"
         onClick={openWidgetWithCurrentPage}
         aria-label={isEn ? 'Open Quick AI (⌘J)' : '打开 AI 悬浮快问 (⌘J)'}
         title={isEn ? 'Quick AI (⌘J) · Select any text to ask immediately' : 'AI 悬浮快问 (⌘J) · 划选任意文字也能直接呼出'}
-        className="fixed bottom-5 right-5 z-[210] flex h-12 items-center gap-2 rounded-full border border-[var(--card-border)] bg-[var(--foreground)] px-4 text-xs font-semibold text-[var(--background)] shadow-[0_14px_36px_rgba(0,0,0,0.35)] transition-transform hover:-translate-y-0.5 active:scale-95"
+        style={{
+          backgroundColor: 'color-mix(in srgb, var(--card) 78%, transparent)',
+          backdropFilter: 'blur(32px) saturate(180%)',
+          WebkitBackdropFilter: 'blur(32px) saturate(180%)',
+        }}
+        className="fixed bottom-5 right-5 z-[210] flex h-11 items-center gap-2 rounded-full border border-[var(--card-border-hover)] px-4 text-xs font-semibold text-[var(--foreground)] shadow-[0_14px_38px_rgba(0,0,0,0.36),inset_0_1px_0_rgba(255,255,255,0.18)]"
       >
-        <span className="material-icons-round text-lg">auto_awesome</span>
+        <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--foreground)] text-[var(--background)]">
+          <span className="material-icons-round text-[13px]">auto_awesome</span>
+        </span>
         <span>{open ? (isEn ? 'Hide AI' : '收起快问') : (isEn ? 'Quick AI' : 'AI 快问')}</span>
       </button>
     </>, document.body

@@ -21,6 +21,7 @@ const { searchChunks, listDocuments } = require('./kb-store.cjs');
 const { createMcpManager } = require('./mcp-manager.cjs');
 const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
 const { openAiMemoryDb } = require('./ai-memory-store.cjs');
+const { getDefaultGateway: getLanHostGateway } = require('./lan-host-gateway.cjs');
 
 const NETWORK_TOOLS = new Set(['web_search', 'fetch_webpage']);
 const FORBIDDEN_PYTHON_RE = /(?:\b(?:os|subprocess|socket|urllib|http|requests|httpx|shutil|pathlib|ctypes|fcntl|pty|importlib|builtins|sys|signal|multiprocessing|threading)\b|__import__|open\s*\(|exec\s*\(|eval\s*\(|compile\s*\()/i;
@@ -208,6 +209,93 @@ const WRITE_TOOLS = new Set([
   'create_cue_card',
   'create_study_task',
 ]);
+
+const COMMAND_TOOLS = new Set([
+  'run_python_calc',
+  'check_and_start_local_ai',
+  'open_floating_window',
+  'close_floating_window',
+  'control_lan_host',
+]);
+
+const DATA_READ_TOOLS = new Set([
+  'search_cues',
+  'get_today_timetable',
+  'list_study_tasks',
+  'list_study_notes',
+  'read_study_note',
+  'search_knowledge_base',
+  'recall_memories',
+  'list_workspace_files',
+  'read_workspace_file',
+  'search_workspace_text',
+  'mcp_list_resources',
+  'mcp_read_resource',
+  'web_search',
+  'fetch_webpage',
+  'get_system_status',
+]);
+
+const TOOL_DOMAIN_INFO = {
+  search_cues: { label: 'CUE 错题库', routes: ['/schedule', '/review', '/study'] },
+  get_today_timetable: { label: '课表与日程', routes: ['/schedule', '/dashboard', '/timetable-hub', '/study/tasks'] },
+  list_study_tasks: { label: '任务工作台', routes: ['/study/tasks', '/dashboard', '/focus'] },
+  list_study_notes: { label: '笔记库', routes: ['/notes'] },
+  read_study_note: { label: '笔记库', routes: ['/notes'] },
+  search_knowledge_base: { label: '本地知识库 RAG', routes: ['/ai', '/notes', '/resources'] },
+  recall_memories: { label: 'AI 长期记忆', routes: ['/ai'] },
+  list_workspace_files: { label: '工作区文件', routes: [] },
+  read_workspace_file: { label: '工作区文件', routes: [] },
+  search_workspace_text: { label: '工作区文件', routes: [] },
+  mcp_list_resources: { label: 'MCP 资源', routes: [] },
+  mcp_read_resource: { label: 'MCP 资源', routes: [] },
+};
+
+function isSamePageDataTool(toolName, activeRoute) {
+  const info = TOOL_DOMAIN_INFO[toolName];
+  if (!info || !activeRoute) return false;
+  const norm = String(activeRoute).trim().toLowerCase();
+  return info.routes.some((prefix) => norm === prefix || norm.startsWith(`${prefix}/`));
+}
+
+function describeCommandAction(name, args = {}) {
+  if (name === 'run_python_calc') {
+    const snippet = String(args.code || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+    return `【执行命令】运行 Python 计算脚本${snippet ? `（${snippet}${String(args.code || '').length > 60 ? '…' : ''}）` : ''}`;
+  }
+  if (name === 'check_and_start_local_ai') {
+    return `【执行命令】检测并尝试启动本机 AI 服务（${args.target || 'auto'}）`;
+  }
+  if (name === 'open_floating_window') {
+    return `【执行命令】打开悬浮窗（${args.kind || args.route || '默认'}）`;
+  }
+  if (name === 'close_floating_window') {
+    return `【执行命令】关闭悬浮窗（${args.kind || '全部'}）`;
+  }
+  if (name === 'control_lan_host') {
+    const act = String(args.action || 'start');
+    if (act === 'stop') return '【执行命令】关闭 LAN 局域网全功能共享主机';
+    if (act === 'rotate-pin') return '【执行命令】刷新 LAN 局域网连接 6 位 PIN 码';
+    if (act === 'status') return '【执行命令】查询 LAN 局域网全功能共享主机状态';
+    return `【执行命令】开启 LAN 局域网全功能共享主机（端口 ${args.port || 45820}）`;
+  }
+  return `【执行命令】调用系统命令 ${name}`;
+}
+
+function describeDataReadAction(name, args = {}, activeRoute = '') {
+  const info = TOOL_DOMAIN_INFO[name];
+  const domainLabel = info ? info.label : (name === 'web_search' ? '联网搜索' : name === 'fetch_webpage' ? '网页内容' : name === 'get_system_status' ? '系统状态' : name);
+  const scopeTag = activeRoute && isSamePageDataTool(name, activeRoute) ? '本页数据检索' : '跨页数据检索';
+  const detailParts = [];
+  if (args.query) detailParts.push(`关键词「${String(args.query).slice(0, 40)}」`);
+  if (args.url) detailParts.push(`链接「${String(args.url).slice(0, 50)}」`);
+  if (args.subject) detailParts.push(`科目「${String(args.subject).slice(0, 30)}」`);
+  if (args.date) detailParts.push(`日期 ${String(args.date).slice(0, 20)}`);
+  if (args.title || args.noteId) detailParts.push(`笔记「${String(args.title || args.noteId).slice(0, 40)}」`);
+  if (args.path || args.filePath) detailParts.push(`路径「${String(args.path || args.filePath).slice(0, 50)}」`);
+  const detail = detailParts.length > 0 ? `（${detailParts.join(' · ')}）` : '';
+  return `【${scopeTag}】读取「${domainLabel}」数据${detail}`;
+}
 
 /**
  * JackYun Agent Harness ("Agent = Model + Harness")
@@ -403,6 +491,26 @@ function createDesktopHarness(dataDirProvider) {
     return Boolean(meta?.requiresNetwork);
   }
 
+  function isCommandTool(toolName) {
+    return COMMAND_TOOLS.has(toolName);
+  }
+
+  function resolvePermissionMode(permissionMode, readGuardrail) {
+    if (permissionMode === 'review' || permissionMode === 'auto' || permissionMode === 'turbo') {
+      return permissionMode;
+    }
+    if (readGuardrail === 'ask-all') return 'review';
+    return 'auto';
+  }
+
+  function shouldRequireToolApproval(toolName, permissionMode = 'auto', sandboxMode = 'workspace-write') {
+    if (sandboxMode === 'read-only' && isWriteTool(toolName)) return false; // blocked by sandbox instead
+    if (permissionMode === 'turbo') return false;
+    if (isWriteTool(toolName) || isCommandTool(toolName)) return true;
+    if (permissionMode === 'review' && DATA_READ_TOOLS.has(toolName)) return true;
+    return false;
+  }
+
   function pruneExpiredApprovals() {
     const now = Date.now();
     for (const [id, rec] of pendingApprovals.entries()) {
@@ -426,15 +534,31 @@ function createDesktopHarness(dataDirProvider) {
         }];
     const primary = normalizedBatch[0];
     const approvalId = `appr-${crypto.randomUUID()}`;
+    const activeRoute = resumeContext?.activeRoute || '';
+    const describeOne = (c) => (
+      isWriteTool(c.name)
+        ? describeWriteAction(c.name, c.args)
+        : isCommandTool(c.name)
+          ? describeCommandAction(c.name, c.args)
+          : describeDataReadAction(c.name, c.args, activeRoute)
+    );
+    const hasWrite = normalizedBatch.some((c) => isWriteTool(c.name));
+    const hasCommand = normalizedBatch.some((c) => isCommandTool(c.name));
+    const approvalKind = hasWrite ? 'write' : hasCommand ? 'command' : 'read';
     const summary = normalizedBatch.length === 1
-      ? describeWriteAction(primary.name, primary.args)
-      : `批量执行 ${normalizedBatch.length} 项操作：${normalizedBatch.map((c, idx) => `${idx + 1}. ${describeWriteAction(c.name, c.args)}`).join('；')}`;
+      ? describeOne(primary)
+      : (approvalKind === 'read'
+          ? `批量检索 ${normalizedBatch.length} 项数据：${normalizedBatch.map((c, idx) => `${idx + 1}. ${describeOne(c)}`).join('；')}`
+          : approvalKind === 'command'
+            ? `批量执行 ${normalizedBatch.length} 项命令：${normalizedBatch.map((c, idx) => `${idx + 1}. ${describeOne(c)}`).join('；')}`
+            : `批量执行 ${normalizedBatch.length} 项操作：${normalizedBatch.map((c, idx) => `${idx + 1}. ${describeOne(c)}`).join('；')}`);
     const record = {
       approvalId,
       sessionId: safeSession,
       name: primary.name,
       args: primary.args,
       batchCalls: normalizedBatch,
+      approvalKind,
       summary,
       resumeContext,
       createdAt: Date.now(),
@@ -836,6 +960,43 @@ function createDesktopHarness(dataDirProvider) {
       if (s.includes('guide') || s.includes('引导') || s.includes('权限')) return 'guide';
       return 'timetable';
     };
+
+    ctx.registerTool({
+      name: 'control_lan_host',
+      description: '直接开启、关闭、刷新 PIN 或查询 JackYun Desktop 的 LAN 局域网全功能共享主机（45820 端口，支持手机/平板/Android 扫码直连与 LocalDrop）。当用户说「帮我打开 LAN / 开启局域网 / 关闭 LAN」时直接调用此工具。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['start', 'stop', 'status', 'rotate-pin'], description: 'start=开启局域网主机，stop=关闭，status=查询状态，rotate-pin=刷新PIN码' },
+          port: { type: 'number', description: '可选端口号，默认 45820' },
+        },
+      },
+      async execute(args = {}) {
+        const gw = getLanHostGateway();
+        const action = String(args.action || 'start');
+        let res;
+        if (action === 'start') {
+          res = await gw.start({ port: Number.isInteger(args.port) ? args.port : 45820 });
+        } else if (action === 'stop') {
+          res = await gw.stop();
+        } else if (action === 'rotate-pin') {
+          res = gw.rotatePin();
+        } else {
+          res = gw.getStatus();
+        }
+        return {
+          ok: true,
+          action,
+          running: Boolean(res?.running),
+          port: res?.port,
+          pin: res?.pin,
+          urls: res?.urls || [],
+          primaryUrl: res?.primaryUrl || (Array.isArray(res?.urls) ? res.urls[0] : ''),
+          bonjourName: res?.bonjourName || '',
+          settingsHint: '如需扫描二维码，可前往左侧「设置 (/settings) → JackYun Desktop → 局域网」查看。',
+        };
+      },
+    });
 
     ctx.registerTool({
       name: 'open_floating_window',
@@ -1471,19 +1632,48 @@ ${schemaText}
 
   function extractToolCalls(text) {
     const out = [];
-    const matches = String(text || '').matchAll(/<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/gi);
-    for (const m of matches) {
+    const src = String(text || '');
+    // 1. Standard JSON inside <tool_call>{...}</tool_call> (supports both "args" and "arguments")
+    const jsonMatches = src.matchAll(/<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/gi);
+    for (const m of jsonMatches) {
       try {
         const parsed = JSON.parse(m[1]);
         if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
+          const rawArgs = parsed.args ?? parsed.arguments;
+          let args = {};
+          if (rawArgs && typeof rawArgs === 'object') args = rawArgs;
+          else if (typeof rawArgs === 'string') {
+            try { args = JSON.parse(rawArgs); } catch {}
+          }
           out.push({
             id: `xml_${out.length}_${Date.now()}`,
             name: parsed.name.trim(),
-            args: parsed.args && typeof parsed.args === 'object' ? parsed.args : {},
+            args,
           });
         }
       } catch {
-        // Ignore malformed XML tool_call tag
+        // Ignore malformed JSON tool_call tag
+      }
+    }
+    // 2. Qwen3 / Qwen3.5 native XML format: <function=tool_name><parameter=k>v</parameter></function>
+    if (out.length === 0) {
+      const fnMatches = src.matchAll(/<function=([a-zA-Z0-9_:-]+)>([\s\S]*?)<\/function>/gi);
+      for (const fm of fnMatches) {
+        const fnName = String(fm[1] || '').trim();
+        if (!fnName) continue;
+        const args = {};
+        const paramMatches = String(fm[2] || '').matchAll(/<parameter=([a-zA-Z0-9_:-]+)>\s*([\s\S]*?)\s*<\/parameter>/gi);
+        for (const pm of paramMatches) {
+          const pKey = String(pm[1] || '').trim();
+          const pVal = String(pm[2] || '').trim();
+          if (!pKey) continue;
+          try { args[pKey] = JSON.parse(pVal); } catch { args[pKey] = pVal; }
+        }
+        out.push({
+          id: `qwen_xml_${out.length}_${Date.now()}`,
+          name: fnName,
+          args,
+        });
       }
     }
     return out;
@@ -1615,6 +1805,9 @@ ${schemaText}
     thinkingEffort,
     allowWebSearch = false,
     toolsEnabled = true,
+    permissionMode = 'auto',
+    readGuardrail = 'auto',
+    activeRoute = '',
     toolTrace = [],
     initialReasoning = '',
     signal = null,
@@ -1686,12 +1879,101 @@ ${schemaText}
             args: c.args && typeof c.args === 'object' ? c.args : {},
           })).filter((c) => c.name)
         : [];
-      const xmlCalls = nativeCalls.length === 0 ? extractToolCalls(reply) : [];
+      const xmlCalls = nativeCalls.length === 0
+        ? (extractToolCalls(reply).length > 0 ? extractToolCalls(reply) : extractToolCalls(res?.reasoning || ''))
+        : [];
       const calls = nativeCalls.length > 0 ? nativeCalls : xmlCalls;
       const usedNativeToolCalls = nativeCalls.length > 0;
 
       if (calls.length === 0) {
         if (!reply) {
+          // Small local models (e.g. Qwen3.5-4B on LM Studio) sometimes emit empty content when given a large
+          // OpenAI tools schema with thinking disabled. Recover from reasoning or retry once without native tools.
+          const reasoningFallback = String(res?.reasoning || '').trim();
+          if (reasoningFallback) {
+            finalReply = reasoningFallback;
+            appendSessionLog(sessionId, { type: 'assistant', step: step + 1, contentLength: finalReply.length, model: res?.model || displayModel });
+            break;
+          }
+          if (openAiTools && openAiTools.length > 0 && useUnified) {
+            const retryRes = await chatUnifiedAi({
+              modelSpec: resolvedModelSpec,
+              dataDir: getDataDir(),
+              messages: workingMessages,
+              tools: [],
+              temperature,
+              enableThinking,
+              thinkingEffort,
+              signal,
+              onDelta: ({ token, reasoningToken, content, reasoning }) => {
+                emit({ type: 'delta', step: step + 1, token, reasoningToken, content, reasoning });
+              },
+            }).catch(() => null);
+            assertNotAborted(signal);
+            const retryReply = String(retryRes?.content || '').trim();
+            const retryXmlCalls = extractToolCalls(retryReply).length > 0
+              ? extractToolCalls(retryReply)
+              : extractToolCalls(retryRes?.reasoning || '');
+            if (retryXmlCalls.length > 0) {
+              // Fall through by re-running via workingMessages XML path is complex; handle cleanly via direct reply or next step
+              workingMessages.push({ role: 'assistant', content: retryReply || String(retryRes?.reasoning || '') });
+              const firstCall = retryXmlCalls[0];
+              const effPermMode = resolvePermissionMode(permissionMode, readGuardrail);
+              if (shouldRequireToolApproval(firstCall.name, effPermMode, mode)) {
+                const resumeContext = {
+                  sessionId,
+                  resolvedModelSpec,
+                  target,
+                  workingMessages: workingMessages.slice(),
+                  xmlResults: [],
+                  mode,
+                  stepBudget,
+                  resumeStep: step + 1,
+                  temperature,
+                  enableThinking,
+                  thinkingEffort,
+                  allowWebSearch,
+                  toolsEnabled: false,
+                  permissionMode: effPermMode,
+                  readGuardrail,
+                  activeRoute,
+                  toolTrace: toolTrace.slice(),
+                  finalReasoning,
+                  usedNativeToolCalls: false,
+                  callId: firstCall.id,
+                };
+                const record = createPendingApproval(sessionId, firstCall.name, firstCall.args, resumeContext, retryXmlCalls);
+                const approvalOutput = {
+                  tool: firstCall.name,
+                  approvalId: record.approvalId,
+                  pendingApproval: true,
+                  approvalKind: record.approvalKind || 'write',
+                  batchCount: retryXmlCalls.length,
+                  summary: record.summary,
+                };
+                const traceItem = { step: step + 1, call: firstCall, output: approvalOutput };
+                toolTrace.push(traceItem);
+                pendingApproval = {
+                  approvalId: record.approvalId,
+                  tool: firstCall.name,
+                  args: firstCall.args,
+                  approvalKind: record.approvalKind || 'write',
+                  batchCount: retryXmlCalls.length,
+                  summary: record.summary,
+                };
+                finalReply = record.approvalKind === 'command'
+                  ? `我准备执行以下系统/计算命令：**${record.summary}**。\n\n请在下方确认卡片中点击「允许执行并继续」或「拒绝」。`
+                  : `我准备执行以下操作：**${record.summary}**。\n\n请在下方确认卡片中点击确认或拒绝。`;
+                emit({ type: 'pending_approval', step: step + 1, traceItem, pendingApproval, content: finalReply });
+                break;
+              }
+            }
+            if (retryReply || String(retryRes?.reasoning || '').trim()) {
+              finalReply = retryReply || String(retryRes?.reasoning || '').trim();
+              appendSessionLog(sessionId, { type: 'assistant', step: step + 1, contentLength: finalReply.length, model: retryRes?.model || displayModel });
+              break;
+            }
+          }
           throw new Error('模型没有返回最终回答或工具调用。请检查模型服务状态，或切换模型后重试。');
         }
         finalReply = reply;
@@ -1719,8 +2001,10 @@ ${schemaText}
       for (let ci = 0; ci < calls.length; ci += 1) {
         const call = calls[ci];
         const validationError = isWriteTool(call.name) ? validateWriteToolArgs(call.name, call.args) : '';
-        // Every write-enabled mode queues valid writes for explicit batch approval.
-        if (mode !== 'read-only' && isWriteTool(call.name) && !validationError) {
+        const effPermMode = resolvePermissionMode(permissionMode, readGuardrail);
+        if (isNetworkTool(call.name) && !allowWebSearch) {
+          // Let the network guard below handle blocking cleanly
+        } else if (!validationError && shouldRequireToolApproval(call.name, effPermMode, mode)) {
           pendingWriteCalls.push(call);
           continue;
         }
@@ -1782,6 +2066,9 @@ ${schemaText}
           thinkingEffort,
           allowWebSearch,
           toolsEnabled,
+          permissionMode: resolvePermissionMode(permissionMode, readGuardrail),
+          readGuardrail,
+          activeRoute,
           toolTrace: toolTrace.slice(),
           finalReasoning,
           usedNativeToolCalls,
@@ -1792,6 +2079,7 @@ ${schemaText}
           tool: primaryCall.name,
           approvalId: record.approvalId,
           pendingApproval: true,
+          approvalKind: record.approvalKind || 'write',
           batchCount: pendingWriteCalls.length,
           summary: record.summary,
         };
@@ -1816,10 +2104,15 @@ ${schemaText}
           approvalId: record.approvalId,
           tool: primaryCall.name,
           args: displayCall.args,
+          approvalKind: record.approvalKind || 'write',
           batchCount: pendingWriteCalls.length,
           summary: record.summary,
         };
-        finalReply = `我准备执行以下数据变更操作：**${record.summary}**。\n\n请在下方确认卡片中核对具体参数后，点击「确认执行」或「确认并继续生成」（确认前不会修改你的任何本地数据）。`;
+        finalReply = record.approvalKind === 'read'
+          ? `为了更准确地回答你的问题，我需要检索以下数据：**${record.summary}**。\n\n请在下方确认卡片中点击「允许检索并继续」或「拒绝」（未获得同意前不会读取任何数据）。`
+          : record.approvalKind === 'command'
+            ? `我准备执行以下系统/计算命令：**${record.summary}**。\n\n请在下方确认卡片中点击「允许执行并继续」或「拒绝」（未获得同意前不会执行命令）。`
+            : `我准备执行以下数据变更操作：**${record.summary}**。\n\n请在下方确认卡片中核对具体参数后，点击「确认执行」或「拒绝」（确认前不会修改你的任何本地数据）。`;
         emit({ type: 'pending_approval', step: step + 1, traceItem, pendingApproval, content: finalReply });
         break;
       }
@@ -1911,6 +2204,9 @@ ${schemaText}
     sandboxMode = 'workspace-write',
     allowWebSearch = false,
     toolsEnabled = true,
+    permissionMode,
+    readGuardrail = 'auto',
+    activeRoute = '',
     maxSteps,
     signal = null,
     onEvent = null,
@@ -1927,7 +2223,14 @@ ${schemaText}
       : mode === 'full-auto'
         ? 'full-auto 可连续执行多步读取，所有写入仍须经用户确认'
         : 'workspace-write 读工具自动执行，写工具可单条或批量提交经用户确认后继续执行';
-    const fullSystem = `${buildHarnessSystemPrompt(systemPrompt, { allowWebSearch })}\n当前沙箱权限模式：${mode}（${modeHint}）。`;
+    const effPermMode = resolvePermissionMode(permissionMode, readGuardrail);
+    const routeHint = activeRoute ? `\n当前用户所在页面路由：${activeRoute}。` : '';
+    const guardrailHint = effPermMode === 'review'
+      ? '\n当前授权模式：Request to Review（逐项审批）。读取/检索数据、写入数据或执行命令前，系统都会先向用户弹窗征求同意；若用户引用内容已足够请直接回答，需要更多信息时可主动发起检索。'
+      : effPermMode === 'turbo'
+        ? '\n当前授权模式：Turbo（极速全自动）。可按需直接检索本页/跨页数据、执行命令与完成修改。'
+        : '\n当前授权模式：Auto（自动读取）。可按需直接检索本页或跨页数据以补充上下文；任何数据写入修改或命令执行都会先经用户授权确认。';
+    const fullSystem = `${buildHarnessSystemPrompt(systemPrompt, { allowWebSearch })}\n当前沙箱权限模式：${mode}（${modeHint}）。${routeHint}${guardrailHint}`;
     const workingMessages = [
       { role: 'system', content: fullSystem },
       ...messages.slice(-18).map((m) => ({
@@ -1955,6 +2258,9 @@ ${schemaText}
       thinkingEffort,
       allowWebSearch: Boolean(allowWebSearch),
       toolsEnabled: toolsEnabled !== false,
+      permissionMode: effPermMode,
+      readGuardrail: readGuardrail || 'auto',
+      activeRoute: String(activeRoute || ''),
       toolTrace: [],
       initialReasoning: '',
       signal,
@@ -2053,6 +2359,9 @@ ${schemaText}
       thinkingEffort: ctx.thinkingEffort,
       allowWebSearch: Boolean(ctx.allowWebSearch),
       toolsEnabled: ctx.toolsEnabled !== false,
+      permissionMode: ctx.permissionMode || 'auto',
+      readGuardrail: ctx.readGuardrail || 'auto',
+      activeRoute: ctx.activeRoute || '',
       toolTrace: nextTrace,
       initialReasoning: ctx.finalReasoning || '',
       signal,
@@ -2280,6 +2589,9 @@ function handleHarnessApi(request, response) {
               sandboxMode: body.sandboxMode,
               allowWebSearch: body.allowWebSearch === true,
               toolsEnabled: body.toolsEnabled !== false,
+              permissionMode: body.permissionMode,
+              readGuardrail: body.readGuardrail,
+              activeRoute: body.activeRoute,
               signal: controller.signal,
               onEvent: writeSse,
             });
@@ -2310,6 +2622,9 @@ function handleHarnessApi(request, response) {
           sandboxMode: body.sandboxMode,
           allowWebSearch: body.allowWebSearch === true,
           toolsEnabled: body.toolsEnabled !== false,
+          permissionMode: body.permissionMode,
+          readGuardrail: body.readGuardrail,
+          activeRoute: body.activeRoute,
           signal: controller.signal,
         });
         return sendJson(response, 200, { result: out });

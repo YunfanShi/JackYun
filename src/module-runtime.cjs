@@ -147,7 +147,7 @@ function handleModuleStorage(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const caps = Array.isArray(active.manifest.capabilities) ? active.manifest.capabilities : [];
@@ -202,7 +202,7 @@ function handleModuleCues(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -257,7 +257,7 @@ function handleModuleLan(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -316,7 +316,7 @@ function handleModulePower(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -353,7 +353,7 @@ function handleModuleAi(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -401,7 +401,7 @@ function handleModuleBackend(request, response, moduleId, dataDir, subPath) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -510,7 +510,7 @@ function handleModuleNative(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -551,7 +551,7 @@ function handleModuleDrive(request, response, moduleId, dataDir) {
     void (async () => {
       try {
         const store = join(dataDir, 'packages');
-        const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+        const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
         const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
         if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
         const perms = Array.isArray(active.manifest.permissions) ? active.manifest.permissions : [];
@@ -608,7 +608,7 @@ function handleModuleRequest(request, response, url) {
   void (async () => {
     try {
       const store = join(dataDir, 'packages');
-      const desktopVersion = process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION;
+      const desktopVersion = DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION;
       const active = await resolveActiveModuleCached(store, moduleId, desktopVersion);
       if (!active) return sendJson(response, 403, { error: '模块未安装或已停用' });
       const caps = Array.isArray(active.manifest.capabilities) ? active.manifest.capabilities : [];

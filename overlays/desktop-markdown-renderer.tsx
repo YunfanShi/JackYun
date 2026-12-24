@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useId, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -12,6 +12,10 @@ import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark.min.css';
 import { useLanguage } from '@/components/language-provider';
+import DesktopInteractiveViz from './desktop-interactive-viz';
+import { DesktopInteractiveQuiz, DesktopMermaidDiagram } from './desktop-interactive-labs-ext';
+
+const MarkdownStreamingContext = createContext(false);
 
 interface DesktopMarkdownRendererProps {
   content: string;
@@ -139,6 +143,14 @@ const PREVIEW_RUNTIME_SHIM = `<script>(function(){
   }
   window.addEventListener('error',function(ev){showErr((ev.message||'Script error')+(ev.lineno?' (行 '+ev.lineno+')':''));});
   window.addEventListener('unhandledrejection',function(ev){var r=ev.reason;showErr(r&&r.message?r.message:String(r||'Unhandled promise rejection'));});
+  function postHeight(){
+    try{
+      var h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);
+      if(h>40&&window.parent){window.parent.postMessage({__jyVizHeight:h,__jyVizId:window.__JY_VIZ_ID||''},'*');}
+    }catch(_){}
+  }
+  window.addEventListener('load',function(){postHeight();setTimeout(postHeight,150);});
+  if(typeof ResizeObserver!=='undefined'){try{new ResizeObserver(postHeight).observe(document.documentElement);}catch(_){}}
 })();<\/script>`;
 
 export function detectIncompleteHtml(rawCode: string, language: string): boolean {
@@ -153,29 +165,39 @@ export function detectIncompleteHtml(rawCode: string, language: string): boolean
   return false;
 }
 
-export function buildSafeHtmlPreviewSrcDoc(rawCode: string, language: string): string {
+export function buildSafeHtmlPreviewSrcDoc(rawCode: string, language: string, vizId = '', darkFrame = false): string {
   const trimmed = rawCode.trim();
   if (!trimmed) return '';
+  const idShim = vizId ? `<script>window.__JY_VIZ_ID=${JSON.stringify(vizId)};<\/script>` : '';
+  const fullShim = `${idShim}${PREVIEW_RUNTIME_SHIM}`;
+  const bgColor = darkFrame ? '#0d1017' : '#ffffff';
+  const fgColor = darkFrame ? '#f4f4f5' : '#111827';
   if (language === 'svg' || trimmed.startsWith('<svg')) {
-    return `<!DOCTYPE html><html><head><meta charset="utf-8">${PREVIEW_RUNTIME_SHIM}<style>html,body{margin:0;padding:16px;min-height:100vh;box-sizing:border-box;display:flex;justify-content:center;align-items:center;background:#ffffff;font-family:system-ui,-apple-system,sans-serif;}svg{max-width:100%;height:auto;}</style></head><body>${rawCode}</body></html>`;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8">${fullShim}<style>html,body{margin:0;padding:16px;min-height:100vh;box-sizing:border-box;display:flex;justify-content:center;align-items:center;background:${bgColor};color:${fgColor};font-family:system-ui,-apple-system,sans-serif;}svg{max-width:100%;height:auto;}</style></head><body>${rawCode}</body></html>`;
   }
   if (/<head\b[^>]*>/i.test(rawCode)) {
-    return rawCode.replace(/<head\b[^>]*>/i, (m) => `${m}${PREVIEW_RUNTIME_SHIM}`);
+    return rawCode.replace(/<head\b[^>]*>/i, (m) => `${m}${fullShim}`);
   }
   if (/<html\b[^>]*>/i.test(rawCode)) {
-    return rawCode.replace(/<html\b[^>]*>/i, (m) => `${m}<head><meta charset="utf-8">${PREVIEW_RUNTIME_SHIM}</head>`);
+    return rawCode.replace(/<html\b[^>]*>/i, (m) => `${m}<head><meta charset="utf-8">${fullShim}</head>`);
   }
   if (/<!doctype\s+html/i.test(rawCode)) {
-    return `${PREVIEW_RUNTIME_SHIM}${rawCode}`;
+    return `${fullShim}${rawCode}`;
   }
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">${PREVIEW_RUNTIME_SHIM}<style>html,body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;}</style></head><body>${rawCode}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${fullShim}<style>html,body{margin:0;padding:16px;background:${bgColor};color:${fgColor};font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;}</style></head><body>${rawCode}</body></html>`;
 }
+
+const STRUCTURED_VIZ_LANGS = new Set(['jackyun-viz', 'viz', 'interactive-viz']);
+const STRUCTURED_QUIZ_LANGS = new Set(['jackyun-quiz', 'quiz', 'interactive-quiz']);
+const MERMAID_LANGS = new Set(['mermaid', 'flowchart']);
+const AUTO_INLINE_HTML_LANGS = new Set(['interactive', 'interactive-html', 'viz-html', 'html-viz']);
 
 function CodeBlockFrame({ preProps, children }: { preProps: React.HTMLAttributes<HTMLPreElement>; children: React.ReactNode }) {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
+  const isStreaming = useContext(MarkdownStreamingContext);
+  const vizId = useId();
   const [copied, setCopied] = useState(false);
-  const [previewMode, setPreviewMode] = useState(false);
   const [expandedCanvas, setExpandedCanvas] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [pyRunning, setPyRunning] = useState(false);
@@ -187,11 +209,30 @@ function CodeBlockFrame({ preProps, children }: { preProps: React.HTMLAttributes
   const language = (langMatch ? langMatch[1] : '').toLowerCase();
   const rawCode = useMemo(() => extractReactText(children).replace(/\n$/, ''), [children]);
 
+  const isStructuredViz = STRUCTURED_VIZ_LANGS.has(language);
+  const isStructuredQuiz = STRUCTURED_QUIZ_LANGS.has(language);
+  const isMermaid = MERMAID_LANGS.has(language);
+  const isAutoInlineHtml = AUTO_INLINE_HTML_LANGS.has(language);
+  const [previewMode, setPreviewMode] = useState(isAutoInlineHtml);
+  const [iframeHeight, setIframeHeight] = useState(isAutoInlineHtml ? 380 : 480);
+
+  useEffect(() => {
+    if (!isAutoInlineHtml) return;
+    const onMsg = (ev: MessageEvent) => {
+      const d = ev.data as { __jyVizHeight?: number; __jyVizId?: string } | null;
+      if (d && d.__jyVizId === vizId && typeof d.__jyVizHeight === 'number' && Number.isFinite(d.__jyVizHeight)) {
+        setIframeHeight(Math.max(240, Math.min(680, Math.ceil(d.__jyVizHeight) + 12)));
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [isAutoInlineHtml, vizId]);
+
   const canLivePreview = useMemo(() => {
-    if (['html', 'htm', 'svg'].includes(language)) return true;
+    if (isAutoInlineHtml || ['html', 'htm', 'svg'].includes(language)) return true;
     const trimmed = rawCode.trim();
     return !language && (trimmed.startsWith('<svg') || trimmed.startsWith('<!DOCTYPE html') || trimmed.startsWith('<html'));
-  }, [language, rawCode]);
+  }, [isAutoInlineHtml, language, rawCode]);
 
   const canRunPython = useMemo(
     () => process.env.NEXT_PUBLIC_JACKYUN_DESKTOP === '1' && ['python', 'py', 'python3'].includes(language) && rawCode.trim().length > 0,
@@ -205,8 +246,18 @@ function CodeBlockFrame({ preProps, children }: { preProps: React.HTMLAttributes
 
   const srcDoc = useMemo(() => {
     if (!canLivePreview) return '';
-    return buildSafeHtmlPreviewSrcDoc(rawCode, language);
-  }, [canLivePreview, language, rawCode]);
+    return buildSafeHtmlPreviewSrcDoc(rawCode, language, vizId, isAutoInlineHtml);
+  }, [canLivePreview, language, rawCode, vizId, isAutoInlineHtml]);
+
+  if (isStructuredViz) {
+    return <DesktopInteractiveViz rawJson={rawCode} streaming={isStreaming} />;
+  }
+  if (isStructuredQuiz) {
+    return <DesktopInteractiveQuiz rawJson={rawCode} streaming={isStreaming} />;
+  }
+  if (isMermaid) {
+    return <DesktopMermaidDiagram code={rawCode} streaming={isStreaming} />;
+  }
 
   const handleCopy = async () => {
     try {
@@ -270,8 +321,9 @@ function CodeBlockFrame({ preProps, children }: { preProps: React.HTMLAttributes
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-zinc-800 bg-[#0d1117] text-zinc-100 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#161b22] px-3 py-1.5 text-[11px] font-medium text-zinc-400">
-        <span className="font-mono uppercase tracking-wider text-zinc-300">
-          {language || (canLivePreview ? 'html/svg' : 'code')}
+        <span className="inline-flex items-center gap-1.5 font-mono uppercase tracking-wider text-zinc-300">
+          {isAutoInlineHtml && <span className="material-icons-round text-[14px] text-indigo-400">tune</span>}
+          {isAutoInlineHtml ? (isEn ? 'Interactive Visualization' : '交互式可视化') : (language || (canLivePreview ? 'html/svg' : 'code'))}
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
           {canRunPython && (
@@ -333,22 +385,30 @@ function CodeBlockFrame({ preProps, children }: { preProps: React.HTMLAttributes
       </div>
 
       {previewMode && canLivePreview ? (
-        <div className="bg-white">
-          {possiblyIncomplete && (
-            <div className="border-b border-amber-500/30 bg-amber-950/90 px-3 py-1.5 text-[11px] text-amber-200">
-              {isEn
-                ? 'This HTML/JS snippet appears truncated (missing closing tags). Click View Source to inspect or regenerate.'
-                : '检测到 HTML/JS 代码可能未生成完整（缺少结束标签），若画面空白请点击「查看源码」核对或重新生成。'}
-            </div>
-          )}
-          <iframe
-            key={reloadNonce}
-            title="Code Live Preview"
-            sandbox="allow-scripts allow-forms allow-modals allow-downloads"
-            srcDoc={srcDoc}
-            className="h-[480px] min-h-[320px] w-full resize-y border-0 bg-white"
-          />
-        </div>
+        isAutoInlineHtml && isStreaming && possiblyIncomplete ? (
+          <div className="flex items-center gap-2.5 bg-[#0d1017] px-4 py-6 text-xs text-zinc-300">
+            <span className="material-icons-round animate-spin text-[16px] text-indigo-400">autorenew</span>
+            <span>{isEn ? 'Generating interactive visualization…' : '正在生成交互式可视化组件…'}</span>
+          </div>
+        ) : (
+          <div className={isAutoInlineHtml ? 'bg-[#0d1017]' : 'bg-white'}>
+            {possiblyIncomplete && (
+              <div className="border-b border-amber-500/30 bg-amber-950/90 px-3 py-1.5 text-[11px] text-amber-200">
+                {isEn
+                  ? 'This HTML/JS snippet appears truncated (missing closing tags). Click View Source to inspect or regenerate.'
+                  : '检测到 HTML/JS 代码可能未生成完整（缺少结束标签），若画面空白请点击「查看源码」核对或重新生成。'}
+              </div>
+            )}
+            <iframe
+              key={reloadNonce}
+              title={isAutoInlineHtml ? 'Interactive Visualization' : 'Code Live Preview'}
+              sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+              srcDoc={srcDoc}
+              style={{ height: `${iframeHeight}px` }}
+              className={`min-h-[240px] w-full resize-y border-0 ${isAutoInlineHtml ? 'bg-[#0d1017]' : 'bg-white'}`}
+            />
+          </div>
+        )
       ) : (
         <pre
           {...preProps}
@@ -524,13 +584,15 @@ const DesktopMarkdownRenderer = React.memo(function DesktopMarkdownRenderer({
         prose-img:rounded-xl
         [&_.katex]:text-[1.03em] [&_.katex-display]:my-2.5 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 ${className}`}
     >
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-      >
-        {normalized}
-      </ReactMarkdown>
+      <MarkdownStreamingContext.Provider value={streaming}>
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
+        >
+          {normalized}
+        </ReactMarkdown>
+      </MarkdownStreamingContext.Provider>
       {streaming && (
         <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[#4285F4] align-middle" />
       )}

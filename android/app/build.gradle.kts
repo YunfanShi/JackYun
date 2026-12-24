@@ -11,8 +11,8 @@ android {
         applicationId = "top.jackyun.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 405
-        versionName = "0.4.5"
+        versionCode = 406
+        versionName = "0.4.6"
     }
 
     signingConfigs {
@@ -29,7 +29,15 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            val hasReleaseKeystore = signingConfigs.findByName("release") != null
+            val requireReleaseSigning = System.getenv("ANDROID_REQUIRE_RELEASE_SIGNING") == "true"
+            if (!hasReleaseKeystore && requireReleaseSigning) {
+                throw GradleException("ANDROID_KEYSTORE_PATH is required when ANDROID_REQUIRE_RELEASE_SIGNING=true")
+            }
+            if (!hasReleaseKeystore) {
+                logger.warn("WARNING: ANDROID_KEYSTORE_PATH not configured; falling back to debug signing (not suitable for upgradeable production APKs).")
+            }
+            isMinifyEnabled = System.getenv("ANDROID_ENABLE_MINIFY") == "true"
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

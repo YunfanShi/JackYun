@@ -1168,3 +1168,151 @@ html[data-reduced-motion="true"] .jy-ai-fluid-c {
   background: transparent !important;
   background-color: transparent !important;
 }
+
+/* ==========================================================================
+ * Apple Music / iOS Liquid Glass Spring Motion System ("Q弹" 物理动效)
+ * ========================================================================== */
+:root {
+  --jy-spring-bouncy: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --jy-spring-squish: cubic-bezier(0.22, 1.42, 0.36, 1);
+  --jy-spring-sheet: cubic-bezier(0.19, 1.18, 0.32, 1);
+}
+
+@keyframes jyApplePageIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale3d(0.986, 0.986, 1);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale3d(1.003, 1.003, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes jyApplePopoverSpring {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale3d(0.92, 0.92, 1);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale3d(1.018, 1.018, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes jyCheckBounce {
+  0% { transform: scale3d(0.78, 0.78, 1); }
+  55% { transform: scale3d(1.22, 1.22, 1); }
+  80% { transform: scale3d(0.95, 0.95, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+/* Smooth elastic page entrance (use backwards so transform:none after finish never traps position:fixed modals) */
+[data-portal-main] > .page-enter,
+[data-portal-main] > div:not(.portal-legacy-frame) {
+  animation: jyApplePageIn 420ms var(--jy-spring-sheet) backwards;
+}
+
+/* Bouncy Apple Music tactile buttons & interactive pills across the whole app */
+[data-portal-shell] :is(button, a[role="button"]):not(:disabled):not(.jy-nav-link):not([data-no-spring]) {
+  transition:
+    transform 320ms var(--jy-spring-bouncy),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 260ms var(--jy-spring-sheet),
+    opacity 160ms ease;
+  will-change: transform;
+}
+
+[data-portal-shell] :is(button, a[role="button"]):not(:disabled):not(.jy-nav-link):not([data-no-spring]):hover {
+  transform: translate3d(0, -1px, 0) scale3d(1.022, 1.022, 1);
+}
+
+[data-portal-shell] :is(button, a[role="button"]):not(:disabled):not(.jy-nav-link):not([data-no-spring]):active {
+  transform: translate3d(0, 0.5px, 0) scale3d(0.945, 0.945, 1);
+  transition-duration: 90ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Bouncy sidebar navigation items with playful icon lift */
+[data-portal-shell] .jy-nav-link {
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 320ms var(--jy-spring-bouncy),
+    box-shadow 260ms ease !important;
+}
+
+[data-portal-shell] .jy-nav-link:hover {
+  transform: translate3d(4px, 0, 0) scale3d(1.015, 1.015, 1);
+}
+
+[data-portal-shell] .jy-nav-link:hover :is(svg, .material-icons-round) {
+  transform: scale3d(1.13, 1.13, 1) rotate(-2deg);
+  transition: transform 320ms var(--jy-spring-bouncy);
+}
+
+[data-portal-shell] .jy-nav-link:active {
+  transform: translate3d(1px, 0, 0) scale3d(0.955, 0.955, 1);
+  transition-duration: 85ms !important;
+}
+
+/* Liquid glass cards: subtle elevation + luminous top specular edge on hover */
+[data-portal-main] :is(section, article):is(.rounded-2xl, .rounded-3xl) {
+  transition:
+    transform 360ms var(--jy-spring-squish),
+    border-color 220ms ease,
+    box-shadow 320ms var(--jy-spring-sheet);
+}
+
+[data-portal-main] :is(article):is(.rounded-2xl, .rounded-3xl):hover {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow:
+    0 12px 32px -12px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Elastic Apple Music sheet pop-in for dialogs, modals, and popovers */
+[data-portal-shell] :is([role="dialog"], [aria-modal="true"], .jy-glass-modal, .jy-glass-popover) {
+  animation: jyApplePopoverSpring 360ms var(--jy-spring-sheet) backwards;
+}
+
+/* Bouncy checkbox completion pop */
+[data-portal-shell] input[type="checkbox"]:checked {
+  animation: jyCheckBounce 340ms var(--jy-spring-bouncy);
+}
+
+/* Floating AI Quick-Ask trigger & panel spring physics */
+.jy-ai-quick-panel {
+  transform-origin: bottom right;
+  animation: jyApplePopoverSpring 380ms var(--jy-spring-bouncy) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-portal-main] > .page-enter,
+  [data-portal-main] > div:not(.portal-legacy-frame),
+  [data-portal-shell] :is([role="dialog"], [aria-modal="true"], .jy-glass-modal, .jy-glass-popover),
+  [data-portal-shell] input[type="checkbox"]:checked,
+  .jy-ai-quick-panel {
+    animation: none !important;
+  }
+  [data-portal-shell] :is(button, a[role="button"], .jy-nav-link, section, article) {
+    transition-duration: 0.01ms !important;
+    transform: none !important;
+  }
+}
+
+html[data-reduced-motion="true"] [data-portal-main] > .page-enter,
+html[data-reduced-motion="true"] [data-portal-main] > div:not(.portal-legacy-frame),
+html[data-reduced-motion="true"] [data-portal-shell] :is([role="dialog"], [aria-modal="true"], .jy-glass-modal, .jy-glass-popover),
+html[data-reduced-motion="true"] .jy-ai-quick-panel {
+  animation: none !important;
+}

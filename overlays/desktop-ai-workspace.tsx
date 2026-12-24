@@ -1,6 +1,7 @@
 'use client';
 
 import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
+import { buildAiHelpKnowledgeContext } from '@/lib/desktop-help-knowledge';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { workspaceStorage } from '@/lib/sync/repository';
@@ -38,6 +39,23 @@ import {
   type RagStatusInfo,
 } from './desktop-ai-chatgpt-suite';
 import DesktopAiCanvas, { extractCanvasFromMessage, type CanvasDocument } from './desktop-ai-canvas';
+import {
+  CustomInstructionsModal,
+  InteractiveLabLauncherModal,
+  ProjectManagerModal,
+  SelectionQuotePopover,
+  SmartFollowUpChips,
+  formatCustomInstructionsPrompt,
+  loadAiProjects,
+  loadConvProjectMap,
+  loadCustomInstructions,
+  saveConvProjectMap,
+  CommandPaletteModal,
+  exportConversationToPrintPdf,
+  type AiProjectItem,
+  type CustomInstructionsConfig,
+  type LabCatalogEntry,
+} from './desktop-ai-openai-parity';
 import {
   API_PRESETS,
   DEFAULT_MODEL_STORAGE_KEY,
@@ -235,6 +253,16 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   const [canvasDoc, setCanvasDoc] = useState<CanvasDocument | null>(null);
   const [canvasMode, setCanvasMode] = useState(false);
   const [deepResearchMode, setDeepResearchMode] = useState(false);
+  const [studyLearnMode, setStudyLearnMode] = useState(false);
+  const [customInstructions, setCustomInstructions] = useState<CustomInstructionsConfig>(() => loadCustomInstructions());
+  const [customInstructionsOpen, setCustomInstructionsOpen] = useState(false);
+  const [aiProjects, setAiProjects] = useState<AiProjectItem[]>(() => loadAiProjects());
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [convProjectMap, setConvProjectMap] = useState<Record<string, string>>(() => loadConvProjectMap());
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [labLauncherOpen, setLabLauncherOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [sidebarFilterOpen, setSidebarFilterOpen] = useState(false);
   const [ttsVoice, setTtsVoice] = useState<string>(() => {
@@ -1201,7 +1229,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     const activeModelKey = selectedModel?.key || selectedKey || '';
     const list = conversations.filter((c) => {
       if (Boolean(c.archived) !== showArchived) return false;
-      if (sidebarModelScope === 'current' && activeModelKey && !q) {
+      if (activeProjectId && convProjectMap[c.id] !== activeProjectId) return false;
+      if (sidebarModelScope === 'current' && activeModelKey && !q && !activeProjectId) {
         if (c.modelKey && c.modelKey !== activeModelKey && c.id !== activeId) return false;
       }
       if (modelFilter !== 'all' && formatModelKeyShort(c.modelKey) !== modelFilter) return false;
@@ -1218,7 +1247,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
       return b.updatedAt.localeCompare(a.updatedAt);
     });
-  }, [conversations, searchQuery, showArchived, dateFilter, modelFilter, sidebarModelScope, selectedModel?.key, selectedKey, activeId]);
+  }, [conversations, searchQuery, showArchived, dateFilter, modelFilter, sidebarModelScope, selectedModel?.key, selectedKey, activeId, activeProjectId, convProjectMap]);
 
   const groupedConversations = useMemo(() => {
     const now = new Date();
@@ -1393,15 +1422,24 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     el.style.height = `${Math.min(176, Math.max(36, el.scrollHeight))}px`;
   }, [input]);
 
-  // Global ChatGPT-grade keyboard shortcuts: ⌘⇧O New Chat, Esc stop streaming / close modals
+  // Global ChatGPT-grade keyboard shortcuts: ⌘⇧K Command Palette, ⌘⇧O New Chat, Esc stop streaming / close modals
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         createNewChat();
         return;
       }
       if (e.key === 'Escape') {
+        if (commandPaletteOpen) { setCommandPaletteOpen(false); return; }
+        if (labLauncherOpen) { setLabLauncherOpen(false); return; }
+        if (customInstructionsOpen) { setCustomInstructionsOpen(false); return; }
+        if (projectModalOpen) { setProjectModalOpen(false); return; }
         if (ragModalOpen) { setRagModalOpen(false); return; }
         if (personaModalOpen) { setPersonaModalOpen(false); return; }
         if (mcpHubOpen) { setMcpHubOpen(false); return; }
@@ -1412,7 +1450,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ragModalOpen, personaModalOpen, mcpHubOpen, memoryModalOpen, arenaModalOpen, loading]);
+  }, [commandPaletteOpen, labLauncherOpen, customInstructionsOpen, projectModalOpen, ragModalOpen, personaModalOpen, mcpHubOpen, memoryModalOpen, arenaModalOpen, loading]);
 
   const generateSmartTitle = useCallback(async (conversationId: string, firstUserText: string, firstAssistantText: string) => {
     if (tempChatMode || !selectedModel || !firstUserText.trim() || !firstAssistantText.trim()) return;
@@ -1467,6 +1505,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       { cmd: '/rag', desc: isEn ? 'Local Vector + BM25 Knowledge Base RAG' : '打开本地知识库 RAG 向量检索中心', badge: 'RAG', run: () => { setInput(''); setRagModalOpen(true); } },
       { cmd: '/gpts', desc: isEn ? 'Explore Custom Prompt & Persona Market' : '打开自定义角色预设市场（Explore GPTs）', badge: 'GPTs', run: () => { setInput(''); setPersonaModalOpen(true); } },
       { cmd: '/persona', desc: isEn ? 'Switch or create AI Persona preset' : '切换或创建自定义 Prompt 角色', badge: '角色', run: () => { setInput(''); setPersonaModalOpen(true); } },
+      { cmd: '/labs', desc: isEn ? 'Open 12 built-in offline & AI STEM interactive labs' : '打开 12 个内置交互式物理/数学实验室（支持离线直开）', badge: '实验室', run: () => { setInput(''); setLabLauncherOpen(true); } },
+      { cmd: '/viz', desc: isEn ? 'Insert inline interactive STEM visualization prompt' : '生成对话内交互式物理 / 数学可视化实验', badge: '交互图', run: () => { setInput(isEn ? 'Explain this concept with an inline interactive visualization with draggable sliders: ' : '用对话内交互式可视化（可拖动滑块）给我讲解：'); composerTextareaRef.current?.focus(); } },
+      { cmd: '/study', desc: isEn ? 'Toggle ChatGPT-style Study & Learn Socratic mode' : '切换学习与引导模式（苏格拉底启发 + 随堂自测）', badge: '引导', run: () => { setStudyLearnMode((v) => !v); setInput(''); } },
+      { cmd: '/quiz', desc: isEn ? 'Generate an inline clickable interactive quiz' : '生成对话内可点击批改的交互式随堂测验', badge: '自测', run: () => { setInput(isEn ? 'Create a 3-question interactive quiz (using a jackyun-quiz block) on: ' : '请围绕以下知识点出一份 3 题对话内交互式随堂测验（使用 jackyun-quiz 代码块）：'); composerTextareaRef.current?.focus(); } },
+      { cmd: '/custom', desc: isEn ? 'Edit global Custom Instructions' : '编辑全局自定义指令（Custom Instructions）', badge: '个性化', run: () => { setInput(''); setCustomInstructionsOpen(true); } },
+      { cmd: '/project', desc: isEn ? 'Create a new Project space with dedicated instructions' : '新建项目空间（Projects 专属上下文与指令）', badge: '项目', run: () => { setInput(''); setEditingProjectId(null); setProjectModalOpen(true); } },
       { cmd: '/voice', desc: isEn ? 'Launch ChatGPT-style Real-Time Voice Live' : '启动沉浸式语音实时对话（Voice Live）', badge: '语音', run: () => { setInput(''); toggleVoiceCallMode(); } },
       { cmd: '/temp', desc: isEn ? 'Toggle Temporary Incognito Chat' : '切换无痕临时对话（不入库、不记记忆）', badge: '无痕', run: () => { setInput(''); setTempChatMode((v) => !v); createNewChat(); } },
       { cmd: '/mcp', desc: isEn ? 'Open MCP & Local Workspaces Hub' : '打开 MCP 与本地工作区能力中心', badge: 'MCP', run: () => { setInput(''); setMcpHubOpen(true); } },
@@ -2000,7 +2044,19 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             ? '\n\n[Canvas Mode Active: When writing an article, report, HTML app, SVG diagram, or standalone code file, output clean, complete, self-contained content ready to render in the side-by-side Canvas panel.]'
             : '\n\n[Canvas 画布模式已开启：当生成文章、报告、交互式 HTML 网页、SVG 图表或完整代码文件时，请输出结构完整、可直接渲染预览的独立内容。]')
         : '';
-      const effectiveSystemPrompt = `${systemPrompt}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${ctxPart}`;
+      const studyLearnPart = studyLearnMode
+        ? (isEn
+            ? '\n\n[Study & Learn Mode Active: Act like ChatGPT Study Mode. Do NOT immediately dump the full final answer. Guide the student step-by-step with Socratic hints, ask one checking question at a time, embed interactive jackyun-viz diagrams when helpful, and include a short jackyun-quiz check-in once a concept is understood.]'
+            : '\n\n[学习与引导模式（Study & Learn）已开启：请像 ChatGPT 学习模式一样，不要直接一口气抛出完整终极答案。先给出关键直觉提示并提出 1 个引导性问题帮用户自己推导，必要时嵌入 jackyun-viz 交互图，每完成一个阶段可附带 1-2 题 jackyun-quiz 交互自测检验掌握度。]')
+        : '';
+      const customInstructionsPart = formatCustomInstructionsPrompt(customInstructions, isEn);
+      const currentProjectObj = (activeProjectId ? aiProjects.find((p) => p.id === activeProjectId) : null) || (convProjectMap[conversationId] ? aiProjects.find((p) => p.id === convProjectMap[conversationId]) : null);
+      const projectPart = currentProjectObj?.instructions?.trim()
+        ? (isEn ? `\n\n[Active Project: ${currentProjectObj.name}]\n${currentProjectObj.instructions.trim()}` : `\n\n[当前项目空间：${currentProjectObj.name}]\n${currentProjectObj.instructions.trim()}`)
+        : '';
+      const helpKnowledgeText = buildAiHelpKnowledgeContext(latestUserQuery, { alwaysIncludeDirectory: true, maxArticles: 3 });
+      const helpKnowledgePart = helpKnowledgeText ? `\n\n${helpKnowledgeText}` : '';
+      const effectiveSystemPrompt = `${systemPrompt}${helpKnowledgePart}${customInstructionsPart}${projectPart}${studyLearnPart}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${ctxPart}`;
       const canSendVision = selectedModel.visionCapability !== 'no';
       const trimmedHistory = messages
         .filter((m) => !m.failed || (harnessMode && Boolean(m.toolTrace?.length)))
@@ -2188,7 +2244,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               ? `\n\n[Today's JackYun Study Context]\n${studyCtx.promptSnippet}`
               : `\n\n[今日 JackYun 学习概况]\n${studyCtx.promptSnippet}`)
           : '');
-        const relaySystemBlock = `${systemPrompt}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${pickedPart}${relayStudyPart}`.trim();
+        const relaySystemBlock = `${systemPrompt}${helpKnowledgePart}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${pickedPart}${relayStudyPart}`.trim();
         const relayExtraDelta = `${deepResearchPart}${canvasPart}${ragPart}${pickedPart}`.trim();
 
         const relayPromptParts: string[] = [];
@@ -2786,6 +2842,13 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     const activeKey = selectedModel?.key || selectedKey || '';
     const next = { ...createConversation(), modelKey: activeKey };
     setConversations((list) => [next, ...list]);
+    if (activeProjectId) {
+      setConvProjectMap((prev) => {
+        const updated = { ...prev, [next.id]: activeProjectId };
+        saveConvProjectMap(updated);
+        return updated;
+      });
+    }
     setActiveId(next.id);
     setInput('');
     setAttachments([]);
@@ -3059,6 +3122,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     handleContinueFrom,
     forkConversationFromMessage,
     handleSwitchMessageVersion,
+    handleSend,
   });
   uiActionsRef.current = {
     switchConversation,
@@ -3073,6 +3137,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     handleContinueFrom,
     forkConversationFromMessage,
     handleSwitchMessageVersion,
+    handleSend,
   };
 
   const sidebarConversationsNode = useMemo(() => (
@@ -3526,6 +3591,37 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   )}
                   {!m.failed && m.content && (
                     <>
+                      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--card-border)]/80 bg-[var(--card)]/70 px-1.5 py-0.5 text-[10px]">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => uiActionsRef.current.handleSend(isEn ? 'Condense the previous answer into crisp bullet points keeping only the core formulas and conclusions.' : '把上一条回答精简压缩，只保留最核心的结论、公式和要点。')}
+                          className="rounded px-1 text-[var(--muted-foreground)] transition hover:text-[var(--foreground)] disabled:opacity-40"
+                          title={isEn ? 'Make shorter' : '一键精简'}
+                        >
+                          {isEn ? 'Shorter' : '更精简'}
+                        </button>
+                        <span className="text-[var(--card-border)]">·</span>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => uiActionsRef.current.handleSend(isEn ? 'Re-explain the previous answer more intuitively with a concrete everyday analogy and step-by-step intuition.' : '把上一条回答讲得更通俗直观一些，用生活类比和分步直觉重新解释。')}
+                          className="rounded px-1 text-[var(--muted-foreground)] transition hover:text-[var(--foreground)] disabled:opacity-40"
+                          title={isEn ? 'Explain simpler' : '一键更通俗'}
+                        >
+                          {isEn ? 'Simpler' : '更通俗'}
+                        </button>
+                        <span className="text-[var(--card-border)]">·</span>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => uiActionsRef.current.handleSend(isEn ? 'Turn the concept in your previous answer into an inline interactive visualization (using a jackyun-viz or interactive block) or a clear mermaid flowchart.' : '把上一条回答里的核心概念转成一个可拖动参数的交互式可视化（jackyun-viz 或 interactive 代码块），如果更适合流程则画一张 mermaid 流程图。')}
+                          className="rounded px-1 text-indigo-400 transition hover:text-indigo-300 disabled:opacity-40"
+                          title={isEn ? 'Turn into interactive visual or diagram' : '一键转交互图或流程图'}
+                        >
+                          {isEn ? 'Visualize' : '转交互图'}
+                        </button>
+                      </span>
                       <button
                         type="button"
                         onClick={() =>
@@ -3559,6 +3655,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     </>
                   )}
                 </div>
+                {!loading && !m.failed && m.status !== 'streaming' && m.content && active?.messages?.[active.messages.length - 1]?.id === m.id && (
+                  <SmartFollowUpChips
+                    lastContent={m.content}
+                    disabled={loading}
+                    isEn={isEn}
+                    onSelectPrompt={(prompt) => uiActionsRef.current.handleSend(prompt)}
+                  />
+                )}
               </div>
             </>
           )}
@@ -3978,6 +4082,20 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               <div className="my-1 h-px bg-[var(--card-border)]/70" />
               <button
                 type="button"
+                onClick={(e) => {
+                  setCommandPaletteOpen(true);
+                  (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs text-[var(--foreground)] hover:bg-[var(--background)]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <span className="material-icons-round text-base text-indigo-400">terminal</span>
+                  <span>{isEn ? 'Command Palette' : '全局命令面板'}</span>
+                </span>
+                <kbd className="rounded border border-[var(--card-border)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">⌘⇧K</kbd>
+              </button>
+              <button
+                type="button"
                 disabled={!active?.messages.length}
                 onClick={(e) => {
                   setInChatSearchOpen((v) => !v);
@@ -4000,6 +4118,47 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 <span className="material-icons-round text-base text-[var(--muted-foreground)]">download</span>
                 <span>{isEn ? 'Export Markdown' : '导出 Markdown'}</span>
               </button>
+              <button
+                type="button"
+                disabled={!active?.messages.length}
+                onClick={(e) => {
+                  if (active) exportConversationToPrintPdf(active.title, active.messages, isEn);
+                  (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-[var(--foreground)] hover:bg-[var(--background)] disabled:opacity-40"
+              >
+                <span className="material-icons-round text-base text-[var(--muted-foreground)]">picture_as_pdf</span>
+                <span>{isEn ? 'Print / Save as PDF' : '打印 / 另存为 PDF'}</span>
+              </button>
+              {active && aiProjects.length > 0 && (
+                <div className="px-2.5 py-1.5">
+                  <div className="mb-1 flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--muted-foreground)]">
+                    <span className="material-icons-round text-[13px]">folder</span>
+                    <span>{isEn ? 'Move to Project' : '归入项目空间'}</span>
+                  </div>
+                  <select
+                    value={convProjectMap[active.id] || ''}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      setConvProjectMap((prev) => {
+                        const next = { ...prev };
+                        if (pid) next[active.id] = pid;
+                        else delete next[active.id];
+                        saveConvProjectMap(next);
+                        return next;
+                      });
+                    }}
+                    className="w-full rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11.5px] text-[var(--foreground)] outline-none focus:border-indigo-400"
+                  >
+                    <option value="">{isEn ? 'No project (General)' : '不归属项目（普通对话）'}</option>
+                    {aiProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -4696,6 +4855,62 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
               </div>
 
+              {/* ChatGPT-style Projects Strip */}
+              <div className="mb-2 space-y-1">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-white/40">
+                    {isEn ? 'Projects' : '项目空间'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProjectId(null);
+                      setProjectModalOpen(true);
+                    }}
+                    title={isEn ? 'New Project' : '新建项目'}
+                    className="grid h-5 w-5 place-items-center rounded-md text-white/45 hover:bg-white/10 hover:text-white"
+                  >
+                    <span className="material-icons-round text-[14px]">add</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveProjectId(null)}
+                    className={`rounded-lg px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      activeProjectId === null
+                        ? 'bg-white/15 text-white'
+                        : 'bg-white/[0.04] text-white/50 hover:bg-white/10 hover:text-white/85'
+                    }`}
+                  >
+                    {isEn ? 'All' : '全部'}
+                  </button>
+                  {aiProjects.map((proj) => {
+                    const activeProj = activeProjectId === proj.id;
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        onClick={() => setActiveProjectId(activeProj ? null : proj.id)}
+                        onDoubleClick={() => {
+                          setEditingProjectId(proj.id);
+                          setProjectModalOpen(true);
+                        }}
+                        title={isEn ? `${proj.name} (Double-click to edit)` : `${proj.name}（双击编辑项目指令）`}
+                        className={`inline-flex max-w-[116px] items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          activeProj
+                            ? 'bg-indigo-500/25 text-white ring-1 ring-indigo-400/50'
+                            : 'bg-white/[0.04] text-white/60 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        <span className="material-icons-round text-[12px]" style={{ color: proj.color }}>{proj.icon}</span>
+                        <span className="truncate">{proj.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Conversation History List */}
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5">
                 {sidebarConversationsNode}
@@ -4705,9 +4920,22 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               <div className="mt-2 flex items-center justify-between gap-1 border-t border-white/[0.08] pt-2.5">
                 <button
                   type="button"
+                  onClick={() => setCustomInstructionsOpen(true)}
+                  title={isEn ? 'Custom Instructions' : '全局自定义指令'}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
+                    customInstructions.enabled && (customInstructions.aboutYou || customInstructions.responseStyle || customInstructions.traits.length > 0)
+                      ? 'bg-indigo-500/20 text-indigo-300'
+                      : 'text-white/55 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <span className="material-icons-round text-[14px]">tune</span>
+                  <span>{isEn ? 'Custom' : '指令'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setMemoryModalOpen(true)}
                   title={isEn ? 'Long-term Memory' : '长期记忆库'}
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
                     !tempChatMode && memoryAutoInject && aiMemories.some((m) => m.enabled)
                       ? 'bg-indigo-500/20 text-indigo-300'
                       : 'text-white/55 hover:bg-white/10 hover:text-white'
@@ -5545,6 +5773,38 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                         <button
                           type="button"
                           onClick={() => {
+                            setStudyLearnMode((v) => !v);
+                            setToolsMenuOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--background)]"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="material-icons-round text-[17px] text-amber-400">school</span>
+                            <span className="font-medium">{isEn ? 'Study & Learn' : '学习与引导模式'}</span>
+                          </span>
+                          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${studyLearnMode ? 'bg-amber-500/15 text-amber-400' : 'text-[var(--muted-foreground)]'}`}>
+                            {studyLearnMode ? (isEn ? 'ON' : '已开') : (isEn ? 'OFF' : '关')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            setCustomInstructionsOpen(true);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--background)]"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="material-icons-round text-[17px] text-violet-400">tune</span>
+                            <span className="font-medium">{isEn ? 'Custom Instructions' : '全局自定义指令'}</span>
+                          </span>
+                          <span className="text-[10px] text-[var(--muted-foreground)]">
+                            {customInstructions.enabled ? (isEn ? 'Active' : '已启用') : (isEn ? 'Off' : '已关闭')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             setToolsMenuOpen(false);
                             setRagModalOpen(true);
                           }}
@@ -5714,8 +5974,25 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     />
 
                     {/* Active Mode Chips (Only shown when explicitly enabled) */}
-                    {(allowWebSearch || deepResearchMode || canvasMode) && (
+                    {(allowWebSearch || deepResearchMode || canvasMode || studyLearnMode || activeProjectId) && (
                       <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1.5">
+                        {activeProjectId && (() => {
+                          const proj = aiProjects.find((p) => p.id === activeProjectId);
+                          return proj ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
+                              <span className="material-icons-round text-[13px]" style={{ color: proj.color }}>{proj.icon}</span>
+                              <span>{proj.name}</span>
+                              <button type="button" onClick={() => setActiveProjectId(null)} className="ml-0.5 hover:text-white">×</button>
+                            </span>
+                          ) : null;
+                        })()}
+                        {studyLearnMode && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+                            <span className="material-icons-round text-[13px]">school</span>
+                            <span>{isEn ? 'Study & Learn' : '学习引导'}</span>
+                            <button type="button" onClick={() => setStudyLearnMode(false)} className="ml-0.5 hover:text-white">×</button>
+                          </span>
+                        )}
                         {allowWebSearch && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2.5 py-0.5 text-[11px] font-medium text-sky-400">
                             <span className="material-icons-round text-[13px]">public</span>
@@ -5762,6 +6039,28 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                             <path d="M10 4.2v11.6M4.2 10h11.6" />
                           )}
                         </svg>
+                      </button>
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        title={isEn ? 'Interactive STEM Labs (Instant Offline & AI)' : '交互式物理/数学实验室（一键直开）'}
+                        onClick={() => setLabLauncherOpen(true)}
+                        className="jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-indigo-300/85 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
+                      >
+                        <span className="material-icons-round text-[18px]">tune</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        title={isEn ? 'Toggle Study & Learn Socratic Mode' : '一键切换学习与引导模式（Study & Learn）'}
+                        onClick={() => setStudyLearnMode((v) => !v)}
+                        className={`jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors ${
+                          studyLearnMode
+                            ? 'bg-amber-500/25 text-amber-300 ring-1 ring-amber-400/40'
+                            : 'text-white/60 hover:bg-white/[0.1] hover:text-white'
+                        }`}
+                      >
+                        <span className="material-icons-round text-[18px]">school</span>
                       </button>
 
                       <textarea
@@ -5924,12 +6223,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                       {(isEn
                         ? [
+                            { icon: 'tune', label: 'Interactive Visual', prompt: 'Explain with an inline interactive visualization (draggable sliders): ', mode: 'normal' as const },
                             { icon: 'travel_explore', label: 'Deep Research', prompt: 'Run a structured deep research summary on ', mode: 'research' as const },
                             { icon: 'code', label: 'Code', prompt: 'Build an interactive ', mode: 'canvas' as const },
                             { icon: 'school', label: 'Study Plan', prompt: 'Based on my timetable and due CUEs today, build an efficient evening review plan.', mode: 'normal' as const },
                             { icon: 'edit_note', label: 'Polish Writing', prompt: 'Review and upgrade this paragraph for clarity and natural tone:\n\n', mode: 'normal' as const },
                           ]
                         : [
+                            { icon: 'tune', label: '交互式可视化', prompt: '用对话内交互式可视化（可拖动滑块）给我讲解：', mode: 'normal' as const },
                             { icon: 'travel_explore', label: '深度研究', prompt: '帮我做一份结构化深度研究：', mode: 'research' as const },
                             { icon: 'code', label: '写代码 / 画布', prompt: '用单个 HTML/SVG 页面做一个可交互演示：', mode: 'canvas' as const },
                             { icon: 'school', label: '今晚复习计划', prompt: '结合我今天的课表和待复习 CUE，帮我排一个今晚高效复习计划。', mode: 'normal' as const },
@@ -5965,6 +6266,133 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               </div>
             </div>
           </section>
+
+          {/* ChatGPT-style Highlight-to-Quote Popover */}
+          <SelectionQuotePopover
+            containerRef={scrollBoxRef}
+            isEn={isEn}
+            onQuoteAsk={(txt) => {
+              const quoted = txt.split(/\r?\n/).map((line) => `> ${line}`).join('\n');
+              setInput((prev) => (prev ? `${prev}\n\n${quoted}\n\n` : `${quoted}\n\n`));
+              composerTextareaRef.current?.focus();
+            }}
+            onVisualizeSelection={(txt) => {
+              const quoted = txt.split(/\r?\n/).map((line) => `> ${line}`).join('\n');
+              const prefix = isEn
+                ? 'Explain this with an inline interactive visualization:'
+                : '请用对话内交互式可视化帮我直观讲解这段内容：';
+              setInput(`${prefix}\n${quoted}\n\n`);
+              composerTextareaRef.current?.focus();
+            }}
+          />
+
+          {/* ChatGPT-style Custom Instructions & Projects Modals */}
+          <CustomInstructionsModal
+            open={customInstructionsOpen}
+            config={customInstructions}
+            onSave={setCustomInstructions}
+            onClose={() => setCustomInstructionsOpen(false)}
+            isEn={isEn}
+          />
+          <ProjectManagerModal
+            open={projectModalOpen}
+            projects={aiProjects}
+            editingId={editingProjectId}
+            onSaveProjects={setAiProjects}
+            onClose={() => setProjectModalOpen(false)}
+            isEn={isEn}
+          />
+          <InteractiveLabLauncherModal
+            open={labLauncherOpen}
+            onClose={() => setLabLauncherOpen(false)}
+            isEn={isEn}
+            onInsertOfflineLab={(lab: LabCatalogEntry) => {
+              if (!active) return;
+              const fence = '```';
+              const specJson = JSON.stringify(
+                {
+                  type: lab.type,
+                  title: isEn ? lab.titleEn : lab.titleZh,
+                  formula: lab.formula,
+                  params: lab.params || {},
+                  hint: isEn ? lab.descEn : lab.descZh,
+                },
+                null,
+                2,
+              );
+              const instantMsg: Message = {
+                id: `viz-${Date.now()}`,
+                role: 'assistant',
+                content: ['### ' + (isEn ? lab.titleEn : lab.titleZh), '', fence + 'jackyun-viz', specJson, fence].join('\n'),
+                status: 'complete',
+                modelName: isEn ? 'Interactive Lab (Offline)' : '交互式实验室（离线直开）',
+                createdAt: new Date().toISOString(),
+              };
+              updateConversation(active.id, (c) => ({
+                ...c,
+                title: c.messages.length === 0 ? (isEn ? lab.titleEn : lab.titleZh) : c.title,
+                messages: [...c.messages, instantMsg],
+                updatedAt: new Date().toISOString(),
+              }));
+            }}
+            onAskAiWithLab={(lab: LabCatalogEntry) => {
+              handleSend(isEn ? lab.promptEn : lab.promptZh);
+            }}
+          />
+          <CommandPaletteModal
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            conversations={conversations}
+            projects={aiProjects}
+            onSelectConversation={(id) => {
+              switchConversation(id);
+            }}
+            onSelectProject={(projectId) => {
+              setActiveProjectId(projectId);
+            }}
+            onOpenLabOffline={(lab: LabCatalogEntry) => {
+              if (!active) return;
+              const fence = '```';
+              const specJson = JSON.stringify(
+                {
+                  type: lab.type,
+                  title: isEn ? lab.titleEn : lab.titleZh,
+                  formula: lab.formula,
+                  params: lab.params || {},
+                  hint: isEn ? lab.descEn : lab.descZh,
+                },
+                null,
+                2,
+              );
+              const instantMsg: Message = {
+                id: `viz-${Date.now()}`,
+                role: 'assistant',
+                content: ['### ' + (isEn ? lab.titleEn : lab.titleZh), '', fence + 'jackyun-viz', specJson, fence].join('\n'),
+                status: 'complete',
+                modelName: isEn ? 'Interactive Lab (Offline)' : '交互式实验室（离线直开）',
+                createdAt: new Date().toISOString(),
+              };
+              updateConversation(active.id, (c) => ({
+                ...c,
+                title: c.messages.length === 0 ? (isEn ? lab.titleEn : lab.titleZh) : c.title,
+                messages: [...c.messages, instantMsg],
+                updatedAt: new Date().toISOString(),
+              }));
+            }}
+            quickActions={[
+              { id: 'new-chat', label: isEn ? 'New Chat' : '新建空白对话', sub: '⌘⇧O', icon: 'add_comment', run: () => createNewChat() },
+              { id: 'temp-chat', label: isEn ? (tempChatMode ? 'Exit Temporary Chat' : 'Start Temporary Chat') : (tempChatMode ? '退出临时无痕对话' : '开启临时无痕对话'), sub: isEn ? 'No history saved' : '不写入历史与记忆', icon: 'visibility_off', run: () => setTempChatMode((v) => !v) },
+              { id: 'study-mode', label: isEn ? (studyLearnMode ? 'Disable Study & Learn Mode' : 'Enable Study & Learn Mode') : (studyLearnMode ? '关闭苏格拉底学习模式' : '开启苏格拉底学习模式'), sub: isEn ? 'Socratic guided hints' : '分步引导、不直接剧透答案', icon: 'school', run: () => setStudyLearnMode((v) => !v) },
+              { id: 'labs', label: isEn ? 'Interactive STEM Labs (12)' : '交互式数理实验室（12 个）', sub: isEn ? 'Instant offline simulations' : '零延迟本地交互仿真', icon: 'science', run: () => setLabLauncherOpen(true) },
+              { id: 'custom-instructions', label: isEn ? 'Custom Instructions' : '个性化自定义指令', sub: isEn ? 'Profile & reply style' : '全局背景与回复风格', icon: 'tune', run: () => setCustomInstructionsOpen(true) },
+              { id: 'projects', label: isEn ? 'Manage Projects' : '管理项目空间 (Projects)', sub: isEn ? 'Subject-scoped workspaces' : '按学科隔离对话与指令', icon: 'folder', run: () => { setEditingProjectId(null); setProjectModalOpen(true); } },
+              { id: 'memory', label: isEn ? 'Long-term Memory' : '长期记忆管理', sub: isEn ? 'View or edit saved facts' : '查看或编辑 AI 记住的偏好', icon: 'psychology', run: () => setMemoryModalOpen(true) },
+              { id: 'arena', label: isEn ? 'Multi-Model Arena' : '多模型并发对比 (Arena)', sub: isEn ? 'Compare answers side-by-side' : '同时对比多个模型回答', icon: 'compare', run: () => setArenaModalOpen(true) },
+              { id: 'export-md', label: isEn ? 'Export Active Chat as Markdown' : '导出当前对话为 Markdown', icon: 'download', run: () => exportActiveMarkdown() },
+              { id: 'export-pdf', label: isEn ? 'Print / Save Active Chat as PDF' : '打印 / 另存当前对话为 PDF', icon: 'picture_as_pdf', run: () => { if (active) exportConversationToPrintPdf(active.title, active.messages, isEn); } },
+            ]}
+            isEn={isEn}
+          />
 
           {/* ChatGPT Canvas / Gemini Artifacts Split-Screen Panel */}
           <DesktopAiCanvas

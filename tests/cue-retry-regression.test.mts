@@ -47,3 +47,35 @@ test('adaptive priority yields to the oldest overdue card', () => {
       { cueId: 'old', after: 9, availableAt: 0, policy: 3 as const }] };
   assert.equal(dueCuePractice(state, 0, undefined, false, policy)?.cueId, 'old');
 });
+
+test('re-rating a main-round card from unclear/partial to stable removes it from pending retries', () => {
+  let state = rateCuePractice(emptyCuePractice(), 'card-1', 'unclear', true, 1000, () => 0);
+  assert.equal(state.pending.length, 1);
+  assert.equal(state.pending[0].status, 'unclear');
+  // Switching unclear -> partial updates pending status without duplicating
+  state = rateCuePractice(state, 'card-1', 'partial', false, 1500, () => 0);
+  assert.equal(state.pending.length, 1);
+  assert.equal(state.pending[0].status, 'partial');
+  // Re-rating to stable (undo/re-select) must clear it from pending retries
+  state = rateCuePractice(state, 'card-1', 'stable', false, 2000, () => 0);
+  assert.equal(state.pending.length, 0);
+  assert.equal(state.active, undefined);
+});
+
+test('default adaptive retry does not force passed cards or pull not-yet-due cards early', () => {
+  const policy = { trigger: 'adaptive' as const, questions: 5, minutes: 5 };
+  const now = 60 * 60_000;
+  const state = {
+    ...emptyCuePractice(),
+    completed: 10,
+    pending: [
+      { cueId: 'due-card', status: 'unclear' as const, after: 10, availableAt: now, policy: 3 as const },
+      { cueId: 'future-card', status: 'partial' as const, after: 15, availableAt: now + 300_000, policy: 3 as const },
+    ],
+    results: {
+      'passed-card': { status: 'stable' as const, attempts: 1, passes: 1, reviewedAt: now - 20 * 60_000, consecutiveFailures: 0 },
+    },
+  };
+  const entered = enterCuePractice(state, now, undefined, 'main-1', false, false, policy);
+  assert.deepEqual(entered.automaticBatch, ['due-card']);
+});

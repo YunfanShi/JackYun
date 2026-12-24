@@ -1,0 +1,721 @@
+'use strict';
+
+const http = require('node:http');
+const crypto = require('node:crypto');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
+const { generateQrSvg } = require('./qr-svg.cjs');
+
+const DEFAULT_LAN_HOST_PORT = 45820;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const QR_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const SESSION_COOKIE_NAME = 'jackyun_lan_session';
+
+// Native macOS-only routes that must NEVER be invoked by remote LAN clients
+const REMOTE_BLOCKED_PREFIXES = [
+  '/__desktop/v1/windows',
+  '/__desktop/v1/packages',
+  '/__desktop/v1/updates',
+  '/__desktop/v1/lan-host',
+  '/__desktop/v1/companion/prepare-install',
+  '/__desktop_bootstrap',
+];
+
+function isRemotePathBlocked(pathname) {
+  for (const prefix of REMOTE_BLOCKED_PREFIXES) {
+    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getLanIPv4Addresses() {
+  const nets = os.networkInterfaces();
+  const out = [];
+  for (const list of Object.values(nets)) {
+    for (const info of list || []) {
+      if (info && info.family === 'IPv4' && !info.internal && info.address) {
+        out.push(info.address);
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
+function generateSixDigitPin() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function timingSafeStringEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function parseCookies(cookieHeader) {
+  const map = new Map();
+  for (const part of String(cookieHeader || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) map.set(k, v);
+  }
+  return map;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderLanLoginPage({ hostName, errorMsg = '' }) {
+  const errHtml = errorMsg
+    ? `<div class="err">${escapeHtml(errorMsg)}</div>`
+    : '';
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>JackYun 局域网主机 · ${escapeHtml(hostName)}</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100dvh; display: grid; place-items: center;
+    background: #09090d; color: #f5f5f7; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif;
+  }
+  .orb { position: fixed; border-radius: 9999px; filter: blur(110px); pointer-events: none; }
+  .orb1 { width: 420px; height: 420px; left: -90px; top: -90px; background: #3730a3; opacity: .55; }
+  .orb2 { width: 440px; height: 440px; right: -100px; bottom: -100px; background: #581c87; opacity: .48; }
+  .card {
+    position: relative; z-index: 1; width: min(390px, 90vw); padding: 30px 26px;
+    border-radius: 26px; background: rgba(255,255,255,0.055);
+    backdrop-filter: blur(42px) saturate(170%); -webkit-backdrop-filter: blur(42px) saturate(170%);
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 28px 80px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.1);
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 999px; background: rgba(52,211,153,0.14); color: #6ee7b7;
+    font-size: 11px; font-weight: 600; margin-bottom: 14px;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 999px; background: #34d399; }
+  h1 { margin: 0 0 6px; font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
+  p.sub { margin: 0 0 22px; font-size: 13px; line-height: 1.5; color: rgba(255,255,255,0.58); }
+  input {
+    width: 100%; padding: 13px 16px; border-radius: 16px;
+    border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.36);
+    color: #fff; font-size: 18px; letter-spacing: 0.16em; text-align: center; outline: none;
+  }
+  input:focus { border-color: rgba(96,165,250,0.65); }
+  button {
+    margin-top: 14px; width: 100%; padding: 13px; border-radius: 999px; border: none;
+    background: #fff; color: #09090d; font-weight: 600; font-size: 14px; cursor: pointer;
+  }
+  button:active { transform: scale(0.985); }
+  .err { margin-top: 12px; color: #fca5a5; font-size: 12.5px; text-align: center; }
+  .tip { margin-top: 16px; font-size: 11px; color: rgba(255,255,255,0.42); text-align: center; }
+</style>
+</head>
+<body>
+  <div class="orb orb1"></div>
+  <div class="orb orb2"></div>
+  <form class="card" method="POST" action="/__lan_login">
+    <div class="badge"><span class="dot"></span>${escapeHtml(hostName)} · 局域网主机</div>
+    <h1>连接 JackYun 工作台</h1>
+    <p class="sub">输入 Mac 桌面端显示的 6 位配对码，即可使用完整版课表、CUE、笔记、本地 AI 与音乐。</p>
+    <input type="password" inputmode="numeric" autocomplete="one-time-code" name="pin" placeholder="输入配对码" autofocus required/>
+    <button type="submit">验证并进入工作台</button>
+    ${errHtml}
+    <div class="tip">所有数据保留在 Mac 本机 · 7 天内免重复验证</div>
+  </form>
+</body>
+</html>`;
+}
+
+function readSmallBody(request, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    request.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('请求体过大'));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('error', reject);
+  });
+}
+
+function createLanHostGateway({
+  upstreamPort,
+  desktopSecret,
+  version = '0.4.6',
+  hostName = os.hostname().replace(/\.local$/i, ''),
+  enableBonjour = process.platform === 'darwin',
+} = {}) {
+  let server = null;
+  let listenPort = null;
+  let pin = null;
+  let qrToken = null;
+  let qrTokenExpiresAt = 0;
+  let bonjourProc = null;
+  let bonjourActive = false;
+  const sessions = new Map(); // sessionId -> { id, ip, ua, createdAt, lastSeenAt }
+  const loginFailures = new Map(); // ip -> { count, lockedUntil }
+  const MAX_PIN_FAILURES = 5;
+  const PIN_LOCKOUT_MS = 60_000;
+
+  function getSessionsFilePath() {
+    const baseDir = String(process.env.JACKYUN_DATA_DIR || '').trim()
+      || require('node:path').join(os.homedir(), 'Library', 'Application Support', 'top.jackyun.desktop');
+    return require('node:path').join(baseDir, 'lan-host-sessions.json');
+  }
+
+  function saveSessionsToDisk() {
+    try {
+      const fs = require('node:fs');
+      const pathMod = require('node:path');
+      const filePath = getSessionsFilePath();
+      fs.mkdirSync(pathMod.dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.${process.pid}.tmp`;
+      const items = Array.from(sessions.values());
+      fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, savedAt: Date.now(), sessions: items }), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, filePath);
+    } catch {}
+  }
+
+  function loadSessionsFromDisk() {
+    try {
+      const fs = require('node:fs');
+      const filePath = getSessionsFilePath();
+      if (!fs.existsSync(filePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const now = Date.now();
+      if (Array.isArray(parsed?.sessions)) {
+        for (const s of parsed.sessions) {
+          if (s && typeof s.id === 'string' && s.id.length >= 16 && now - Number(s.lastSeenAt || 0) <= SESSION_TTL_MS) {
+            sessions.set(s.id, s);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  loadSessionsFromDisk();
+
+  function pruneExpiredSessions() {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, sess] of sessions.entries()) {
+      if (now - sess.lastSeenAt > SESSION_TTL_MS) {
+        sessions.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) saveSessionsToDisk();
+  }
+
+  function refreshQrToken() {
+    qrToken = crypto.randomBytes(18).toString('hex');
+    qrTokenExpiresAt = Date.now() + QR_TOKEN_TTL_MS;
+    return qrToken;
+  }
+
+  function startBonjour(port) {
+    stopBonjour();
+    if (!enableBonjour || process.platform !== 'darwin') return;
+    try {
+      const serviceName = `JackYun (${hostName})`;
+      bonjourProc = spawn(
+        '/usr/bin/dns-sd',
+        ['-R', serviceName, '_jackyun._tcp', 'local', String(port), `version=${version}`, 'path=/dashboard'],
+        { stdio: 'ignore' },
+      );
+      bonjourActive = true;
+      bonjourProc.on('error', () => {
+        bonjourActive = false;
+        bonjourProc = null;
+      });
+      bonjourProc.on('exit', () => {
+        bonjourActive = false;
+        bonjourProc = null;
+      });
+    } catch {
+      bonjourActive = false;
+      bonjourProc = null;
+    }
+  }
+
+  function stopBonjour() {
+    if (bonjourProc) {
+      try {
+        bonjourProc.kill('SIGTERM');
+      } catch {}
+      bonjourProc = null;
+    }
+    bonjourActive = false;
+  }
+
+  function getStatus() {
+    pruneExpiredSessions();
+    const ips = getLanIPv4Addresses();
+    const running = Boolean(server && listenPort);
+    const urls = running ? ips.map((ip) => `http://${ip}:${listenPort}`) : [];
+    const mdnsHost = `${hostName}.local`;
+    const mdnsUrl = running ? `http://${mdnsHost}:${listenPort}` : null;
+    if (running && (!qrToken || Date.now() > qrTokenExpiresAt - 60_000)) {
+      refreshQrToken();
+    }
+    const primaryUrl = urls[0] || mdnsUrl || (running ? `http://127.0.0.1:${listenPort}` : null);
+    const qrJoinUrl = running && primaryUrl && qrToken ? `${primaryUrl}/__lan_join?token=${qrToken}` : null;
+    let qrSvgDataUrl = null;
+    if (qrJoinUrl) {
+      try {
+        const svg = generateQrSvg(qrJoinUrl, { quietZone: 3, darkColor: '#09090d', lightColor: '#ffffff' });
+        qrSvgDataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+      } catch {}
+    }
+
+    const clients = [...sessions.values()]
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      .map((s) => ({
+        id: s.id.slice(0, 8),
+        ip: s.ip,
+        device: summarizeUserAgent(s.ua),
+        lastSeenAt: s.lastSeenAt,
+      }));
+
+    return {
+      running,
+      port: listenPort,
+      pin: running ? pin : null,
+      hostName,
+      version,
+      urls,
+      mdnsUrl,
+      bonjourActive: running && bonjourActive,
+      qrJoinUrl,
+      qrSvgDataUrl,
+      qrTokenExpiresAt: running ? qrTokenExpiresAt : 0,
+      clientCount: clients.length,
+      clients,
+    };
+  }
+
+  function summarizeUserAgent(ua) {
+    const s = String(ua || '');
+    if (/Android/i.test(s)) return 'Android';
+    if (/iPad/i.test(s)) return 'iPad';
+    if (/iPhone/i.test(s)) return 'iPhone';
+    if (/Macintosh|Mac OS X/i.test(s)) return 'macOS';
+    if (/Windows/i.test(s)) return 'Windows';
+    if (/Linux/i.test(s)) return 'Linux';
+    return 'Browser';
+  }
+
+  function issueSessionCookie(request, response) {
+    const id = crypto.randomBytes(24).toString('hex');
+    const now = Date.now();
+    const rawIp = String(request.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    sessions.set(id, {
+      id,
+      ip: rawIp || 'lan',
+      ua: String(request.headers['user-agent'] || '').slice(0, 180),
+      createdAt: now,
+      lastSeenAt: now,
+    });
+    const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+    response.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}`,
+    );
+    return id;
+  }
+
+  function authenticateRequest(request) {
+    pruneExpiredSessions();
+    const cookies = parseCookies(request.headers.cookie);
+    const sid = cookies.get(SESSION_COOKIE_NAME);
+    if (!sid) return null;
+    const sess = sessions.get(sid);
+    if (!sess) return null;
+    sess.lastSeenAt = Date.now();
+    return sess;
+  }
+
+  function proxyToUpstream(request, response, parsedUrl) {
+    const targetPort = Number(upstreamPort);
+    const upstreamHost = `127.0.0.1:${targetPort}`;
+    const headers = { ...request.headers };
+    // Strip client cookies & replace with internal desktop session secret so secret never leaves localhost
+    delete headers['x-forwarded-host'];
+    headers.host = upstreamHost;
+    if (headers.origin) {
+      headers.origin = `http://${upstreamHost}`;
+    }
+    if (headers.referer) {
+      try {
+        const ref = new URL(headers.referer);
+        headers.referer = `http://${upstreamHost}${ref.pathname}${ref.search}`;
+      } catch {
+        delete headers.referer;
+      }
+    }
+    headers.cookie = `jackyun_desktop_session=${desktopSecret}`;
+    headers['x-jackyun-remote-lan'] = '1';
+
+    const upstreamReq = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: targetPort,
+        method: request.method,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        headers,
+      },
+      (upstreamRes) => {
+        const resHeaders = { ...upstreamRes.headers };
+        // Never leak internal jackyun_desktop_session cookie to LAN clients
+        if (resHeaders['set-cookie']) {
+          const list = Array.isArray(resHeaders['set-cookie'])
+            ? resHeaders['set-cookie']
+            : [resHeaders['set-cookie']];
+          const filtered = list.filter((c) => !String(c).startsWith('jackyun_desktop_session='));
+          if (filtered.length > 0) resHeaders['set-cookie'] = filtered;
+          else delete resHeaders['set-cookie'];
+        }
+        // Rewrite absolute loopback redirects to relative paths so LAN clients stay on LAN origin
+        if (typeof resHeaders.location === 'string') {
+          resHeaders.location = resHeaders.location.replace(
+            new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`, 'i'),
+            '',
+          ) || '/';
+        }
+        response.writeHead(upstreamRes.statusCode || 200, resHeaders);
+        upstreamRes.pipe(response);
+      },
+    );
+
+    upstreamReq.on('error', (err) => {
+      if (!response.headersSent) {
+        response.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ error: `主机转发失败：${err.message}` }));
+      } else {
+        response.end();
+      }
+    });
+
+    request.on('aborted', () => upstreamReq.destroy());
+    request.pipe(upstreamReq);
+  }
+
+  async function handleGatewayRequest(request, response) {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    } catch {
+      response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      response.end('Bad Request');
+      return;
+    }
+
+    const pathname = parsedUrl.pathname;
+
+    // 1. Public discovery ping for Android NsdManager / LAN probes
+    if (pathname === '/__lan_discover' && request.method === 'GET') {
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      response.end(
+        JSON.stringify({
+          ok: true,
+          product: 'JackYun Desktop',
+          hostName,
+          version,
+          port: listenPort,
+          requiresPin: true,
+        }),
+      );
+      return;
+    }
+
+    // 2. QR / One-click token join (strictly one-time: consume & rotate immediately after use)
+    if (pathname === '/__lan_join' && request.method === 'GET') {
+      const provided = String(parsedUrl.searchParams.get('token') || '').trim();
+      if (provided && qrToken && Date.now() <= qrTokenExpiresAt && timingSafeStringEqual(provided, qrToken)) {
+        refreshQrToken();
+        issueSessionCookie(request, response);
+        saveSessionsToDisk();
+        response.writeHead(303, { Location: '/dashboard', 'Cache-Control': 'no-store' });
+        response.end();
+        return;
+      }
+      response.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(renderLanLoginPage({ hostName, errorMsg: '快捷二维码已使用或过期，请重新扫码或输入 Mac 端当前 6 位配对码。' }));
+      return;
+    }
+
+    // 3. LAN PIN login page & submission (with per-IP brute-force rate limiting)
+    if (pathname === '/__lan_login') {
+      if (request.method === 'GET') {
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(renderLanLoginPage({ hostName }));
+        return;
+      }
+      if (request.method === 'POST') {
+        try {
+          const clientIp = String(request.socket?.remoteAddress || 'unknown');
+          const failRec = loginFailures.get(clientIp);
+          const now = Date.now();
+          const ct = String(request.headers['content-type'] || '');
+          if (failRec && failRec.lockedUntil > now) {
+            const waitSec = Math.max(1, Math.ceil((failRec.lockedUntil - now) / 1000));
+            const lockMsg = `输错次数过多，请在 ${waitSec} 秒后重试。`;
+            if (ct.includes('application/json')) {
+              response.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+              response.end(JSON.stringify({ ok: false, error: lockMsg, retryAfterSeconds: waitSec }));
+            } else {
+              response.writeHead(429, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+              response.end(renderLanLoginPage({ hostName, errorMsg: lockMsg }));
+            }
+            return;
+          }
+
+          const raw = await readSmallBody(request);
+          let submitted = '';
+          if (ct.includes('application/json')) {
+            submitted = String(JSON.parse(raw || '{}').pin || '');
+          } else {
+            submitted = String(new URLSearchParams(raw).get('pin') || '');
+          }
+          if (pin && timingSafeStringEqual(submitted.trim(), pin)) {
+            loginFailures.delete(clientIp);
+            issueSessionCookie(request, response);
+            saveSessionsToDisk();
+            if (ct.includes('application/json')) {
+              response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+              response.end(JSON.stringify({ ok: true, redirect: '/dashboard' }));
+            } else {
+              response.writeHead(303, { Location: '/dashboard', 'Cache-Control': 'no-store' });
+              response.end();
+            }
+            return;
+          }
+          const nextCount = (failRec && failRec.lockedUntil <= now ? failRec.count : 0) + 1;
+          const lockedUntil = nextCount >= MAX_PIN_FAILURES ? now + PIN_LOCKOUT_MS : 0;
+          loginFailures.set(clientIp, { count: nextCount >= MAX_PIN_FAILURES ? 0 : nextCount, lockedUntil });
+          const errText = lockedUntil
+            ? '连续输错 5 次，已临时锁定 60 秒，请核对 Mac 端配对码后重试。'
+            : `配对码错误，请检查 Mac 端显示的 6 位数字（还可尝试 ${MAX_PIN_FAILURES - nextCount} 次）。`;
+          if (ct.includes('application/json')) {
+            response.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            response.end(JSON.stringify({ ok: false, error: errText }));
+          } else {
+            response.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            response.end(renderLanLoginPage({ hostName, errorMsg: errText }));
+          }
+        } catch {
+          response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+          response.end('Bad Request');
+        }
+        return;
+      }
+    }
+
+    // 4. Require valid LAN session cookie for everything else
+    const sess = authenticateRequest(request);
+    if (!sess) {
+      const acceptsHtml = String(request.headers.accept || '').includes('text/html');
+      if (request.method === 'GET' && acceptsHtml && !pathname.startsWith('/__desktop/') && !pathname.startsWith('/api/')) {
+        response.writeHead(303, { Location: '/__lan_login', 'Cache-Control': 'no-store' });
+        response.end();
+      } else {
+        response.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ error: '请先输入局域网配对码验证身份', loginUrl: '/__lan_login' }));
+      }
+      return;
+    }
+
+    // 5. Block Mac-native-only sensitive endpoints for remote LAN clients
+    if (isRemotePathBlocked(pathname)) {
+      response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ error: '此原生桌面功能仅限在 Mac 主机端操作', remoteBlocked: true }));
+      return;
+    }
+
+    // 6. Proxy transparently to local JackYun Desktop server
+    proxyToUpstream(request, response, parsedUrl);
+  }
+
+  async function bindPortRange(startPort) {
+    const candidates = startPort === 0
+      ? [0]
+      : Array.from({ length: 10 }, (_, idx) => startPort + idx);
+
+    let lastErr = null;
+    for (const candidate of candidates) {
+      const srv = http.createServer((req, res) => {
+        void handleGatewayRequest(req, res);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          srv.once('error', reject);
+          srv.listen(candidate, '0.0.0.0', () => {
+            srv.off('error', reject);
+            resolve();
+          });
+        });
+        const addr = srv.address();
+        return { srv, port: typeof addr === 'object' && addr ? addr.port : candidate };
+      } catch (err) {
+        lastErr = err;
+        try { srv.close(); } catch {}
+      }
+    }
+    throw lastErr || new Error('无法监听局域网共享端口');
+  }
+
+  async function start({ port = DEFAULT_LAN_HOST_PORT, customPin = '' } = {}) {
+    if (server && listenPort) {
+      return getStatus();
+    }
+    const { srv, port: boundPort } = await bindPortRange(port);
+    server = srv;
+    listenPort = boundPort;
+    pin = String(customPin || '').trim() || generateSixDigitPin();
+    refreshQrToken();
+    startBonjour(boundPort);
+    return getStatus();
+  }
+
+  async function stop() {
+    stopBonjour();
+    sessions.clear();
+    pin = null;
+    qrToken = null;
+    qrTokenExpiresAt = 0;
+    const prev = server;
+    server = null;
+    listenPort = null;
+    if (prev) {
+      await new Promise((resolve) => prev.close(() => resolve()));
+    }
+    return getStatus();
+  }
+
+  function rotatePin(customPin = '') {
+    if (!server || !listenPort) return getStatus();
+    pin = String(customPin || '').trim() || generateSixDigitPin();
+    sessions.clear();
+    refreshQrToken();
+    return getStatus();
+  }
+
+  function kickAllClients() {
+    sessions.clear();
+    saveSessionsToDisk();
+    refreshQrToken();
+    return getStatus();
+  }
+
+  process.once('exit', stopBonjour);
+
+  return {
+    start,
+    stop,
+    rotatePin,
+    kickAllClients,
+    refreshQr() {
+      if (server && listenPort) refreshQrToken();
+      return getStatus();
+    },
+    getStatus,
+  };
+}
+
+let defaultGateway = null;
+
+function getDefaultGateway({ upstreamPort, desktopSecret, version } = {}) {
+  if (!defaultGateway) {
+    defaultGateway = createLanHostGateway({
+      upstreamPort: upstreamPort || Number(process.env.PORT || 45817),
+      desktopSecret: desktopSecret || String(process.env.JACKYUN_DESKTOP_SECRET || ''),
+      version: version || process.env.JACKYUN_DESKTOP_VERSION || '0.4.6',
+    });
+  }
+  return defaultGateway;
+}
+
+function handleLanHostApi(request, response, options = {}) {
+  if (request.headers['x-jackyun-remote-lan'] === '1') {
+    response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ error: '局域网主机开关仅限在 Mac 本机控制', remoteBlocked: true }));
+    return true;
+  }
+
+  const gateway = getDefaultGateway(options);
+  if (request.method === 'GET') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify({ result: gateway.getStatus() }));
+    return true;
+  }
+
+  if (request.method !== 'POST') {
+    response.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ error: 'Method Not Allowed' }));
+    return true;
+  }
+
+  void (async () => {
+    try {
+      const raw = await readSmallBody(request);
+      const body = raw ? JSON.parse(raw) : {};
+      const action = String(body.action || 'status');
+      let result;
+      if (action === 'start') {
+        result = await gateway.start({
+          port: Number.isInteger(body.port) ? body.port : DEFAULT_LAN_HOST_PORT,
+          customPin: typeof body.customPin === 'string' ? body.customPin : '',
+        });
+      } else if (action === 'stop') {
+        result = await gateway.stop();
+      } else if (action === 'rotate-pin') {
+        result = gateway.rotatePin(typeof body.customPin === 'string' ? body.customPin : '');
+      } else if (action === 'kick-all') {
+        result = gateway.kickAllClients();
+      } else if (action === 'refresh-qr') {
+        result = gateway.refreshQr();
+      } else {
+        result = gateway.getStatus();
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ result }));
+    } catch (err) {
+      response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ error: err instanceof Error ? err.message : '局域网主机操作失败' }));
+    }
+  })();
+  return true;
+}
+
+module.exports = {
+  DEFAULT_LAN_HOST_PORT,
+  REMOTE_BLOCKED_PREFIXES,
+  isRemotePathBlocked,
+  createLanHostGateway,
+  getDefaultGateway,
+  handleLanHostApi,
+};

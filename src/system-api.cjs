@@ -89,7 +89,7 @@ function handleHealth(request, response) {
   return sendJson(response, 200, {
     result: {
       ok: true,
-      desktopVersion: process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION,
+      desktopVersion: DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION,
       portalSource: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       powerActive: defaultPowerController.status().active,
@@ -183,7 +183,7 @@ function handleDiagnostics(request, response) {
 
       return sendJson(response, 200, {
         result: {
-          desktopVersion: process.env.JACKYUN_DESKTOP_VERSION || DESKTOP_CORE_VERSION,
+          desktopVersion: DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION,
           nodeVersion: process.version,
           platform: process.platform,
           arch: process.arch,

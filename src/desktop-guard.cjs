@@ -13,6 +13,7 @@ const { handleCompanionCueQuiz } = require('./companion-cue-quiz.cjs');
 const { handleCompanionWebAi } = require('./companion-web-ai.cjs');
 const { handleSqlApi } = require('./sql-api.cjs');
 const { handleLanApi } = require('./lan-sync.cjs');
+const { handleLanHostApi } = require('./lan-host-gateway.cjs');
 const { handleUnifiedStorage, ensureDailyTimeMachineBackup } = require('./unified-backup.cjs');
 const { discoverLocalAi } = require('./local-ai-bridge.cjs');
 const {
@@ -27,6 +28,7 @@ const { handleLocalAiParseFileRoute } = require('./file-parser.cjs');
 const { handleWindowsApi, focusMainWindow, openPresetWindow } = require('./window-api.cjs');
 const { handleTimetableApi, handleFocusApi } = require('./focus-api.cjs');
 const { openFocusDb } = require('./focus-db.cjs');
+const { openLearningDb } = require('./learning-db.cjs');
 const { defaultFocusEngine } = require('./focus-engine.cjs');
 const { syncBundledPlugins } = require('./plugin-platform.cjs');
 const { handleHarnessApi, defaultHarness } = require('./agent-harness.cjs');
@@ -237,6 +239,9 @@ http.Server.prototype.emit = function (event, ...args) {
     url.pathname === '/__desktop/v1/seiue/request-renew' ||
     url.pathname === '/__desktop/v1/companion/focus-action' ||
     url.pathname === '/__desktop/v1/companion/overview' ||
+    url.pathname === '/__desktop/v1/companion/study-context' ||
+    url.pathname === '/__desktop/v1/companion/capture' ||
+    url.pathname === '/__desktop/v1/companion/cue-direct-rate' ||
     url.pathname === '/__desktop/v1/companion/open-app' ||
     url.pathname === '/__desktop/v1/companion/clip' ||
     url.pathname === '/__desktop/v1/companion/activity-sync' ||
@@ -455,6 +460,101 @@ http.Server.prototype.emit = function (event, ...args) {
         return true;
       }
 
+      if (url.pathname === '/__desktop/v1/companion/study-context') {
+        if (request.method !== 'GET') {
+          response.writeHead(405, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+          return true;
+        }
+        try {
+          const ldb = openLearningDb(dataDir);
+          const insights = ldb.getStudyInsights();
+          const allExams = Array.isArray(ldb.listExamTracks?.()) ? ldb.listExamTracks() : [];
+          const nowMs = Date.now();
+          const exams = allExams
+            .filter((e) => e && !e.archived && !e.completed)
+            .map((e) => {
+              const targetMs = e.examDate ? new Date(`${e.examDate}T09:00:00`).getTime() : 0;
+              const daysLeft = targetMs ? Math.max(0, Math.ceil((targetMs - nowMs) / 86_400_000)) : null;
+              const papersLeft = Math.max(0, (Number(e.targetPapers) || 0) - (Number(e.completedPapers) || 0));
+              return {
+                id: e.id,
+                title: e.title || e.subjectName || '考试',
+                subjectName: e.subjectName || '',
+                examDate: e.examDate || '',
+                daysLeft,
+                papersLeft,
+              };
+            })
+            .sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999))
+            .slice(0, 6);
+          const allTasks = Array.isArray(ldb.listManualTasks?.()) ? ldb.listManualTasks() : [];
+          const tasks = allTasks
+            .filter((t) => t && t.status !== 'done' && t.status !== 'completed')
+            .slice(0, 8)
+            .map((t) => ({
+              id: t.id,
+              title: t.title || '',
+              subjectName: t.subjectName || '',
+              priority: t.priority || 'normal',
+            }));
+          const focusStatus = defaultFocusEngine.getStatus();
+          let timetable = null;
+          try {
+            const fdb = openFocusDb(dataDir);
+            const live = fdb.getLiveTimetableStatus();
+            timetable = {
+              state: live?.state || 'free',
+              current: live?.current ? { subject: live.current.subject, room: live.current.room || '', startTime: live.current.startTime, endTime: live.current.endTime } : null,
+              next: live?.next ? { subject: live.next.subject, room: live.next.room || '', startTime: live.next.startTime, endTime: live.next.endTime } : null,
+            };
+          } catch {}
+          let dueCues = [];
+          try {
+            const qRes = ldb.queryCues({ dueOnly: true, limit: 24 });
+            const dueIds = new Set((qRes?.items || []).map((c) => c.id));
+            if (dueIds.size > 0) {
+              const snap = ldb.exportWorkspaceSnapshot?.();
+              const allCues = Array.isArray(snap?.cues) ? snap.cues : [];
+              dueCues = allCues
+                .filter((c) => c && dueIds.has(c.id) && !c.reviewSuspended)
+                .slice(0, 16)
+                .map((c) => ({
+                  id: c.id,
+                  subjectName: c.subjectName || '未分类',
+                  unit: c.unit || '',
+                  prompt: c.prompt || '',
+                  subtitle: c.subtitle || '',
+                  answer: c.answer || '',
+                  markingPoints: Array.isArray(c.markingPoints) ? c.markingPoints.slice(0, 6) : [],
+                  weakPoints: Array.isArray(c.weakPoints)
+                    ? c.weakPoints.slice(-3).map((w) => (typeof w === 'string' ? w : w?.text || '')).filter(Boolean)
+                    : [],
+                }));
+            }
+          } catch {}
+          response.writeHead(200, corsHeaders);
+          response.end(JSON.stringify({
+            ok: true,
+            checkedAt: nowMs,
+            insights,
+            exams,
+            tasks,
+            dueCues,
+            timetable,
+            focus: {
+              active: Boolean(focusStatus?.active),
+              label: focusStatus?.label || '',
+              remainingSec: focusStatus?.remainingSec ?? null,
+            },
+          }));
+        } catch (err) {
+          response.writeHead(500, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '读取学习档案失败' }));
+        }
+        return true;
+      }
+
       if (request.method !== 'POST') {
         response.writeHead(405, corsHeaders);
         response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
@@ -512,6 +612,118 @@ http.Server.prototype.emit = function (event, ...args) {
             execFile('/usr/bin/open', ['-a', 'JackYun Desktop'], () => {});
             response.writeHead(200, corsHeaders);
             response.end(JSON.stringify({ ok: true, mode: 'main', path: safePath }));
+            return;
+          }
+
+          if (url.pathname === '/__desktop/v1/companion/cue-direct-rate') {
+            const ratings = Array.isArray(body.ratings) ? body.ratings.slice(0, 15) : [];
+            if (!ratings.length) {
+              response.writeHead(400, corsHeaders);
+              response.end(JSON.stringify({ ok: false, error: '缺少评分记录' }));
+              return;
+            }
+            const ldb = openLearningDb(dataDir);
+            const snap = ldb.exportWorkspaceSnapshot?.();
+            const cueMap = new Map((Array.isArray(snap?.cues) ? snap.cues : []).map((c) => [c.id, c]));
+            const nowIso = new Date().toISOString();
+            let saved = 0;
+            for (const r of ratings) {
+              if (!r || typeof r.cueId !== 'string' || !r.cueId.trim()) continue;
+              const g = Number(r.grade);
+              const status = r.status === 'unclear' || r.status === 'partial' || r.status === 'stable'
+                ? r.status
+                : g === 1 ? 'unclear' : g === 2 ? 'partial' : 'stable';
+              const note = typeof r.note === 'string' ? r.note.trim().slice(0, 180) : '';
+              try {
+                ldb.recordCueReview({ cueId: r.cueId.trim(), status, note });
+                if (note && (status === 'unclear' || status === 'partial')) {
+                  const existingCue = cueMap.get(r.cueId.trim());
+                  const prevWp = Array.isArray(existingCue?.weakPoints) ? existingCue.weakPoints : [];
+                  const matchIdx = prevWp.findIndex((w) => w && String(w.text || '').trim().toLowerCase() === note.toLowerCase());
+                  const nextWp = matchIdx >= 0
+                    ? prevWp.map((w, idx) => idx === matchIdx ? { ...w, updatedAt: nowIso, missCount: (Number(w.missCount) || 1) + 1 } : w)
+                    : [...prevWp.slice(-7), { text: note, source: 'chatgpt', updatedAt: nowIso, missCount: 1 }];
+                  ldb.updateCue(r.cueId.trim(), { weakPoints: nextWp });
+                }
+                saved += 1;
+              } catch { /* skip missing cue */ }
+            }
+            response.writeHead(200, corsHeaders);
+            response.end(JSON.stringify({ ok: true, saved }));
+            return;
+          }
+
+          if (url.pathname === '/__desktop/v1/companion/capture') {
+            const kind = String(body.kind || '').trim();
+            const ldb = openLearningDb(dataDir);
+            if (kind === 'cue') {
+              const prompt = String(body.prompt || '').trim().slice(0, 800);
+              if (!prompt) {
+                response.writeHead(400, corsHeaders);
+                response.end(JSON.stringify({ ok: false, error: 'CUE 题目不能为空' }));
+                return;
+              }
+              const subjectName = String(body.subjectName || 'ChatGPT 摘录').trim().slice(0, 80);
+              const unit = String(body.unit || '').trim().slice(0, 120);
+              const answer = String(body.answer || '').trim().slice(0, 4000);
+              const markingPoints = Array.isArray(body.markingPoints)
+                ? body.markingPoints.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().slice(0, 220)).slice(0, 8)
+                : [];
+              const created = ldb.createCue({
+                subjectName,
+                unit,
+                prompt,
+                answer,
+                markingPoints,
+                notes: body.sourceUrl ? `ChatGPT: ${String(body.sourceUrl).slice(0, 180)}` : 'ChatGPT Companion',
+              });
+              response.writeHead(200, corsHeaders);
+              response.end(JSON.stringify({ ok: true, kind: 'cue', cue: { id: created.id, prompt: created.prompt, subjectName: created.subjectName } }));
+              return;
+            }
+            if (kind === 'task') {
+              const title = String(body.title || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+              if (!title) {
+                response.writeHead(400, corsHeaders);
+                response.end(JSON.stringify({ ok: false, error: '待办标题不能为空' }));
+                return;
+              }
+              const subjectName = String(body.subjectName || '').trim().slice(0, 80);
+              const notes = String(body.notes || '').trim().slice(0, 1200);
+              const created = ldb.createManualTasks([{ title, subjectName, notes, priority: body.priority === 'high' ? 'high' : 'normal' }]);
+              response.writeHead(200, corsHeaders);
+              response.end(JSON.stringify({ ok: true, kind: 'task', count: Array.isArray(created) ? created.length : 1, title }));
+              return;
+            }
+            if (kind === 'note') {
+              const title = String(body.title || 'ChatGPT 学习笔记').replace(/[\r\n]+/g, ' ').trim().slice(0, 120) || 'ChatGPT 学习笔记';
+              const content = String(body.content || '').trim().slice(0, 16000);
+              if (!content) {
+                response.writeHead(400, corsHeaders);
+                response.end(JSON.stringify({ ok: false, error: '笔记内容不能为空' }));
+                return;
+              }
+              const subjectTag = String(body.subjectName || '').trim().replace(/[^\w\u4e00-\u9fa5-]/g, '-');
+              const todayStr = new Date().toLocaleDateString('en-CA');
+              const safeSlug = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 48) || 'chatgpt-note';
+              const filename = `ChatGPT-${todayStr}-${safeSlug}.md`;
+              const md = [
+                `# ${title}`,
+                '',
+                `> 记录时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+                `> 标签：#ChatGPT #Companion${subjectTag ? ` #${subjectTag}` : ''}`,
+                body.sourceUrl ? `> 对话链接：${String(body.sourceUrl).slice(0, 300)}` : '',
+                '',
+                content,
+                '',
+              ].filter((l) => l !== '').join('\n');
+              const note = writeNote(dataDir, filename, md);
+              response.writeHead(200, corsHeaders);
+              response.end(JSON.stringify({ ok: true, kind: 'note', note: { filename: note.filename, title } }));
+              return;
+            }
+            response.writeHead(400, corsHeaders);
+            response.end(JSON.stringify({ ok: false, error: '不支持的收录类型' }));
             return;
           }
 
@@ -784,24 +996,27 @@ http.Server.prototype.emit = function (event, ...args) {
     return true;
   }
   if (url.pathname === '/__desktop/v1/platform') {
+    const isRemoteLan = request.headers['x-jackyun-remote-lan'] === '1';
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     response.end(JSON.stringify({
       result: {
-        platform: isWebMode ? 'web' : (process.platform === 'darwin' ? 'macos' : process.platform),
-        runtime: isWebMode ? 'web' : 'desktop',
+        platform: isRemoteLan ? 'lan-client' : (isWebMode ? 'web' : (process.platform === 'darwin' ? 'macos' : process.platform)),
+        runtime: isRemoteLan ? 'lan' : (isWebMode ? 'web' : 'desktop'),
         version: resolvedDesktopVersion,
         webMode: isWebMode,
+        remoteLan: isRemoteLan,
         passcodeProtected: Boolean(isWebMode && webPasscode),
         capabilities: {
           sqlite: true,
           localAi: true,
           plugins: true,
-          githubPluginStore: true,
+          githubPluginStore: !isRemoteLan,
           notes: true,
           googleDrive: true,
           lanSync: true,
-          nativeWindows: !isWebMode,
-          focusDaemon: !isWebMode,
+          lanHost: !isWebMode && !isRemoteLan,
+          nativeWindows: !isWebMode && !isRemoteLan,
+          focusDaemon: !isWebMode && !isRemoteLan,
         },
       },
     }));
@@ -835,6 +1050,13 @@ http.Server.prototype.emit = function (event, ...args) {
   if (url.pathname === '/__desktop/v1/lan') {
     handleLanApi(request, response);
     return true;
+  }
+  if (url.pathname === '/__desktop/v1/lan-host') {
+    return handleLanHostApi(request, response, {
+      upstreamPort: port,
+      desktopSecret: secret,
+      version: resolvedDesktopVersion,
+    });
   }
   if (url.pathname === '/__desktop/v1/lyrics') {
     handleLyricsApi(request, response);

@@ -8,5 +8,18 @@
 	<string>JackYun Desktop 需要语音识别权限以支持实时语音输入与口述复习。</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>JackYun Desktop 需要自动化权限以支持专注期间防分心管控与网易云音乐悬浮歌词联动控制。</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>top.jackyun.desktop</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>jackyun</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

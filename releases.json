@@ -1,10 +1,81 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.4.5",
+  "currentVersion": "0.4.6",
   "portalBaseVersion": "3.86.2",
-  "updatedAt": "2026-12-19",
+  "updatedAt": "2026-12-22",
   "releases": [
+    {
+      "version": "0.4.6",
+      "date": "2026-12-22",
+      "channel": "stable",
+      "user": {
+        "title": "ChatGPT 费曼复习分屏工作台、Obsidian Glass 全站统一、局域网全功能共享主机与 Scanner 全面升级",
+        "summary": "本次更新将 AI 主导费曼复习与 ChatGPT 分屏工作台（Companion v2.6.0）彻底打通，全站推进 Obsidian Glass 流体磨砂玻璃视觉统一，上线 Mac 局域网全功能共享主机与扫码随手拍连拍，强化 JackYun Scanner 自动正反纠偏与 AI 自动命名，优化任务工作台按科拆分子任务与 CUE 重练节奏，并全新重构 Obsidian Glass 帮助中心。",
+        "categories": [
+          "CUE 与学习体验",
+          "AI 与插件联动",
+          "多端与局域网",
+          "扫描与任务",
+          "视觉与文档"
+        ],
+        "highlights": [
+          {
+            "label": "AI 主导费曼复习 + ChatGPT 分屏工作台（Companion v2.6.0）",
+            "detail": "在 ChatGPT 右侧内嵌原生级 JackYun Platform 分屏面板（Alt+J 展开/收起，不遮挡语音与发送按钮）。支持 10 题/批动态节奏发问、语音口述防错词核对、答错细讲、Mark Scheme 采分点实时红绿追踪（全对自动折叠、错漏自动展开）、自动确认防漏评、单题点标签改档、防剧透遮罩与一键打卡保存。"
+          },
+          {
+            "label": "Obsidian Glass 全站视觉统一 & 多模型 AI 工作台",
+            "detail": "AI 对话、任务工作台、音乐工作室、更新页与帮助中心全面统一为 Obsidian Glass 磨砂玻璃风格；AI 对话支持按当前调用模型显示对应厂商名称与图标（ChatGPT / DeepSeek / Gemini / Claude / 本地模型）、思考深度调节，以及与 Companion 扩展的对话双向同步。"
+          },
+          {
+            "label": "Mac 局域网全功能共享主机 & 扫码随手拍伴侣",
+            "detail": "一键开启局域网共享网关与 6 位 PIN / 二维码免密直连，支持 Bonjour 自动发现与 Android 双模互通；手机与平板扫码进入伴侣页支持连续多页随手拍、平板大屏适配、前端零等待响应，并自动调用 Mac 本地大模型为扫描件智能分类与命名。"
+          },
+          {
+            "label": "JackYun Scanner 4K 扫描全面进化",
+            "detail": "新增自动切边、OCR 方向判定与正反自动纠偏、连拍一次拍两页适配、另存为任意本地路径，以及本地 AI 自动识别文档类型（笔记/试卷）与标题命名；iPhone 默认改用 Apple File Scanner 避免误触发提示音。"
+          },
+          {
+            "label": "任务按科拆分子任务 & CUE 重练算法校准",
+            "detail": "「课堂笔记整理 & 提炼 CUE 卡片」和「到期 CUE / 错题闭卷复习」严格按单个科目拆分为独立子任务（1 科 = 1 行），自动去重并保留已勾选状态与最新题量；修复 CUE 撤回重评误判与重练过频问题。"
+          },
+          {
+            "label": "全新 Obsidian Glass 帮助中心 & 精致 DMG 安装器",
+            "detail": "重写「帮助」页面替代旧版 iframe，提供实时搜索、按模块分栏阅读、快捷键速查与一键跳转各工作台；升级 macOS DMG 安装器背景与排版。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Companion v2.6.0 分屏工作台、局域网反向代理网关、任务按科子任务引擎与全新 React 帮助中心",
+        "summary": "新增 chatgpt-study-cockpit.js 与 companion-cue-quiz.cjs 费曼闭环；新增 lan-host-gateway.cjs / qr-svg.cjs 局域网共享与扫码能力；重构 learning-db.cjs 滚动合并与按科子任务同步；新增 desktop-help-center.tsx 替换旧 HelpCenter.html iframe。",
+        "categories": [
+          "Companion",
+          "局域网",
+          "任务与CUE",
+          "UI与文档"
+        ],
+        "changes": {
+          "added": [
+            "overlays/companion-extension/chatgpt-study-cockpit.js & src/companion-cue-quiz.cjs：构建 ChatGPT 右侧分屏工作台、AI 主导费曼复习闭环、Mark Scheme 采分点解析（|M+...|M-...）、单题改档与一键打卡保存（/__desktop/v1/companion/cue-direct-rate、finish-session）。",
+            "src/lan-host-gateway.cjs & src/qr-svg.cjs：新增局域网全功能共享网关（0.0.0.0:45820 -> 127.0.0.1:45817）、一次性扫码鉴权与设备连接管理。",
+            "overlays/desktop-help-center.tsx：全新原生 React Obsidian Glass 帮助中心，覆盖全模块使用指南、快捷键速查、实时搜索与工作台直达链接。"
+          ],
+          "changed": [
+            "src/learning-db.cjs：createManualTasks 与 mergeSimilarTasks 针对 note / cue-review 汇总任务实现按单科拆分与去重（splitSubjectTokens / syncPerSubjectSubtasks），保留 done 状态与最新待复习题量，避免误合并普通自定义任务。",
+            "overlays/desktop-cue-practice.ts & website/jackyun-portal/src/lib/learning/cue-practice.ts：校准默认重练间隔与呼吸窗口（jackyun_cue_practice_policy_v4），默认关闭已通过卡片插队。",
+            "overlays/companion-extension/content.js & background.js：防剧透遮罩扩展覆盖提示词参考答案区，复用已打开 ChatGPT 标签页并隐藏旧悬浮窗。",
+            "overlays/desktop-update-showcase.tsx & scripts/adapt-portal.mjs：接入 Obsidian Glass 视觉与 /help 原生页面替换。"
+          ],
+          "fixed": [
+            "修复 rateCuePractice 撤回后重新评为 stable 仍滞留待重练队列的问题，并补齐 tests/cue-retry-regression.test.mts 7 项回归测试。",
+            "修复 /schedule 页面重复渲染 DesktopCueBudgetPanel 与顽固错题 0 次失误文案异常。",
+            "修复 ChatGPT 页面 [data-app-shell-frame=\"true\"] 在 100vw 下滑入右侧分屏面板遮挡语音和发送按钮的问题。"
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.4.5",
       "date": "2026-12-19",

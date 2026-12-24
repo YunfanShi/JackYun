@@ -37,6 +37,7 @@ const RELEASES_PATH = join(ROOT, 'releases.json');
 const PACKAGE_JSON_PATH = join(ROOT, 'package.json');
 const TAURI_CONF_PATH = join(ROOT, 'src-tauri', 'tauri.conf.json');
 const CARGO_TOML_PATH = join(ROOT, 'src-tauri', 'Cargo.toml');
+const ANDROID_GRADLE_PATH = join(ROOT, 'android', 'app', 'build.gradle.kts');
 const USER_RELEASE_NOTES_PATH = join(ROOT, 'RELEASE_NOTES.md');
 const DEV_CHANGELOG_PATH = join(ROOT, 'CHANGELOG.md');
 const DOCS_RELEASES_INDEX = join(ROOT, 'docs', 'releases', 'INDEX.md');
@@ -292,6 +293,25 @@ async function writeCargoVersion(version) {
   await writeFile(CARGO_TOML_PATH, next, 'utf8');
 }
 
+function semverToAndroidVersionCode(version) {
+  const parsed = parseSemver(version);
+  if (!parsed) return null;
+  const [maj, min, pat] = parsed;
+  return maj * 10000 + min * 100 + pat;
+}
+
+async function writeAndroidGradleVersion(version) {
+  if (!existsSync(ANDROID_GRADLE_PATH)) return;
+  const code = semverToAndroidVersionCode(version);
+  if (code === null) return;
+  const text = await readFile(ANDROID_GRADLE_PATH, 'utf8');
+  const next = text
+    .replace(/(versionCode\s*=\s*)\d+/, `$1${code}`)
+    .replace(/(versionName\s*=\s*")[^"]+(")/, `$1${version}$2`);
+  if (next === text) return;
+  await writeFile(ANDROID_GRADLE_PATH, next, 'utf8');
+}
+
 async function readJson(filePath) {
   return JSON.parse(await readFile(filePath, 'utf8'));
 }
@@ -325,11 +345,28 @@ export async function checkStatus(rootDir = ROOT) {
     ? await readFile(join(rootDir, 'overlays', 'desktop-releases.generated.ts'), 'utf8')
     : null;
 
+  const androidGradlePath = join(rootDir, 'android', 'app', 'build.gradle.kts');
+  let androidCheck = null;
+  if (existsSync(androidGradlePath)) {
+    const gradleText = await readFile(androidGradlePath, 'utf8');
+    const vnMatch = gradleText.match(/versionName\s*=\s*"([^"]+)"/);
+    const vcMatch = gradleText.match(/versionCode\s*=\s*(\d+)/);
+    const actualVn = vnMatch ? vnMatch[1] : null;
+    const actualVc = vcMatch ? Number(vcMatch[1]) : null;
+    const expectedVc = semverToAndroidVersionCode(data.currentVersion);
+    androidCheck = {
+      name: 'android/app/build.gradle.kts',
+      actual: `${actualVn || 'missing'} (code ${actualVc ?? 'missing'})`,
+      ok: actualVn === data.currentVersion && actualVc === expectedVc,
+    };
+  }
+
   const target = data.currentVersion;
   const checks = [
     { name: 'package.json', actual: pkg.version, ok: pkg.version === target },
     { name: 'src-tauri/tauri.conf.json', actual: tauri.version, ok: tauri.version === target },
     { name: 'src-tauri/Cargo.toml', actual: cargoVersion, ok: cargoVersion === target },
+    ...(androidCheck ? [androidCheck] : []),
     { name: 'RELEASE_NOTES.md', actual: actualUserNotes === expectedUserNotes ? 'synced' : 'out-of-sync', ok: actualUserNotes === expectedUserNotes },
     { name: 'CHANGELOG.md', actual: actualDevChangelog === expectedDevChangelog ? 'synced' : 'out-of-sync', ok: actualDevChangelog === expectedDevChangelog },
     { name: 'docs/releases/INDEX.md', actual: actualIndex === expectedIndex ? 'synced' : 'out-of-sync', ok: actualIndex === expectedIndex },
@@ -363,6 +400,8 @@ export async function syncAll() {
   if ((await readCargoVersion()) !== version) {
     await writeCargoVersion(version);
   }
+
+  await writeAndroidGradleVersion(version);
 
   await writeFile(USER_RELEASE_NOTES_PATH, renderUserReleaseNotes(data), 'utf8');
   await writeFile(DEV_CHANGELOG_PATH, renderDeveloperChangelog(data), 'utf8');

@@ -1672,22 +1672,22 @@ function openLearningDb(dataDir) {
           WHERE status NOT IN ('done', 'cancelled')
           ORDER BY date DESC, updated_at DESC
         `).all();
-        const isCue = task.category === 'cue-review' || /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(task.title);
-        const isNote = task.category === 'note' || /课堂笔记整理|提炼\s*CUE/i.test(task.title);
+        const isCue = /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(task.title);
+        const isNote = /课堂笔记整理|提炼\s*CUE/i.test(task.title);
         const taskCore = normalizeCoreTitle(task.title);
         const taskSubj = String(task.courseName || task.subject || '').trim().toLowerCase();
 
         for (const row of activeRows) {
-          const rowIsCue = row.category === 'cue-review' || /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(row.title);
+          const rowIsCue = /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(row.title);
           if (isCue && rowIsCue) return { row, mode: 'cue-review' };
 
-          const rowIsNote = row.category === 'note' || /课堂笔记整理|提炼\s*CUE/i.test(row.title);
-          const rowSubj = String(row.course_name || row.subject || '').trim().toLowerCase();
-          if (isNote && rowIsNote && (!taskSubj || !rowSubj || taskSubj === rowSubj || rowSubj.includes(taskSubj))) {
+          const rowIsNote = /课堂笔记整理|提炼\s*CUE/i.test(row.title);
+          if (isNote && rowIsNote) {
             return { row, mode: 'note' };
           }
 
           // Exact normalized core title match across days for the same subject (rolling update instead of duplicate)
+          const rowSubj = String(row.course_name || row.subject || '').trim().toLowerCase();
           const rowCore = normalizeCoreTitle(row.title);
           if (taskCore && rowCore === taskCore && (!taskSubj || !rowSubj || taskSubj === rowSubj)) {
             return { row, mode: 'exact-core' };
@@ -1695,6 +1695,73 @@ function openLearningDb(dataDir) {
         }
         return null;
       }
+
+      const splitSubjectTokens = (...rawVals) => {
+        const out = [];
+        const seen = new Set();
+        for (const raw of rawVals) {
+          const str = String(raw || '');
+          // Also pull subjects inside （...） if present
+          const parenMatch = str.match(/[（(]([^）)]+)[）)]/);
+          const sources = parenMatch ? [parenMatch[1], str.replace(/[（(][^）)]+[）)]/g, '')] : [str];
+          for (const src of sources) {
+            for (const part of src.split(/[、/,，|]+/)) {
+              const clean = part
+                .replace(/·.*$/, '')
+                .replace(/到期\s*CUE.*$/i, '')
+                .replace(/课堂笔记整理.*$/i, '')
+                .replace(/提炼\s*CUE.*$/i, '')
+                .replace(/错题闭卷复习.*$/i, '')
+                .replace(/\d+\s*张待复习/g, '')
+                .trim();
+              if (!clean || clean.length > 24 || seen.has(clean.toLowerCase())) continue;
+              seen.add(clean.toLowerCase());
+              out.push(clean);
+            }
+          }
+        }
+        return out;
+      };
+
+      const syncPerSubjectSubtasks = (taskId, mode, subjects, incomingTitles = []) => {
+        const existingSubs = db.prepare('SELECT id, title, done, duration_minutes, completed_at FROM task_subtasks WHERE task_id = ? ORDER BY seq ASC').all(taskId);
+        // Preserve done state & latest due-count text per subject
+        const doneBySubj = new Map();
+        const latestLabelBySubj = new Map();
+        const allCandidateTitles = [...existingSubs.map((s) => s.title), ...incomingTitles];
+        for (const s of existingSubs) {
+          const subjs = splitSubjectTokens(s.title);
+          if (subjs.length === 1 && s.done) doneBySubj.set(subjs[0].toLowerCase(), s.completed_at || now);
+        }
+        for (const t of allCandidateTitles) {
+          const cleanT = String(t || '').trim();
+          const subjs = splitSubjectTokens(cleanT);
+          if (subjs.length === 1 && /·/.test(cleanT)) {
+            latestLabelBySubj.set(subjs[0].toLowerCase(), cleanT);
+          }
+        }
+        const suffix = mode === 'cue-review' ? '到期 CUE / 错题闭卷复习' : '课堂笔记整理 & 提炼 CUE 卡片';
+        db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(taskId);
+        const insertSub = db.prepare(`
+          INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        subjects.forEach((subj, idx) => {
+          const key = subj.toLowerCase();
+          const doneAt = doneBySubj.get(key) || '';
+          const label = (mode === 'cue-review' && latestLabelBySubj.get(key)) || `${subj} · ${suffix}`;
+          insertSub.run(
+            `sub-${taskId}-${idx}-${Date.now().toString(36)}`,
+            taskId,
+            idx,
+            label.slice(0, 140),
+            doneAt ? 1 : 0,
+            15,
+            doneAt,
+            now,
+          );
+        });
+      };
 
       const created = [];
       let mergedCount = 0;
@@ -1707,14 +1774,25 @@ function openLearningDb(dataDir) {
           const { row, mode } = rolling;
           const nextDate = task.date && (!row.date || task.date >= row.date) ? task.date : row.date;
           const nextBucket = task.scopeBucket === 'today' ? 'today' : (row.scope_bucket || task.scopeBucket);
-          const mergedSubjs = mergeSubjectsList(row.course_name || row.subject, task.courseName || task.subject);
+          const existingSubsForSplit = db.prepare('SELECT title FROM task_subtasks WHERE task_id = ?').all(row.id);
+          const mergedSubjs = splitSubjectTokens(
+            row.title,
+            row.course_name || row.subject,
+            task.title,
+            task.courseName || task.subject,
+            ...existingSubsForSplit.map((s) => s.title),
+          );
           let nextTitle = task.title;
-          if (mode === 'cue-review' && mergedSubjs.length > 1) {
-            nextTitle = `到期 CUE / 错题闭卷复习（${mergedSubjs.join('、')}）`;
-          } else if (mode === 'note' && mergedSubjs.length > 1) {
-            nextTitle = `课堂笔记整理 & 提炼 CUE 卡片（${mergedSubjs.join('、')}）`;
+          if (mode === 'cue-review' && mergedSubjs.length > 0) {
+            nextTitle = mergedSubjs.length > 1
+              ? `到期 CUE / 错题闭卷复习（${mergedSubjs.join('、')}）`
+              : `${mergedSubjs[0]} · 到期 CUE / 错题闭卷复习`;
+          } else if (mode === 'note' && mergedSubjs.length > 0) {
+            nextTitle = mergedSubjs.length > 1
+              ? `课堂笔记整理 & 提炼 CUE 卡片（${mergedSubjs.join('、')}）`
+              : `${mergedSubjs[0]} · 课堂笔记整理 & 提炼 CUE 卡片`;
           }
-          const nextSubject = mergedSubjs.length > 0 ? mergedSubjs.slice(0, 3).join(' / ') : (task.subject || row.subject || '');
+          const nextSubject = mergedSubjs.length > 0 ? mergedSubjs.join(' / ') : (task.subject || row.subject || '');
           const nextDuration = Math.min(60, Math.max(Number(row.duration_minutes) || 20, Number(task.durationMinutes) || 20));
           const nextTier = (mode === 'cue-review' || mode === 'note') ? 'should' : (row.priority_tier || task.priorityTier);
           const nextUrgent = (mode === 'cue-review' || mode === 'note') ? 0 : (row.is_urgent ? 1 : (task.isUrgent ? 1 : 0));
@@ -1726,22 +1804,26 @@ function openLearningDb(dataDir) {
             WHERE id = ?
           `).run(nextTitle, nextDate, nextBucket, nextSubject, nextSubject, nextDuration, nextTier, nextUrgent, now, row.id);
 
-          // Append any new unique subtasks without duplicating existing ones
-          const existingSubs = db.prepare('SELECT title FROM task_subtasks WHERE task_id = ?').all(row.id);
-          const existingSubTitles = new Set(existingSubs.map((s) => String(s.title || '').trim().toLowerCase()));
           const incomingSubs = Array.isArray(task.subtasks) && task.subtasks.length > 0
             ? task.subtasks.map((s) => (typeof s === 'string' ? s : s?.title)).filter(Boolean)
             : (mode === 'cue-review' || mode === 'note' ? [task.title] : []);
-          let nextSeq = existingSubs.length;
-          const insertSub = db.prepare(`
-            INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
-            VALUES (?, ?, ?, ?, 0, ?, '', ?)
-          `);
-          for (const subTitle of incomingSubs) {
-            const cleanSub = String(subTitle || '').trim().slice(0, 140);
-            if (!cleanSub || existingSubTitles.has(cleanSub.toLowerCase())) continue;
-            existingSubTitles.add(cleanSub.toLowerCase());
-            insertSub.run(`sub-${row.id}-${nextSeq}-${Date.now().toString(36)}`, row.id, nextSeq++, cleanSub, 15, now);
+
+          if ((mode === 'cue-review' || mode === 'note') && mergedSubjs.length > 0) {
+            syncPerSubjectSubtasks(row.id, mode, mergedSubjs, incomingSubs);
+          } else {
+            const existingSubs = db.prepare('SELECT title FROM task_subtasks WHERE task_id = ?').all(row.id);
+            const existingSubTitles = new Set(existingSubs.map((s) => String(s.title || '').trim().toLowerCase()));
+            let nextSeq = existingSubs.length;
+            const insertSub = db.prepare(`
+              INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+              VALUES (?, ?, ?, ?, 0, ?, '', ?)
+            `);
+            for (const subTitle of incomingSubs) {
+              const cleanSub = String(subTitle || '').trim().slice(0, 140);
+              if (!cleanSub || existingSubTitles.has(cleanSub.toLowerCase())) continue;
+              existingSubTitles.add(cleanSub.toLowerCase());
+              insertSub.run(`sub-${row.id}-${nextSeq}-${Date.now().toString(36)}`, row.id, nextSeq++, cleanSub, 15, now);
+            }
           }
 
           mergedCount += 1;
@@ -2512,9 +2594,9 @@ function openLearningDb(dataDir) {
 
     for (const t of allTasks) {
       let groupKey = '';
-      if (t.category === 'cue-review' || /到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(t.title)) {
+      if (/到期\s*CUE|错题闭卷复习|CUE\s*复习/i.test(t.title)) {
         groupKey = 'merge::cue-review';
-      } else if (t.category === 'note' || /课堂笔记整理|提炼\s*CUE/i.test(t.title)) {
+      } else if (/课堂笔记整理|提炼\s*CUE/i.test(t.title)) {
         groupKey = 'merge::note-cue';
       } else {
         const subj = String(t.courseName || t.subject || '').trim().toLowerCase();
@@ -2530,47 +2612,86 @@ function openLearningDb(dataDir) {
     let removedCount = 0;
     const nowIso = new Date().toISOString();
 
+    const splitMergeSubjects = (...rawVals) => {
+      const out = [];
+      const seen = new Set();
+      for (const raw of rawVals) {
+        const str = String(raw || '');
+        const parenMatch = str.match(/[（(]([^）)]+)[）)]/);
+        const sources = parenMatch ? [parenMatch[1], str.replace(/[（(][^）)]+[）)]/g, '')] : [str];
+        for (const src of sources) {
+          for (const part of src.split(/[、/,，|]+/)) {
+            const clean = part
+              .replace(/·.*$/, '')
+              .replace(/到期\s*CUE.*$/i, '')
+              .replace(/课堂笔记整理.*$/i, '')
+              .replace(/提炼\s*CUE.*$/i, '')
+              .replace(/错题闭卷复习.*$/i, '')
+              .replace(/\d+\s*张待复习/g, '')
+              .trim();
+            if (!clean || clean.length > 24 || seen.has(clean.toLowerCase())) continue;
+            seen.add(clean.toLowerCase());
+            out.push(clean);
+          }
+        }
+      }
+      return out;
+    };
+
     for (const [key, list] of groups.entries()) {
-      if (list.length < 2) continue;
-      mergedGroups += 1;
+      const isPerSubjectMerge = key === 'merge::cue-review' || key === 'merge::note-cue';
+      if (list.length < 2 && !isPerSubjectMerge) continue;
+      if (list.length >= 2) mergedGroups += 1;
       // Keep the most recent / highest-priority task as primary
       const sorted = [...list].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.id || '').localeCompare(b.id || ''));
       const primary = sorted[0];
       const extras = sorted.slice(1);
 
-      if (key === 'merge::cue-review' || key === 'merge::note-cue') {
-        const subjects = Array.from(
-          new Set(
-            sorted
-              .map((t) => t.courseName || t.subject || String(t.title || '').split('·')[0].trim())
-              .filter(Boolean),
-          ),
+      if (isPerSubjectMerge) {
+        const allExistingSubs = sorted.flatMap((t) => Array.isArray(t.subtasks) ? t.subtasks : []);
+        const subjects = splitMergeSubjects(
+          ...sorted.flatMap((t) => [t.title, t.courseName || t.subject]),
+          ...allExistingSubs.map((s) => s.title),
         );
-        const totalDur = Math.min(60, sorted.reduce((s, t) => s + (Number(t.durationMinutes) || 20), 0));
-        const newTitle =
-          key === 'merge::cue-review'
-            ? `到期 CUE / 错题闭卷复习（${subjects.join('、')}）`
-            : `课堂笔记整理 & 提炼 CUE 卡片（${subjects.join('、')}）`;
+        if (subjects.length > 0) {
+          const totalDur = Math.min(60, sorted.reduce((s, t) => s + (Number(t.durationMinutes) || 20), 0));
+          const suffix = key === 'merge::cue-review' ? '到期 CUE / 错题闭卷复习' : '课堂笔记整理 & 提炼 CUE 卡片';
+          const newTitle = subjects.length > 1 ? `${suffix}（${subjects.join('、')}）` : `${subjects[0]} · ${suffix}`;
 
-        db.prepare('UPDATE tasks SET title = ?, subject = ?, course_name = ?, duration_minutes = ?, priority_tier = ?, is_urgent = 0, updated_at = ? WHERE id = ?')
-          .run(newTitle, subjects.slice(0, 3).join(' / '), subjects.slice(0, 3).join(' / '), totalDur, 'should', nowIso, primary.id);
+          db.prepare('UPDATE tasks SET title = ?, subject = ?, course_name = ?, duration_minutes = ?, priority_tier = ?, is_urgent = 0, updated_at = ? WHERE id = ?')
+            .run(newTitle, subjects.join(' / '), subjects.join(' / '), totalDur, 'should', nowIso, primary.id);
 
-        // Replace subtasks on primary with one clean subtask per merged course/task
-        db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(primary.id);
-        const insertSub = db.prepare(`
-          INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
-          VALUES (?, ?, ?, ?, 0, ?, '', ?)
-        `);
-        sorted.forEach((t, idx) => {
-          insertSub.run(
-            `sub-${primary.id}-${idx}-${Date.now().toString(36)}`,
-            primary.id,
-            idx,
-            String(t.title || '').trim().slice(0, 140),
-            Number(t.durationMinutes) || 20,
-            nowIso,
-          );
-        });
+          // Preserve done status & latest due-count label per individual subject
+          const doneBySubj = new Map();
+          const latestLabelBySubj = new Map();
+          for (const s of allExistingSubs) {
+            const subjs = splitMergeSubjects(s.title);
+            if (subjs.length === 1) {
+              if (s.done) doneBySubj.set(subjs[0].toLowerCase(), s.completedAt || nowIso);
+              if (/·/.test(String(s.title || ''))) latestLabelBySubj.set(subjs[0].toLowerCase(), String(s.title).trim());
+            }
+          }
+          db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(primary.id);
+          const insertSub = db.prepare(`
+            INSERT INTO task_subtasks (id, task_id, seq, title, done, duration_minutes, completed_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          subjects.forEach((subj, idx) => {
+            const skey = subj.toLowerCase();
+            const doneAt = doneBySubj.get(skey) || '';
+            const label = (key === 'merge::cue-review' && latestLabelBySubj.get(skey)) || `${subj} · ${suffix}`;
+            insertSub.run(
+              `sub-${primary.id}-${idx}-${Date.now().toString(36)}`,
+              primary.id,
+              idx,
+              label.slice(0, 140),
+              doneAt ? 1 : 0,
+              15,
+              doneAt,
+              nowIso,
+            );
+          });
+        }
       }
 
       for (const extra of extras) {

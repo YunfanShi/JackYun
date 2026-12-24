@@ -1144,14 +1144,7 @@ export default function FloatTimetablePage() {
     const trackKey = `${lyrics.track.songId || ''}::${lyrics.track.title}::${lyrics.track.artist || ''}`;
     const curElapsed = Number.isFinite(lyrics.elapsedSec) ? Number(lyrics.elapsedSec) : 0;
     const prev = prevMusicMetaRef.current;
-
-    const isAdvancing = Boolean(
-      prev &&
-      prev.key === trackKey &&
-      curElapsed > prev.elapsedSec + 0.4 &&
-      (!lyrics.durationSec || curElapsed < lyrics.durationSec - 0.5),
-    );
-    const effectivelyPlaying = Boolean(lyrics.playing) || isAdvancing;
+    const effectivelyPlaying = Boolean(lyrics.playing);
 
     if (prev) {
       if (prev.key !== trackKey) {
@@ -1161,14 +1154,14 @@ export default function FloatTimetablePage() {
           text: `${en ? 'Now Playing' : '切歌'} · ${lyrics.track.title}${artistSuffix}`,
           at: nowTs,
         });
-        setLyricsPausedAt(null);
+        setLyricsPausedAt(effectivelyPlaying ? null : nowTs);
         setLyricsHiddenByPause(false);
       } else if (prev.playing !== effectivelyPlaying) {
         setMusicToast({
           icon: effectivelyPlaying ? 'play_arrow' : 'pause',
           text: effectivelyPlaying
             ? (en ? 'Resumed' : '继续播放')
-            : (en ? 'Paused · Hiding in 6s' : '已暂停 · 6秒后收起'),
+            : (en ? 'Paused · Hiding in 5s' : '已暂停 · 5秒后收起'),
           at: nowTs,
         });
       } else if (lyrics.syncedTimeline && prev.playing && effectivelyPlaying) {
@@ -1193,20 +1186,28 @@ export default function FloatTimetablePage() {
     }
   }, [lyricsEnabled, lyrics?.active, lyrics?.playing, lyrics?.track?.songId, lyrics?.track?.title, lyrics?.track?.artist, lyrics?.elapsedSec, lyrics?.durationSec, lyrics?.syncedTimeline, lyrics?.playbackRate, en]);
 
-  // Hide lyrics pill 6 seconds after pausing (keeps open if user is actively viewing expanded lyrics)
+  // Hide lyrics pill 5 seconds after pausing (keeps open only if user is actively viewing expanded lyrics)
   useEffect(() => {
-    if (lyricsPausedAt === null) {
+    if (!lyricsEnabled || !lyrics?.active || !lyrics.track) {
       setLyricsHiddenByPause(false);
       return;
     }
-    const remaining = Math.max(0, 6000 - (Date.now() - lyricsPausedAt));
+    if (lyrics.playing) {
+      setLyricsHiddenByPause(false);
+      return;
+    }
+    if (lyricsPausedAt === null) {
+      setLyricsPausedAt(Date.now());
+      return;
+    }
+    const remaining = Math.max(0, 5000 - (Date.now() - lyricsPausedAt));
     if (remaining === 0) {
       setLyricsHiddenByPause(true);
       return;
     }
     const id = window.setTimeout(() => setLyricsHiddenByPause(true), remaining);
     return () => window.clearTimeout(id);
-  }, [lyricsPausedAt]);
+  }, [lyricsPausedAt, lyricsEnabled, lyrics?.active, lyrics?.playing, lyrics?.track]);
 
   // Auto-clear ephemeral music action toast after 2.6s
   useEffect(() => {
@@ -2188,19 +2189,27 @@ export default function FloatTimetablePage() {
 
   const handleLyricsControl = useCallback(async (command: 'prev' | 'playpause' | 'next') => {
     if (lyricsCmdBusy) return;
+    const willPause = command === 'playpause' && Boolean(lyrics?.playing);
     setLyricsCmdBusy(command);
     setMusicToast({
-      icon: command === 'prev' ? 'skip_previous' : command === 'next' ? 'skip_next' : 'play_arrow',
+      icon: command === 'prev' ? 'skip_previous' : command === 'next' ? 'skip_next' : (willPause ? 'pause' : 'play_arrow'),
       text:
         command === 'prev'
           ? (en ? 'Previous track…' : '切换上一首…')
           : command === 'next'
             ? (en ? 'Next track…' : '切换下一首…')
-            : (en ? 'Toggling playback…' : '切换播放状态…'),
+            : willPause
+              ? (en ? 'Paused · Hiding in 5s' : '已暂停 · 5秒后收起')
+              : (en ? 'Resuming…' : '继续播放…'),
       at: Date.now(),
     });
-    setLyricsPausedAt(null);
-    setLyricsHiddenByPause(false);
+    if (willPause) {
+      setLyricsPausedAt(Date.now());
+      setLyricsHiddenByPause(false);
+    } else {
+      setLyricsPausedAt(null);
+      setLyricsHiddenByPause(false);
+    }
     try {
       await fetch('/__desktop/v1/lyrics', {
         method: 'POST',
@@ -2214,7 +2223,7 @@ export default function FloatTimetablePage() {
     } finally {
       setLyricsCmdBusy('');
     }
-  }, [lyricsCmdBusy, en]);
+  }, [lyricsCmdBusy, lyrics?.playing, en]);
 
   const lessonLabel = current ? (en ? 'Now' : '当前') : en ? 'Next' : '下一节';
   const lessonClock = current ? formatTime(liveCurrentRemainingSec) : next?.startTime;
@@ -2473,11 +2482,89 @@ export default function FloatTimetablePage() {
           86%, 100% { transform: translateX(var(--jy-marquee-shift, 0px)); }
         }
         @keyframes jy-meta-slide-in {
-          0% { opacity: 0; transform: translateY(4px); }
-          100% { opacity: 1; transform: translateY(0); }
+          0% { opacity: 0; transform: translateY(5px) scale(0.97); }
+          65% { opacity: 1; transform: translateY(-0.5px) scale(1.01); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes jy-island-pop-in {
+          0% { opacity: 0; transform: translate3d(0, -6px, 0) scale3d(0.88, 0.82, 1); }
+          60% { opacity: 1; transform: translate3d(0, 0.5px, 0) scale3d(1.028, 1.032, 1); }
+          82% { transform: translate3d(0, 0, 0) scale3d(0.994, 0.994, 1); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+        }
+        @keyframes jy-island-expand-spring {
+          0% { opacity: 0; transform: translate3d(0, -8px, 0) scale3d(0.9, 0.8, 1); }
+          62% { opacity: 1; transform: translate3d(0, 1px, 0) scale3d(1.018, 1.02, 1); }
+          84% { transform: translate3d(0, 0, 0) scale3d(0.996, 0.996, 1); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+        }
+        @keyframes jy-island-sheen {
+          0% { transform: translateX(-140%) skewX(-22deg); opacity: 0; }
+          30% { opacity: 0.22; }
+          100% { transform: translateX(240%) skewX(-22deg); opacity: 0; }
         }
         .jy-meta-slide-in {
-          animation: jy-meta-slide-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+          animation: jy-meta-slide-in 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+        }
+        .jy-island-pill,
+        .jy-island-bubble {
+          position: relative;
+          animation: jy-island-pop-in 460ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+          transition:
+            transform 360ms cubic-bezier(0.34, 1.56, 0.64, 1),
+            width 420ms cubic-bezier(0.34, 1.4, 0.64, 1),
+            box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+            border-color 220ms ease !important;
+          will-change: transform;
+        }
+        .jy-island-pill::after,
+        .jy-island-bubble::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          width: 45%;
+          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+          pointer-events: none;
+          opacity: 0;
+          transform: translateX(-140%) skewX(-22deg);
+        }
+        .jy-island-pill:hover,
+        .jy-island-bubble:hover {
+          transform: translate3d(0, -0.5px, 0) scale3d(1.032, 1.045, 1) !important;
+          box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        }
+        .jy-island-pill:hover::after,
+        .jy-island-bubble:hover::after {
+          animation: jy-island-sheen 720ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .jy-island-pill:active,
+        .jy-island-bubble:active {
+          transform: translate3d(0, 0.5px, 0) scale3d(0.94, 0.92, 1) !important;
+          transition-duration: 90ms !important;
+        }
+        .jy-island-expanded {
+          transform-origin: top center;
+          animation: jy-island-expand-spring 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+        }
+        .jy-island-expanded button:not(:disabled),
+        .jy-island-pill button:not(:disabled),
+        .jy-island-bubble button:not(:disabled) {
+          transition:
+            transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1),
+            background-color 160ms ease,
+            color 160ms ease,
+            border-color 160ms ease;
+        }
+        .jy-island-expanded button:not(:disabled):hover,
+        .jy-island-pill button:not(:disabled):hover,
+        .jy-island-bubble button:not(:disabled):hover {
+          transform: scale3d(1.06, 1.06, 1);
+        }
+        .jy-island-expanded button:not(:disabled):active,
+        .jy-island-pill button:not(:disabled):active,
+        .jy-island-bubble button:not(:disabled):active {
+          transform: scale3d(0.91, 0.91, 1);
+          transition-duration: 85ms;
         }
         .jy-lyric-marquee {
           animation-name: jy-lyric-marquee;
@@ -3181,9 +3268,9 @@ export default function FloatTimetablePage() {
         <section
           style={{
             ...expandedSurface,
-            transition: 'all 340ms cubic-bezier(0.32, 0.72, 0, 1)',
+            transition: 'all 380ms cubic-bezier(0.34, 1.56, 0.64, 1)',
           }}
-          className="jy-island-card flex h-full w-full flex-col overflow-hidden rounded-[28px] px-4 py-3.5"
+          className="jy-island-card jy-island-expanded flex h-full w-full flex-col overflow-hidden rounded-[28px] px-4 py-3.5"
         >
           {/* Top Drag Handle & View Switcher */}
           <div data-tauri-drag-region className="flex shrink-0 items-center justify-between gap-2 pb-2.5">

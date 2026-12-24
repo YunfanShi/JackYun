@@ -44,16 +44,16 @@ export type CuePracticeAdaptiveConfig = {
 
 export const defaultCuePracticeAdaptiveConfig: CuePracticeAdaptiveConfig = {
   batchSize: 2,
-  unclearGapMin: 1,
-  unclearGapMax: 3,
-  partialGapMin: 2,
-  partialGapMax: 5,
-  leechMaxBonus: 2,
-  minBreathingGapUnclear: 1,
-  minBreathingGapPartial: 2,
-  interleavePassed: true,
-  passedConsolidationMinutes: 5,
-  maxPassedPerBatch: 1,
+  unclearGapMin: 3,
+  unclearGapMax: 6,
+  partialGapMin: 5,
+  partialGapMax: 9,
+  leechMaxBonus: 3,
+  minBreathingGapUnclear: 3,
+  minBreathingGapPartial: 5,
+  interleavePassed: false,
+  passedConsolidationMinutes: 10,
+  maxPassedPerBatch: 0,
   aiEnabled: true,
   aiAssistOnBottleneck: true,
   aiAutoAdjustEvery: 0,
@@ -143,88 +143,88 @@ export const CUE_PRACTICE_PRESETS: readonly CuePracticePreset[] = [
   {
     id: 'balanced',
     label: '均衡巩固',
-    badge: '每次 2 题',
-    userPrompt: '均衡节奏：单次重练 2 题，忘了的题 1-3 题回炉，模糊题 2-5 题巩固，穿插 1 条已通过项。',
+    badge: '每次最多 2 题',
+    userPrompt: '均衡节奏：只重练真错题/模糊题，不硬塞已答对的题；忘了的题隔 3-6 题回炉，模糊题隔 5-9 题巩固，两次自动重练之间至少做 3-5 题新题。',
     adaptive: {
       batchSize: 2,
-      unclearGapMin: 1,
-      unclearGapMax: 3,
-      partialGapMin: 2,
-      partialGapMax: 5,
-      leechMaxBonus: 2,
-      minBreathingGapUnclear: 1,
-      minBreathingGapPartial: 2,
-      interleavePassed: true,
-      passedConsolidationMinutes: 5,
-      maxPassedPerBatch: 1,
+      unclearGapMin: 3,
+      unclearGapMax: 6,
+      partialGapMin: 5,
+      partialGapMax: 9,
+      leechMaxBonus: 3,
+      minBreathingGapUnclear: 3,
+      minBreathingGapPartial: 5,
+      interleavePassed: false,
+      passedConsolidationMinutes: 10,
+      maxPassedPerBatch: 0,
       customBounds: false,
-      aiStrategyTitle: '均衡巩固 · 2 题扩展提取',
-      aiReasoning: '按经典短时学习步与扩展提取法安排，兼顾记忆留存与认知负荷，不易疲劳。',
+      aiStrategyTitle: '均衡巩固 · 适度回炉不打断心流',
+      aiReasoning: '只重练确实忘了或模糊的卡片，不硬拉已通过的题凑数；拉宽回炉与呼吸间隔，既保证记牢又不频繁打断刷题。',
       aiActionPlan: [
-        '单次自动重练连刷 2 题（优先未通过题，并穿插 1 条超 5 分钟已通过项巩固）',
-        '「忘了」1–3 题内快速回炉，「模糊」2–5 题后在理想难度点再测',
-        '连续失误触发防疲劳保护，最多顺延 +2 题缓冲',
+        '单次自动重练最多 2 题，且仅限真正到期未通过的错题/模糊题',
+        '「忘了」隔 3–6 题回炉，「模糊」隔 5–9 题后再测',
+        '两轮自动重练间至少保留 3–5 题主队列呼吸间隔，连续失误额外顺延缓冲',
       ],
     },
   },
   {
     id: 'sprint-4',
     label: '考前冲刺',
-    badge: '每次 4 题',
-    userPrompt: '考前高压冲刺：每次自动重练让我连续重练 4 题，忘了的题隔 1-2 题立刻回来，模糊题隔 2-3 题，尽量集中清掉红黄错题。',
+    badge: '每次 3 题',
+    userPrompt: '考前冲刺：每次自动重练最多 3 题，忘了的题隔 2-3 题回来，模糊题隔 3-5 题，集中清掉红黄错题。',
     adaptive: {
-      batchSize: 4,
-      unclearGapMin: 1,
-      unclearGapMax: 2,
-      partialGapMin: 2,
-      partialGapMax: 3,
-      leechMaxBonus: 1,
-      minBreathingGapUnclear: 1,
-      minBreathingGapPartial: 1,
-      interleavePassed: true,
-      passedConsolidationMinutes: 4,
-      maxPassedPerBatch: 1,
+      batchSize: 3,
+      unclearGapMin: 2,
+      unclearGapMax: 3,
+      partialGapMin: 3,
+      partialGapMax: 5,
+      leechMaxBonus: 2,
+      minBreathingGapUnclear: 2,
+      minBreathingGapPartial: 3,
+      interleavePassed: false,
+      passedConsolidationMinutes: 8,
+      maxPassedPerBatch: 0,
       customBounds: true,
-      aiStrategyTitle: '考前冲刺 · 4 题高密连刷',
-      aiReasoning: '高强度集中清扫薄弱点，把单次自动重练扩大至 4 题并收紧回炉间隔，快速打通短板。',
+      aiStrategyTitle: '考前冲刺 · 3 题集中清错',
+      aiReasoning: '收紧回炉间隔并扩大单次清错上限，专注消化红/黄错题，不浪费时间在已答对的题上。',
       aiActionPlan: [
-        '单次自动重练连刷 4 题，集中消化红/黄题并穿插 1 条巩固题防挫败',
-        '「忘了」1–2 题极速回炉，「模糊」2–3 题紧跟强化',
-        '相邻重练仅保留 1 题呼吸间隙，最大化单位时间提取次数',
+        '单次自动重练最多 3 题，集中清扫到期红/黄错题',
+        '「忘了」隔 2–3 题快速回炉，「模糊」隔 3–5 题紧跟强化',
+        '两轮自动重练间保留 2–3 题主队列呼吸间隙',
       ],
     },
   },
   {
     id: 'gentle',
     label: '轻负防疲劳',
-    badge: '每次 2 题·宽间隔',
-    userPrompt: '今天状态偏累，请帮我减轻负荷：每次最多重练 2 题，拉开回炉间隔避免反复卡在同一题，多给顽固题喘息空间。',
+    badge: '每次 1 题·宽间隔',
+    userPrompt: '今天状态偏累，请帮我减轻负荷：每次只重练 1 题，拉大回炉间隔避免反复打断，多给顽固题喘息空间。',
     adaptive: {
-      batchSize: 2,
-      unclearGapMin: 2,
-      unclearGapMax: 4,
-      partialGapMin: 3,
-      partialGapMax: 6,
-      leechMaxBonus: 3,
-      minBreathingGapUnclear: 2,
-      minBreathingGapPartial: 3,
-      interleavePassed: true,
-      passedConsolidationMinutes: 5,
-      maxPassedPerBatch: 1,
+      batchSize: 1,
+      unclearGapMin: 4,
+      unclearGapMax: 8,
+      partialGapMin: 7,
+      partialGapMax: 12,
+      leechMaxBonus: 4,
+      minBreathingGapUnclear: 5,
+      minBreathingGapPartial: 7,
+      interleavePassed: false,
+      passedConsolidationMinutes: 15,
+      maxPassedPerBatch: 0,
       customBounds: true,
       aiStrategyTitle: '轻负防疲劳 · 宽间隔护航',
-      aiReasoning: '适度拉宽回炉间隔并加大防疲劳缓冲，防止连续卡壳导致的挫败感，保持稳定心流。',
+      aiReasoning: '单次只补 1 道到期错题并大幅拉宽间隔，保持主队列流畅推进。',
       aiActionPlan: [
-        '单次自动重练控制在 2 题以内，并穿插 1 条已通过项建立正反馈',
-        '「忘了」2–4 题后回炉，「模糊」3–6 题后再测，减少高频打断',
-        '顽固题最多自动延后 +3 题缓冲，且两次重练间保留 2–3 题呼吸间隔',
+        '单次自动重练控制在 1 题，绝不硬塞已通过项',
+        '「忘了」4–8 题后回炉，「模糊」7–12 题后再测，极低打断频率',
+        '两轮自动重练间至少做 5–7 道新题，顽固题自动顺延缓冲',
       ],
     },
   },
 ];
 
-const POLICY_STORAGE_KEY = 'jackyun_cue_practice_policy_v3';
-const LEGACY_POLICY_STORAGE_KEY = 'jackyun_cue_practice_policy_v2';
+const POLICY_STORAGE_KEY = 'jackyun_cue_practice_policy_v4';
+const LEGACY_POLICY_STORAGE_KEY = 'jackyun_cue_practice_policy_v3';
 
 export function loadCuePracticePolicy(): CuePracticePolicy {
   if (typeof window === 'undefined') return defaultCuePracticePolicy;
@@ -241,21 +241,34 @@ export function loadCuePracticePolicy(): CuePracticePolicy {
     const questions = clampInt(parsed.questions, 1, 50, defaultCuePracticePolicy.questions);
     const minutes = clampInt(parsed.minutes, 1, 60, defaultCuePracticePolicy.minutes);
     if (!parsed.adaptive) return { trigger, questions, minutes };
+    // Migrate v3 -> v4: upgrade old aggressive defaults (1-3 gap + interleavePassed:true) to balanced defaults
     const adaptiveInput = legacyRaw
       ? {
-          ...parsed.adaptive,
-          aiAssistOnBottleneck: true,
-          aiAutoAdjustEvery:
-            typeof parsed.adaptive.aiAutoAdjustEvery === 'number' && parsed.adaptive.aiAutoAdjustEvery <= 6
-              ? 0
-              : parsed.adaptive.aiAutoAdjustEvery,
+          ...defaultCuePracticeAdaptiveConfig,
+          aiEnabled: typeof parsed.adaptive.aiEnabled === 'boolean' ? parsed.adaptive.aiEnabled : defaultCuePracticeAdaptiveConfig.aiEnabled,
+          aiAssistOnBottleneck: typeof parsed.adaptive.aiAssistOnBottleneck === 'boolean' ? parsed.adaptive.aiAssistOnBottleneck : true,
+          userPrompt: typeof parsed.adaptive.userPrompt === 'string' ? parsed.adaptive.userPrompt : '',
         }
       : parsed.adaptive;
+    // Drop any stale per-session AI analysis (e.g. from a previous subject's review) stored in localStorage
+    const isStaleAiSessionNote = Boolean(adaptiveInput.aiUpdatedAt || adaptiveInput.aiModelLabel);
+    const cleanedAdaptive = isStaleAiSessionNote
+      ? {
+          ...adaptiveInput,
+          aiStrategyTitle: undefined,
+          aiReasoning: undefined,
+          aiActionPlan: undefined,
+          aiUpdatedAt: undefined,
+          aiModelLabel: undefined,
+          priorityCueIds: undefined,
+          perCueAfterOverrides: undefined,
+        }
+      : adaptiveInput;
     return {
       trigger,
       questions,
       minutes,
-      adaptive: resolveCuePracticeAdaptiveConfig({ trigger, questions, minutes, adaptive: adaptiveInput }),
+      adaptive: resolveCuePracticeAdaptiveConfig({ trigger, questions, minutes, adaptive: cleanedAdaptive }),
     };
   } catch {
     return defaultCuePracticePolicy;
@@ -265,7 +278,8 @@ export function loadCuePracticePolicy(): CuePracticePolicy {
 export function saveCuePracticePolicy(policy: CuePracticePolicy): void {
   if (typeof window === 'undefined') return;
   try {
-    // Do not persist ephemeral per-session CUE IDs across unrelated study sessions.
+    // Do not persist ephemeral per-session CUE IDs or AI session analysis across unrelated study sessions.
+    const isAiSessionPlan = Boolean(policy.adaptive?.aiUpdatedAt || policy.adaptive?.aiModelLabel);
     const toSave: CuePracticePolicy = policy.adaptive
       ? {
           ...policy,
@@ -273,6 +287,15 @@ export function saveCuePracticePolicy(policy: CuePracticePolicy): void {
             ...policy.adaptive,
             priorityCueIds: undefined,
             perCueAfterOverrides: undefined,
+            ...(isAiSessionPlan
+              ? {
+                  aiStrategyTitle: undefined,
+                  aiReasoning: undefined,
+                  aiActionPlan: undefined,
+                  aiUpdatedAt: undefined,
+                  aiModelLabel: undefined,
+                }
+              : {}),
           },
         }
       : policy;
@@ -448,14 +471,14 @@ export function cuePracticeAdaptiveQuestions(
   const jitter = integer(0, 1, random);
 
   if (!cfg || !cfg.customBounds) {
-    const leechMax = cfg ? cfg.leechMaxBonus : 2;
+    const leechMax = cfg ? cfg.leechMaxBonus : defaultCuePracticeAdaptiveConfig.leechMaxBonus;
     const leechRoom = Math.min(leechMax, Math.max(0, failedRetries - 1));
     if (status === 'unclear') {
-      const base = 1 + Math.min(2, Math.floor(scale * 0.6));
-      return Math.min(6, Math.max(1, base + (pendingCount > 2 ? jitter : 0) + leechRoom));
+      const base = 3 + Math.min(2, Math.floor(scale * 0.6));
+      return Math.min(8, Math.max(3, base + (pendingCount > 2 ? jitter : 0) + leechRoom));
     }
-    const base = 2 + Math.min(2, Math.ceil(scale * 0.55));
-    return Math.min(7, Math.max(2, base + jitter + leechRoom));
+    const base = 5 + Math.min(3, Math.ceil(scale * 0.6));
+    return Math.min(11, Math.max(5, base + jitter + leechRoom));
   }
 
   const leechRoom = Math.min(cfg.leechMaxBonus, Math.max(0, failedRetries - 1));
@@ -469,7 +492,7 @@ export function cuePracticeAdaptiveQuestions(
 }
 
 const schedule = (cueId: string, status: LearningStatus, completed: number, now: number, random: () => number): CuePracticeItem => ({
-  cueId, after: completed + (status === 'unclear' ? integer(4, 6, random) : integer(6, 10, random)),
+  cueId, status, after: completed + (status === 'unclear' ? integer(4, 6, random) : integer(6, 10, random)),
   availableAt: now + integer(300_000, 600_000, random), policy: 2,
 });
 
@@ -489,7 +512,7 @@ export function rateCuePractice(state: CuePracticeState, cueId: string, status: 
   const cfg = policy?.trigger === 'adaptive' && policy.adaptive ? resolveCuePracticeAdaptiveConfig(policy) : undefined;
   const aiOverride = cfg?.perCueAfterOverrides?.[cueId];
   if (status !== 'stable') {
-    pending.push(!fresh && previous ? previous : policy?.trigger === 'adaptive'
+    pending.push(!fresh && previous ? { ...previous, status } : policy?.trigger === 'adaptive'
       ? {
           cueId,
           status,
@@ -498,11 +521,10 @@ export function rateCuePractice(state: CuePracticeState, cueId: string, status: 
           policy: 3,
         }
       : policy
-        ? { cueId, after: completed + policy.questions, availableAt: now + policy.minutes * 60_000, policy: 2 }
+        ? { cueId, status, after: completed + policy.questions, availableAt: now + policy.minutes * 60_000, policy: 2 }
         : schedule(cueId, status, completed, now, random));
-  } else if (previous && state.active !== cueId) {
-    pending.push(previous);
   }
+  // When re-rated or passed as 'stable', leave it REMOVED from `pending` (never re-queue a card the user corrected to stable!).
   const passedNow = status === 'stable' && (fresh || result?.status !== 'stable');
   return {
     ...state,
@@ -604,7 +626,7 @@ export function enterCuePractice(state: CuePracticeState, now: number, exclude?:
       : [];
 
     const weakPool = state.pending
-      .filter(candidate => !chosen.has(candidate.cueId) && candidate.cueId !== exclude)
+      .filter(candidate => !chosen.has(candidate.cueId) && candidate.cueId !== exclude && (roundComplete || cuePracticeIsDue(state, candidate, now, policy)))
       .sort((a, b) =>
         aiPriorityIndex(a.cueId, cfg.priorityCueIds) - aiPriorityIndex(b.cueId, cfg.priorityCueIds)
         || Number((state.results?.[a.cueId]?.status ?? a.status) !== 'unclear') - Number((state.results?.[b.cueId]?.status ?? b.status) !== 'unclear')
