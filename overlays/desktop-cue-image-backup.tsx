@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useLanguage } from '@/components/language-provider';
+import { jyProgress } from '@/components/ui/desktop-global-feedback';
 
 async function call(body: object) {
   const response = await fetch('/__desktop/v1/cue-images', {
@@ -24,17 +25,27 @@ export default function DesktopCueImageBackup() {
   async function backup() {
     setBusy(true);
     setMessage('');
+    const progId = jyProgress.start({
+      title: isEn ? 'Exporting CUE Image Backup' : '正在导出 CUE 图片备份',
+      detail: isEn ? 'Packaging cue-images.sqlite…' : '正在打包本地 cue-images.sqlite…',
+      percent: 28,
+    });
     try {
       const data = await call({ action: 'backup' });
+      jyProgress.update(progId, { percent: 85, detail: isEn ? 'Generating download…' : '正在生成备份文件…' });
       const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
       link.download = `jackyun-cue-images-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      setMessage(isEn ? 'Image backup file generated.' : '已生成图片备份文件，请确认下载完成。');
+      const okMsg = isEn ? 'Image backup file generated.' : '已生成图片备份文件，请确认下载完成。';
+      setMessage(okMsg);
+      jyProgress.done(progId, { title: isEn ? 'CUE Image Backup Ready' : 'CUE 图片备份已导出', detail: okMsg });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : (isEn ? 'Export failed' : '导出失败'));
+      const errMsg = error instanceof Error ? error.message : (isEn ? 'Export failed' : '导出失败');
+      setMessage(errMsg);
+      jyProgress.fail(progId, { title: isEn ? 'Image Backup Failed' : '图片备份导出失败', detail: errMsg, onRetry: () => void backup() });
     } finally {
       setBusy(false);
     }
@@ -42,20 +53,27 @@ export default function DesktopCueImageBackup() {
 
   async function confirmRestore() {
     if (!pendingFiles.length) return;
+    const filesToMerge = [...pendingFiles];
     setBusy(true);
     setMessage('');
     let totalChecked = 0;
     let totalAdded = 0;
-    let failedFiles = 0;
+    const failedDetails: string[] = [];
+    const progId = jyProgress.start({
+      title: isEn ? `Merging ${filesToMerge.length} Image Backup(s)` : `正在合并 ${filesToMerge.length} 个图片备份`,
+      detail: filesToMerge[0]?.name || '',
+      percent: 4,
+    });
     try {
-      for (let i = 0; i < pendingFiles.length; i += 1) {
-        const file = pendingFiles[i];
-        if (pendingFiles.length > 1) {
-          setMessage(
-            isEn
-              ? `Merging backup ${i + 1} / ${pendingFiles.length}: ${file.name}…`
-              : `正在自动合并第 ${i + 1} / ${pendingFiles.length} 个备份：${file.name}…`,
-          );
+      for (let i = 0; i < filesToMerge.length; i += 1) {
+        const file = filesToMerge[i];
+        const pct = Math.max(6, Math.round((i / filesToMerge.length) * 92));
+        const stepMsg = isEn
+          ? `Merging ${i + 1} / ${filesToMerge.length}: ${file.name}`
+          : `正在合并第 ${i + 1} / ${filesToMerge.length} 个：${file.name}`;
+        jyProgress.update(progId, { detail: stepMsg, percent: pct });
+        if (filesToMerge.length > 1) {
+          setMessage(`${stepMsg}…`);
         }
         try {
           const result = (await call({
@@ -64,18 +82,32 @@ export default function DesktopCueImageBackup() {
           })) as { added: number; total: number };
           totalChecked += Number(result.total) || 0;
           totalAdded += Number(result.added) || 0;
-        } catch {
-          failedFiles += 1;
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : (isEn ? 'Invalid JSON' : '格式无效');
+          failedDetails.push(`${file.name}（${reason}）`);
         }
       }
-      setMessage(
-        isEn
-          ? `Processed ${pendingFiles.length} file(s): checked ${totalChecked} image(s), merged ${totalAdded} new${failedFiles ? ` (${failedFiles} failed)` : ''}.`
-          : `已处理 ${pendingFiles.length} 个备份文件：检查 ${totalChecked} 张图片，新增合并 ${totalAdded} 张${failedFiles ? `（${failedFiles} 个文件格式无效已跳过）` : ''}（原有图片已全部保留）。`,
-      );
+      const failedCount = failedDetails.length;
+      const summary = isEn
+        ? `Processed ${filesToMerge.length} file(s): checked ${totalChecked} image(s), merged ${totalAdded} new${failedCount ? ` (${failedCount} failed: ${failedDetails.slice(0, 2).join(', ')})` : ''}.`
+        : `已处理 ${filesToMerge.length} 个备份：检查 ${totalChecked} 张图片，新增合并 ${totalAdded} 张${failedCount ? `；${failedCount} 个失败：${failedDetails.slice(0, 2).join('、')}` : ''}（原有图片已保留）。`;
+      setMessage(summary);
+      if (failedCount > 0 && failedCount === filesToMerge.length) {
+        jyProgress.fail(progId, {
+          title: isEn ? 'Image Backup Merge Failed' : '图片备份合并失败',
+          detail: failedDetails.slice(0, 2).join('；'),
+        });
+      } else {
+        jyProgress.done(progId, {
+          title: isEn ? 'Image Backup Merged' : '图片备份合并完成',
+          detail: summary,
+        });
+      }
       setPendingFiles([]);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : (isEn ? 'Import failed' : '导入失败'));
+      const errMsg = error instanceof Error ? error.message : (isEn ? 'Import failed' : '导入失败');
+      setMessage(errMsg);
+      jyProgress.fail(progId, { title: isEn ? 'Image Backup Merge Failed' : '图片备份合并失败', detail: errMsg });
     } finally {
       setBusy(false);
     }

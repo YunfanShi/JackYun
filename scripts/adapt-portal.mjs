@@ -142,6 +142,8 @@ for (const [overlayFile, target] of [
   ['desktop-update-showcase.tsx', 'src/components/modules/update-showcase.tsx'],
   ['desktop-help-knowledge.ts', 'src/lib/desktop-help-knowledge.ts'],
   ['desktop-help-center.tsx', 'src/app/(portal)/help/page.tsx'],
+  ['desktop-global-feedback.tsx', 'src/components/ui/desktop-global-feedback.tsx'],
+  ['desktop-topbar-lan-pill.tsx', 'src/components/layout/desktop-topbar-lan-pill.tsx'],
   ['desktop-review-page.tsx', 'src/app/(portal)/review/page.tsx'],
   ['desktop-supabase-server.ts', 'src/lib/supabase/server.ts'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],

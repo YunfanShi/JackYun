@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { getStoredLanguage } from '@/lib/i18n';
+import { jyConfirm } from '@/components/ui/desktop-global-feedback';
 
 const api = '/__desktop/v1/companion-inbox';
 
@@ -209,7 +210,23 @@ export default function DesktopInbox() {
       <input id="companion-pairing-key" readOnly value={key} onFocus={event => event.currentTarget.select()} className="block w-full rounded border border-[var(--card-border)] bg-transparent px-2 py-1 font-mono" />
       <div className="flex gap-4 text-sm">
         <button type="button" onClick={() => { void navigator.clipboard.writeText(key).catch(report); }}>{en ? 'Copy' : '复制'}</button>
-        <button type="button" onClick={() => { if (window.confirm(en ? 'Disconnect all paired Companion installations?' : '要断开所有已配对的 Companion 吗？')) void showKey(true); }}>{en ? 'Reset pairing' : '重置配对'}</button>
+        <button
+          type="button"
+          onClick={async () => {
+            const ok = await jyConfirm({
+              title: en ? 'Reset Companion Pairing?' : '重置 Companion 配对？',
+              description: en
+                ? 'All paired browser extensions will be disconnected and need the new pairing key.'
+                : '将断开所有已配对的 Companion 浏览器扩展，需要重新粘贴新密钥。',
+              confirmLabel: en ? 'Reset Pairing' : '确认重置',
+              cancelLabel: en ? 'Cancel' : '取消',
+              destructive: true,
+            });
+            if (ok) void showKey(true);
+          }}
+        >
+          {en ? 'Reset pairing' : '重置配对'}
+        </button>
         <button type="button" onClick={() => setKey('')}>{en ? 'Hide' : '收起'}</button>
       </div>
     </section>}

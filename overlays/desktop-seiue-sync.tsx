@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { jyConfirm } from '@/components/ui/desktop-global-feedback';
 import { workspaceStorage } from '@/lib/sync/repository';
 import type { LearningTask } from '@/lib/learning/schedule-control';
 import type { SeiueAccountView, SeiueSnapshot } from '@/lib/integrations/seiue';
@@ -632,7 +633,14 @@ export default function SeiueScheduleSync({
 
   async function handleDisconnect() {
     if (!activeAccount) return;
-    if (!window.confirm(`确定要断开「${activeAccount.displayName}」的 SEIUE 同步吗？本地加密 Token 与缓存快照将被立即删除。`)) {
+    const confirmed = await jyConfirm({
+      title: `断开「${activeAccount.displayName}」的 SEIUE 同步？`,
+      description: '本地加密 Token 与缓存快照将被立即删除，课表已同步的历史记录不会丢失。',
+      confirmLabel: '确认断开',
+      cancelLabel: '取消',
+      destructive: true,
+    });
+    if (!confirmed) {
       return;
     }
     setBusy(true);

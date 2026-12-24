@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { captureRepositoryContext, flushLocalWrites, workspaceStorage } from '@/lib/sync/repository';
 import { useLanguage } from '@/components/language-provider';
+import { jyProgress } from '@/components/ui/desktop-global-feedback';
 
 type SqlStats = {
   schemaVersion: number;
@@ -57,17 +58,28 @@ export default function DesktopSqlPanel() {
   async function migrateFromBrowser() {
     setBusy(true);
     setMessage('');
+    const progId = jyProgress.start({
+      title: isEn ? 'Migrating to Local SQLite' : '正在迁移至本地 SQLite',
+      detail: isEn ? 'Flushing workspace writes…' : '正在落盘并校验工作区数据…',
+      percent: 20,
+    });
     try {
       const ctx = await captureRepositoryContext();
       await flushLocalWrites();
       ctx.assertCurrent();
       const raw = workspaceStorage.getItem('jackyun_schedule_control_v1');
       if (!raw) throw new Error(isEn ? 'No local study data yet. Create or import in Schedule first.' : '本机暂无学习数据，请先在日程中创建或导入。');
+      jyProgress.update(progId, { percent: 58, detail: isEn ? 'Writing CUE & review tables…' : '正在写入 CUE 与复习记录表…' });
       const res = await callSql<{ cueCount: number; reviewCount: number }>({ action: 'migrate', raw });
+      jyProgress.update(progId, { percent: 90, detail: isEn ? 'Verifying SQLite integrity…' : '正在校验数据库完整性…' });
       await refresh();
-      setMessage(isEn ? `Migrated ${res.cueCount} CUE(s) and ${res.reviewCount} review log(s).` : `已迁移 ${res.cueCount} 条 CUE 与 ${res.reviewCount} 条复习记录。`);
+      const okMsg = isEn ? `Migrated ${res.cueCount} CUE(s) and ${res.reviewCount} review log(s).` : `已迁移 ${res.cueCount} 条 CUE 与 ${res.reviewCount} 条复习记录。`;
+      setMessage(okMsg);
+      jyProgress.done(progId, { title: isEn ? 'SQLite Migration Complete' : 'SQLite 迁移完成', detail: okMsg });
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : (isEn ? 'Migration failed' : '迁移失败'));
+      const errMsg = err instanceof Error ? err.message : (isEn ? 'Migration failed' : '迁移失败');
+      setMessage(errMsg);
+      jyProgress.fail(progId, { title: isEn ? 'SQLite Migration Failed' : 'SQLite 迁移失败', detail: errMsg, onRetry: () => void migrateFromBrowser() });
     } finally {
       setBusy(false);
     }
@@ -77,8 +89,13 @@ export default function DesktopSqlPanel() {
     if (!stats) return;
     setBusy(true);
     setMessage('');
+    const nextMode = stats.primarySource === 'sqlite-primary' ? 'browser' : 'sqlite-primary';
+    const progId = jyProgress.start({
+      title: nextMode === 'sqlite-primary' ? (isEn ? 'Switching to SQLite Primary' : '切换为 SQLite 主存') : (isEn ? 'Switching to Default Storage' : '切回默认存储'),
+      detail: isEn ? 'Synchronizing latest snapshot…' : '正在同步最新数据快照…',
+      percent: 30,
+    });
     try {
-      const nextMode = stats.primarySource === 'sqlite-primary' ? 'browser' : 'sqlite-primary';
       if (nextMode === 'browser') {
         const latestRaw = await callSql<string | null>({ action: 'export-json' });
         if (latestRaw) {
@@ -88,11 +105,16 @@ export default function DesktopSqlPanel() {
           ctx.assertCurrent();
         }
       }
+      jyProgress.update(progId, { percent: 75, detail: isEn ? 'Updating primary source…' : '正在切换主数据源…' });
       await callSql({ action: 'set-primary', mode: nextMode });
       await refresh();
-      setMessage(nextMode === 'sqlite-primary' ? (isEn ? 'Switched to SQLite primary storage.' : '已切换为本机数据库主存。') : (isEn ? 'Switched back to default storage.' : '已切回默认存储。'));
+      const okMsg = nextMode === 'sqlite-primary' ? (isEn ? 'Switched to SQLite primary storage.' : '已切换为本机数据库主存。') : (isEn ? 'Switched back to default storage.' : '已切回默认存储。');
+      setMessage(okMsg);
+      jyProgress.done(progId, { title: isEn ? 'Primary Storage Updated' : '主数据源已切换', detail: okMsg });
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : (isEn ? 'Switch failed' : '切换失败'));
+      const errMsg = err instanceof Error ? err.message : (isEn ? 'Switch failed' : '切换失败');
+      setMessage(errMsg);
+      jyProgress.fail(progId, { title: isEn ? 'Storage Switch Failed' : '切换主数据源失败', detail: errMsg, onRetry: () => void togglePrimarySource() });
     } finally {
       setBusy(false);
     }
@@ -101,6 +123,11 @@ export default function DesktopSqlPanel() {
   async function exportAiJson() {
     setBusy(true);
     setMessage('');
+    const progId = jyProgress.start({
+      title: isEn ? 'Exporting SQLite JSON' : '正在导出 SQLite JSON',
+      detail: isEn ? 'Reading local learning database…' : '正在读取本地学习数据库…',
+      percent: 35,
+    });
     try {
       const raw = await callSql<string | null>({ action: 'export-json' });
       if (!raw) throw new Error(isEn ? 'No data to export.' : '暂无可导出数据。');
@@ -110,9 +137,13 @@ export default function DesktopSqlPanel() {
       link.download = `jackyun-cues-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      setMessage(isEn ? 'Exported JSON file.' : '已导出标准 JSON 文件。');
+      const okMsg = isEn ? 'Exported JSON file.' : '已导出标准 JSON 文件。';
+      setMessage(okMsg);
+      jyProgress.done(progId, { title: isEn ? 'JSON Exported' : 'JSON 备份已导出', detail: okMsg });
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : (isEn ? 'Export failed' : '导出失败'));
+      const errMsg = err instanceof Error ? err.message : (isEn ? 'Export failed' : '导出失败');
+      setMessage(errMsg);
+      jyProgress.fail(progId, { title: isEn ? 'JSON Export Failed' : '导出失败', detail: errMsg, onRetry: () => void exportAiJson() });
     } finally {
       setBusy(false);
     }
