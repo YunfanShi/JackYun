@@ -270,9 +270,11 @@ http.Server.prototype.emit = function (event, ...args) {
       !reqOrigin &&
       (secFetchSite === 'none' || !secFetchSite) &&
       (!reqReferer || reqReferer.startsWith('chrome-extension://') || reqReferer.startsWith('moz-extension://'));
+    const isValidExtensionOrigin =
+      /^chrome-extension:\/\/[a-p]{32}$/i.test(reqOrigin) ||
+      /^moz-extension:\/\/[0-9a-f-]{36}$/i.test(reqOrigin);
     const allowedBridgeOrigin =
-      reqOrigin.startsWith('chrome-extension://') ||
-      reqOrigin.startsWith('moz-extension://') ||
+      isValidExtensionOrigin ||
       /^https:\/\/[a-z0-9-]+\.seiue\.com$/i.test(reqOrigin) ||
       reqOrigin === `http://${host}` ||
       focusTokenMatches(headerToken) ||
@@ -281,12 +283,19 @@ http.Server.prototype.emit = function (event, ...args) {
       Boolean(
         companionHeader &&
           secFetchSite !== 'cross-site' &&
-          (!reqOrigin ||
-            reqOrigin === `http://${host}` ||
-            reqOrigin.startsWith('chrome-extension://') ||
-            reqOrigin.startsWith('moz-extension://')),
+          (!reqOrigin || reqOrigin === `http://${host}` || isValidExtensionOrigin),
       );
     if (!allowedBridgeOrigin) {
+      deny(response);
+      return true;
+    }
+    if (
+      url.pathname.startsWith('/__desktop/v1/companion/') &&
+      request.method !== 'OPTIONS' &&
+      !companionHeader &&
+      !hasDesktopCookie &&
+      !focusTokenMatches(headerToken)
+    ) {
       deny(response);
       return true;
     }
@@ -302,7 +311,7 @@ http.Server.prototype.emit = function (event, ...args) {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
       };
-      if (reqOrigin.startsWith('chrome-extension://') || reqOrigin.startsWith('moz-extension://')) {
+      if (isValidExtensionOrigin) {
         corsHeaders['Access-Control-Allow-Origin'] = reqOrigin;
         corsHeaders['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
         corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, X-JackYun-Companion';
@@ -372,7 +381,7 @@ http.Server.prototype.emit = function (event, ...args) {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
       };
-      if (reqOrigin.startsWith('chrome-extension://') || reqOrigin.startsWith('moz-extension://')) {
+      if (isValidExtensionOrigin) {
         corsHeaders['Access-Control-Allow-Origin'] = reqOrigin;
         corsHeaders['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
         corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, X-JackYun-Companion';
