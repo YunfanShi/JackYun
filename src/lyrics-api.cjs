@@ -520,23 +520,55 @@ async function fetchJsonWithTimeout(url, headers = {}, options = {}) {
   }
 }
 
+function stripTitleSubtitle(title) {
+  const s = String(title || '').trim();
+  const cleaned = s
+    .replace(/\s*[\(（\[【][^\)）\]】]*[\)）\]】]\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || s;
+}
+
+function extractTitleSubtitle(title) {
+  const m = String(title || '').match(/[\(（\[【]([^\)）\]】]{2,})[\)）\]】]/);
+  return m ? m[1].trim() : '';
+}
+
+function splitArtistTokens(artist) {
+  return String(artist || '')
+    .split(/[\/,&、，]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
 function pickBestNeteaseSong(songs, title, artist, durationSec) {
   if (!Array.isArray(songs) || songs.length === 0) return '';
   const normTitle = String(title || '').trim().toLowerCase();
+  const cleanTitle = stripTitleSubtitle(title).toLowerCase();
+  const subTitle = extractTitleSubtitle(title).toLowerCase();
   const normArtist = String(artist || '').trim().toLowerCase();
-  const artistTokens = normArtist
-    .split(/[\/,&、，]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+  const artistTokens = splitArtistTokens(normArtist).filter((t) => t.length >= 2);
   let bestId = '';
   let bestScore = -Infinity;
   for (const song of songs) {
     if (!song || !song.id) continue;
     let score = 0;
     const sName = String(song.name || '').trim().toLowerCase();
-    const exactTitle = sName === normTitle;
+    const sClean = stripTitleSubtitle(sName).toLowerCase();
+    const aliases = [
+      ...(Array.isArray(song.alia) ? song.alia : []),
+      ...(Array.isArray(song.tns) ? song.tns : []),
+    ].map((a) => String(a || '').trim().toLowerCase());
+    const exactTitle =
+      sName === normTitle ||
+      (cleanTitle && (sName === cleanTitle || sClean === cleanTitle)) ||
+      (subTitle && aliases.some((a) => a === subTitle));
+    const partialTitle =
+      (normTitle && (sName.includes(normTitle) || normTitle.includes(sName))) ||
+      (cleanTitle && (sName.includes(cleanTitle) || cleanTitle.includes(sClean))) ||
+      (subTitle && (sName.includes(subTitle) || aliases.some((a) => a.includes(subTitle))));
     if (exactTitle) score += 60;
-    else if (normTitle && (sName.includes(normTitle) || normTitle.includes(sName))) score += 30;
+    else if (partialTitle) score += 30;
     else continue;
 
     const artists = Array.isArray(song.ar) ? song.ar : Array.isArray(song.artists) ? song.artists : [];
@@ -608,14 +640,27 @@ async function queryNeteaseSongs(query) {
 }
 
 async function searchNeteaseSongId(title, artist, durationSec = 0) {
-  const fullQuery = [title, artist].filter(Boolean).join(' ').trim();
-  if (!fullQuery) return '';
-  let songs = await queryNeteaseSongs(fullQuery);
-  if (songs.length === 0 && title && artist) {
-    // Retry with title only when MediaRemote artist is truncated or multi-artist
-    songs = await queryNeteaseSongs(String(title).trim());
+  const cleanTitle = stripTitleSubtitle(title);
+  const subTitle = extractTitleSubtitle(title);
+  const firstArtist = splitArtistTokens(artist)[0] || '';
+  const queries = Array.from(
+    new Set(
+      [
+        [cleanTitle, firstArtist].filter(Boolean).join(' ').trim(),
+        [title, artist].filter(Boolean).join(' ').trim(),
+        cleanTitle,
+        String(title || '').trim(),
+        subTitle ? [subTitle, firstArtist].filter(Boolean).join(' ').trim() : '',
+        subTitle,
+      ].filter(Boolean),
+    ),
+  );
+  for (const q of queries) {
+    const songs = await queryNeteaseSongs(q);
+    const hit = pickBestNeteaseSong(songs, title, artist, durationSec);
+    if (hit) return hit;
   }
-  return pickBestNeteaseSong(songs, title, artist, durationSec);
+  return '';
 }
 
 async function fetchFromNeteaseApi(songId) {
@@ -662,22 +707,27 @@ function extractLrclibResult(data) {
 
 async function fetchFromLrclib(title, artist, durationSec = 0) {
   if (!title) return null;
-  const lrclibHeaders = { 'Lrclib-Client': 'JackYun-Desktop/0.4.2' };
+  const lrclibHeaders = { 'Lrclib-Client': 'JackYun-Desktop/0.4.6' };
+  const cleanTitle = stripTitleSubtitle(title);
+  const firstArtist = splitArtistTokens(artist)[0] || '';
 
-  // 1. Exact lookup
-  const params = new URLSearchParams({ track_name: title });
-  if (artist) params.set('artist_name', artist);
+  // 1. Exact lookup (try cleaned title + primary artist if parenthesized subtitle exists)
+  const params = new URLSearchParams({ track_name: cleanTitle });
+  if (firstArtist) params.set('artist_name', firstArtist);
   const exact = await fetchJsonWithTimeout(`https://lrclib.net/api/get?${params.toString()}`, lrclibHeaders);
   const exactParsed = extractLrclibResult(exact);
   if (exactParsed?.synced) return exactParsed;
 
-  // 2. Fuzzy search fallback (crucial when MediaRemote truncates multi-artist names like "茶理理 / TetraCalyx / Hanser" -> "茶理理")
-  const searchUrls = [
-    `https://lrclib.net/api/search?track_name=${encodeURIComponent(title)}`,
-    ...(artist ? [`https://lrclib.net/api/search?q=${encodeURIComponent(`${title} ${artist}`)}`] : []),
-  ];
-  const normTitle = String(title).trim().toLowerCase();
-  const normArtist = String(artist || '').trim().toLowerCase();
+  // 2. Fuzzy search fallback (handles multi-artist strings & parenthesized CJK subtitles)
+  const searchUrls = Array.from(
+    new Set([
+      `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}`,
+      ...(firstArtist ? [`https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${firstArtist}`)}`] : []),
+      ...(cleanTitle !== title ? [`https://lrclib.net/api/search?track_name=${encodeURIComponent(title)}`] : []),
+    ]),
+  );
+  const normTitle = cleanTitle.toLowerCase();
+  const artistTokens = splitArtistTokens(String(artist || '').toLowerCase()).filter((t) => t.length >= 2);
   let bestItem = null;
   let bestScore = -Infinity;
 
@@ -690,11 +740,11 @@ async function fetchFromLrclib(title, artist, durationSec = 0) {
       const hasPlain = typeof item.plainLyrics === 'string' && item.plainLyrics.trim().length > 0;
       if (!hasSynced && !hasPlain) continue;
       let score = hasSynced ? 100 : 20;
-      const tName = String(item.trackName || item.name || '').trim().toLowerCase();
+      const tName = stripTitleSubtitle(item.trackName || item.name || '').toLowerCase();
       const aName = String(item.artistName || '').trim().toLowerCase();
       if (tName === normTitle) score += 50;
       else if (tName.includes(normTitle) || normTitle.includes(tName)) score += 20;
-      if (normArtist && aName.includes(normArtist)) score += 30;
+      if (artistTokens.some((tok) => aName.includes(tok))) score += 30;
       if (durationSec > 0 && Number.isFinite(Number(item.duration)) && Number(item.duration) > 0) {
         const diff = Math.abs(Number(item.duration) - durationSec);
         if (diff <= 3) score += 45;
@@ -723,12 +773,17 @@ function putCache(key, entry) {
 async function fetchFromKugouApi(title, artist = '', durationSec = 0) {
   if (!title) return null;
   const durationMs = durationSec > 0 ? Math.round(durationSec * 1000) : '';
+  const cleanTitle = stripTitleSubtitle(title);
+  const subTitle = extractTitleSubtitle(title);
+  const firstArtist = splitArtistTokens(artist)[0] || '';
   // Kugou's lyric search API expects `Artist - Title` (not `Title - Artist`)!
   const keywords = Array.from(
     new Set(
       [
+        firstArtist ? `${firstArtist} - ${cleanTitle}` : '',
         artist ? `${artist} - ${title}` : '',
-        artist ? `${title} ${artist}` : '',
+        cleanTitle,
+        subTitle ? (firstArtist ? `${firstArtist} - ${subTitle}` : subTitle) : '',
         String(title).trim(),
       ].filter(Boolean),
     ),
@@ -746,18 +801,18 @@ async function fetchFromKugouApi(title, artist = '', durationSec = 0) {
   }
   if (candidates.length === 0) return null;
 
-  const normTitle = String(title).trim().toLowerCase();
-  const normArtist = String(artist || '').trim().toLowerCase();
+  const normTitle = cleanTitle.toLowerCase();
+  const artistTokens = splitArtistTokens(String(artist || '').toLowerCase()).filter((t) => t.length >= 2);
   let best = candidates[0];
   let bestScore = -Infinity;
   for (const cand of candidates.slice(0, 6)) {
     if (!cand?.id || !cand?.accesskey) continue;
     let score = Number(cand.score) || 0;
-    const sName = String(cand.song || '').trim().toLowerCase();
+    const sName = stripTitleSubtitle(cand.song || '').toLowerCase();
     const aName = String(cand.singer || '').trim().toLowerCase();
     if (sName === normTitle) score += 50;
     else if (sName.includes(normTitle) || normTitle.includes(sName)) score += 20;
-    if (normArtist && aName.includes(normArtist)) score += 30;
+    if (artistTokens.some((tok) => aName.includes(tok))) score += 30;
     if (durationSec > 0 && Number(cand.duration) > 0) {
       const diff = Math.abs(Number(cand.duration) / 1000 - durationSec);
       if (diff <= 2.5) score += 45;
