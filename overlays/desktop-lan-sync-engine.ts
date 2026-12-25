@@ -17,6 +17,152 @@ export interface LanUploadProgress {
 
 const OUTBOX_KEY = 'jackyun_lan_outbox_v1';
 const SCHEDULE_KEY = 'jackyun_schedule_control_v1';
+const MOBILE_CACHE_KEY = 'jackyun_lan_mobile_cache_v1';
+
+export type LanLinkQuality = 'fast' | 'weak' | 'offline';
+
+export interface LanLinkState {
+  quality: LanLinkQuality;
+  online: boolean;
+  latencyMs: number | null;
+  reconnectAttempt: number;
+  nextRetrySec: number;
+  sessionExpired?: boolean;
+}
+
+export interface LanMobileSnapshot {
+  tasks: unknown[];
+  courses: unknown[];
+  dueCues: unknown[];
+  savedAt: number;
+}
+
+export function saveLanMobileSnapshot(snap: Omit<LanMobileSnapshot, 'savedAt'>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(MOBILE_CACHE_KEY, JSON.stringify({ ...snap, savedAt: Date.now() }));
+  } catch {}
+}
+
+export function readLanMobileSnapshot(): LanMobileSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(MOBILE_CACHE_KEY) || 'null') as Partial<LanMobileSnapshot> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+      courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+      dueCues: Array.isArray(parsed.dueCues) ? parsed.dueCues : [],
+      savedAt: Number(parsed.savedAt || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function createLanResilienceProbe(onChange: (state: LanLinkState) => void, onRecovered?: () => void) {
+  let stopped = false;
+  let timer: number | null = null;
+  let countdownTimer: number | null = null;
+  let consecutiveFails = 0;
+  let wasOffline = false;
+  let currentQuality: LanLinkQuality = 'fast';
+
+  const clearTimers = () => {
+    if (timer !== null) { window.clearTimeout(timer); timer = null; }
+    if (countdownTimer !== null) { window.clearInterval(countdownTimer); countdownTimer = null; }
+  };
+
+  const scheduleNext = (delayMs: number, retryAttempt: number) => {
+    clearTimers();
+    if (stopped) return;
+    if (retryAttempt > 0) {
+      let leftSec = Math.max(1, Math.ceil(delayMs / 1000));
+      onChange({ quality: 'offline', online: false, latencyMs: null, reconnectAttempt: retryAttempt, nextRetrySec: leftSec });
+      countdownTimer = window.setInterval(() => {
+        leftSec = Math.max(0, leftSec - 1);
+        onChange({ quality: 'offline', online: false, latencyMs: null, reconnectAttempt: retryAttempt, nextRetrySec: leftSec });
+      }, 1000);
+    }
+    timer = window.setTimeout(() => {
+      if (!document.hidden || retryAttempt > 0) void probeNow();
+      else scheduleNext(12_000, 0);
+    }, delayMs);
+  };
+
+  const probeNow = async () => {
+    if (stopped) return;
+    clearTimers();
+    const timeoutMs = currentQuality === 'weak' || consecutiveFails > 0 ? 7500 : 4000;
+    const t0 = performance.now();
+    let ok = false;
+    let latency = 0;
+
+    try {
+      const res = await fetchWithTimeout('/__lan_ping', timeoutMs);
+      if (res.ok) {
+        ok = true;
+        latency = Math.max(1, Math.round(performance.now() - t0));
+      }
+    } catch {
+      try {
+        const res2 = await fetchWithTimeout('/api/health', timeoutMs);
+        if (res2.ok) {
+          ok = true;
+          latency = Math.max(1, Math.round(performance.now() - t0));
+        }
+      } catch {}
+    }
+
+    if (stopped) return;
+    if (ok) {
+      const navConn = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
+      const slowRadio = navConn?.effectiveType === '2g' || navConn?.effectiveType === 'slow-2g' || navConn?.effectiveType === '3g';
+      const quality: LanLinkQuality = latency >= 220 || slowRadio ? 'weak' : 'fast';
+      currentQuality = quality;
+      const recovered = wasOffline;
+      wasOffline = false;
+      consecutiveFails = 0;
+      onChange({ quality, online: true, latencyMs: latency, reconnectAttempt: 0, nextRetrySec: 0 });
+      if (recovered) onRecovered?.();
+      scheduleNext(quality === 'weak' ? 14_000 : 8_000, 0);
+    } else {
+      consecutiveFails += 1;
+      wasOffline = true;
+      currentQuality = 'offline';
+      const backoffSec = Math.min(15, 2 * Math.pow(2, Math.min(3, consecutiveFails - 1)));
+      scheduleNext(backoffSec * 1000, consecutiveFails);
+    }
+  };
+
+  const onOnline = () => void probeNow();
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') void probeNow();
+  };
+  window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onVisible);
+  void probeNow();
+
+  return {
+    triggerNow: () => void probeNow(),
+    stop: () => {
+      stopped = true;
+      clearTimers();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    },
+  };
+}
 
 export function isRemoteLanOrigin(): boolean {
   if (typeof window === 'undefined') return false;

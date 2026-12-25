@@ -3,11 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  createLanResilienceProbe,
   flushLanOutbox,
   getLanOutbox,
   hydrateLanWorkspaceNow,
   lanSqlMutate,
+  readLanMobileSnapshot,
+  saveLanMobileSnapshot,
   uploadFileToMacLan,
+  type LanLinkQuality,
   type LanUploadProgress,
 } from '@/lib/desktop-lan-sync-engine';
 
@@ -94,7 +98,11 @@ export default function JackYunMobileAppPage() {
   const [deviceLabel, setDeviceLabel] = useState<string>('Mobile');
   const [isLanClient, setIsLanClient] = useState<boolean>(false);
   const [online, setOnline] = useState<boolean>(true);
+  const [linkQuality, setLinkQuality] = useState<LanLinkQuality>('fast');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
+  const [nextRetrySec, setNextRetrySec] = useState<number>(0);
+  const probeRef = useRef<{ triggerNow: () => void; stop: () => void } | null>(null);
 
   // Today Tab
   const [tasks, setTasks] = useState<MobileTask[]>([]);
@@ -162,55 +170,47 @@ export default function JackYunMobileAppPage() {
   }, []);
 
   const checkConnectivity = useCallback(async () => {
-    const t0 = performance.now();
-    try {
-      const res = await fetch('/__lan_ping', { cache: 'no-store' });
-      if (res.ok) {
-        setOnline(true);
-        setLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
-        if (getLanOutbox().length > 0) {
-          const fl = await flushLanOutbox();
-          setOutboxCount(fl.remaining);
-          if (fl.flushed > 0) showNotice(`已自动补传 ${fl.flushed} 项离线操作`);
-        }
-        return;
-      }
-    } catch {}
-    try {
-      const res2 = await fetch('/api/health', { cache: 'no-store' });
-      setOnline(res2.ok);
-      setLatencyMs(res2.ok ? Math.max(1, Math.round(performance.now() - t0)) : null);
-    } catch {
-      setOnline(false);
-      setLatencyMs(null);
-    }
+    probeRef.current?.triggerNow();
   }, []);
 
   const loadTodayData = useCallback(async () => {
-    setLoadingToday(true);
+    // Load offline read-through cache immediately so UI never flashes blank on weak networks
+    const cached = readLanMobileSnapshot();
+    if (cached && tasks.length === 0 && cached.tasks.length > 0) {
+      setTasks(cached.tasks as MobileTask[]);
+      setCourses(cached.courses as MobileCourse[]);
+      setDueCues(cached.dueCues as MobileCue[]);
+      setLoadingToday(false);
+    } else {
+      setLoadingToday(true);
+    }
     try {
       const today = todayYmd();
       const [planner, cueRes] = await Promise.all([
         sqlPost<{ tasks?: MobileTask[]; timetable?: { courses?: MobileCourse[] } }>({
           action: 'task-planner-state',
           date: today,
-        }).catch(() => ({ tasks: [], timetable: { courses: [] } })),
+        }),
         sqlPost<{ items?: MobileCue[]; cues?: MobileCue[] }>({
           action: 'query',
           dueOnly: true,
           today,
           limit: 60,
-        }).catch(() => ({ items: [] as MobileCue[], cues: [] as MobileCue[] })),
+        }),
       ]);
-      const tList = Array.isArray(planner?.tasks) ? planner.tasks : [];
-      setTasks(tList.filter((t) => t.status !== 'cancelled'));
-      setCourses(Array.isArray(planner?.timetable?.courses) ? planner.timetable!.courses! : []);
+      const tList = (Array.isArray(planner?.tasks) ? planner.tasks : []).filter((t) => t.status !== 'cancelled');
+      const courseList = Array.isArray(planner?.timetable?.courses) ? planner.timetable!.courses! : [];
       const cList = Array.isArray(cueRes?.items) ? cueRes.items : Array.isArray(cueRes?.cues) ? cueRes.cues : [];
+      setTasks(tList);
+      setCourses(courseList);
       setDueCues(cList);
+      saveLanMobileSnapshot({ tasks: tList, courses: courseList, dueCues: cList });
+    } catch {
+      // Keep offline cached data visible when network is down
     } finally {
       setLoadingToday(false);
     }
-  }, []);
+  }, [tasks.length]);
 
   const loadAiAndMusic = useCallback(async () => {
     try {
@@ -301,7 +301,24 @@ export default function JackYunMobileAppPage() {
     };
     window.addEventListener('jackyun-lan-outbox-changed', onOutbox);
     window.addEventListener('online', onOnline);
-    void checkConnectivity();
+    const probe = createLanResilienceProbe(
+      (st) => {
+        setOnline(st.online);
+        setLinkQuality(st.quality);
+        setLatencyMs(st.latencyMs);
+        setReconnectAttempt(st.reconnectAttempt);
+        setNextRetrySec(st.nextRetrySec);
+      },
+      () => {
+        showNotice('已自动重连 Mac 本地服务器');
+        void flushLanOutbox().then((fl) => {
+          setOutboxCount(fl.remaining);
+          if (fl.flushed > 0) showNotice(`重连成功，已补传 ${fl.flushed} 项离线操作`);
+        });
+        void loadTodayData();
+      },
+    );
+    probeRef.current = probe;
     void hydrateLanWorkspaceNow((stage, detail) => {
       if (stage === 'connecting' || stage === 'syncing') setSyncStageText(detail || '正在同步…');
       else setSyncStageText('');
@@ -321,11 +338,9 @@ export default function JackYunMobileAppPage() {
         }
       } catch {}
     })();
-    const pingTimer = window.setInterval(() => {
-      if (!document.hidden) void checkConnectivity();
-    }, 8000);
     return () => {
-      window.clearInterval(pingTimer);
+      probe.stop();
+      probeRef.current = null;
       window.removeEventListener('jackyun-lan-outbox-changed', onOutbox);
       window.removeEventListener('online', onOnline);
     };
@@ -570,18 +585,42 @@ export default function JackYunMobileAppPage() {
         onChange={(e) => void handleStreamingUpload(e.target.files?.[0] || null)}
       />
 
-      {/* Smart Data Wait / Offline Queue Status Pill */}
-      {(syncStageText || outboxCount > 0) && (
-        <div className="fixed left-1/2 top-4 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#1a1b24]/92 px-3.5 py-1.5 text-[12px] font-medium text-white/90 shadow-xl backdrop-blur-2xl">
-          <span className={`h-2 w-2 rounded-full ${outboxCount > 0 ? 'bg-amber-400' : 'animate-pulse bg-blue-400'}`} />
-          <span>{syncStageText || `待补传 ${outboxCount} 项操作 · 恢复网络自动同步`}</span>
-          {outboxCount > 0 && (
+      {/* Smart Data Wait / Reconnect / Weak-Network / Offline Queue Status Pill */}
+      {(syncStageText || !online || linkQuality === 'weak' || outboxCount > 0) && (
+        <div className="fixed left-1/2 top-4 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full bg-[#1a1b24]/95 px-3.5 py-1.5 text-[12px] font-medium text-white/90 shadow-2xl backdrop-blur-2xl">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              !online
+                ? 'animate-ping bg-rose-400'
+                : linkQuality === 'weak' || outboxCount > 0
+                  ? 'bg-amber-400'
+                  : 'animate-pulse bg-blue-400'
+            }`}
+          />
+          <span className="truncate">
+            {!online
+              ? `连接断开 · 第 ${Math.max(1, reconnectAttempt)} 次重连 (${nextRetrySec}s)…`
+              : syncStageText
+                ? syncStageText
+                : outboxCount > 0
+                  ? `待补传 ${outboxCount} 项操作 · 自动同步中`
+                  : `弱网保护中 · ${latencyMs ?? '--'}ms`}
+          </span>
+          {(!online || outboxCount > 0) && (
             <button
               type="button"
-              onClick={() => void flushLanOutbox().then((fl) => { setOutboxCount(fl.remaining); if (fl.flushed > 0) showNotice(`已补传 ${fl.flushed} 项`); })}
-              className="rounded-full bg-white/15 px-2 py-0.5 text-[10.5px] font-semibold text-white"
+              onClick={() => {
+                probeRef.current?.triggerNow();
+                if (outboxCount > 0) {
+                  void flushLanOutbox().then((fl) => {
+                    setOutboxCount(fl.remaining);
+                    if (fl.flushed > 0) showNotice(`已补传 ${fl.flushed} 项`);
+                  });
+                }
+              }}
+              className="shrink-0 rounded-full bg-white/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-white active:scale-95"
             >
-              重试
+              {!online ? '立即重连' : '重试'}
             </button>
           )}
         </div>
@@ -616,7 +655,11 @@ export default function JackYunMobileAppPage() {
             }}
             className="mb-1 flex items-center gap-1.5 rounded-full bg-[#1c1c21] px-3 py-1.5 text-[12px] font-medium text-white/80 transition-transform active:scale-95"
           >
-            <span className={`h-2 w-2 rounded-full ${online ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+            <span
+              className={`h-2 w-2 rounded-full ${
+                !online ? 'bg-rose-400' : linkQuality === 'weak' ? 'bg-amber-400' : 'bg-emerald-400'
+              }`}
+            />
             <span>{isLanClient ? hostName : '已就绪'}</span>
             {online && latencyMs !== null && <span className="font-mono text-[11px] text-white/40">{latencyMs}ms</span>}
           </button>

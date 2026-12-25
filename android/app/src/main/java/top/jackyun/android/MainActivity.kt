@@ -477,10 +477,29 @@ class MainActivity : AppCompatActivity() {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    runOnUiThread {
-                        val current = webView.url.orEmpty()
-                        if (current.startsWith(offlineFallbackUrl)) {
-                            loadPortalUrl(resolveTargetUrl())
+                    val configured = prefs.getString(KEY_SERVER_URL, "").orEmpty()
+                    val isLanConfigured = configured.contains(":45820")
+                    if (isLanConfigured) {
+                        // Wi-Fi <-> Personal Hotspot switch: re-probe Mac LAN IP and auto-reconnect
+                        probeHotspotLanHosts {
+                            val current = webView.url.orEmpty()
+                            if (current.startsWith(offlineFallbackUrl)) {
+                                val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull() }
+                                val landing = if (currentDeviceClass() == "phone") "/m" else "/dashboard"
+                                if (found != null) {
+                                    prefs.edit().putString(KEY_SERVER_URL, "$found$landing").apply()
+                                    loadPortalUrl("$found$landing")
+                                } else {
+                                    loadPortalUrl(resolveTargetUrl())
+                                }
+                            }
+                        }
+                    } else {
+                        runOnUiThread {
+                            val current = webView.url.orEmpty()
+                            if (current.startsWith(offlineFallbackUrl)) {
+                                loadPortalUrl(resolveTargetUrl())
+                            }
                         }
                     }
                 }
@@ -1758,6 +1777,31 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun reloadPortal() {
             runOnUiThread { loadPortalUrl(resolveTargetUrl()) }
+        }
+
+        @JavascriptInterface
+        fun isMacLanMode(): Boolean {
+            val configured = prefs.getString(KEY_SERVER_URL, "").orEmpty()
+            return configured.contains(":45820")
+        }
+
+        @JavascriptInterface
+        fun probeAndConnectMacLan() {
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, "正在探测局域网 / 个人热点 Mac 本地服务器…", Toast.LENGTH_SHORT).show()
+            }
+            probeHotspotLanHosts {
+                val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull() }
+                val landing = if (currentDeviceClass() == "phone") "/m" else "/dashboard"
+                if (found != null) {
+                    prefs.edit().putString(KEY_SERVER_URL, "$found$landing").apply()
+                    loadPortalUrl("$found$landing")
+                    Toast.makeText(this@MainActivity, "已连入 Mac 本地服务器：$found", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "未自动发现 Mac，可打开 Mac 互联中心手动填入地址", Toast.LENGTH_LONG).show()
+                    showMacConnectHubDialog()
+                }
+            }
         }
 
         @JavascriptInterface
