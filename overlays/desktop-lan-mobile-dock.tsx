@@ -137,13 +137,13 @@ export default function DesktopLanMobileDock() {
     reportLanActivity(label, pathname);
   }, [pathname, lanInfo?.isLanClient, reportLanActivity]);
 
-  // Ensure bottom clearance on compact screens or LAN tablets so floating dock never overlaps content
+  // Show bottom mobile dock only on compact screens (< 1024px), never on wide desktop monitors with sidebar
   // Hide on /m since /m provides its own dedicated commercial native 5-tab mobile bar
   const shouldShowDock =
     mounted &&
     !pathname.startsWith('/float/') &&
     !pathname.startsWith('/m') &&
-    (Boolean(lanInfo?.isLanClient) || isCompactViewport);
+    isCompactViewport;
 
   useEffect(() => {
     if (!shouldShowDock) return;

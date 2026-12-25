@@ -239,11 +239,17 @@ if (!rootLayout.includes('<DesktopBootSplash />')) {
   }
 }
 const defaultThemeAnchor = "var s=localStorage.getItem('jackyun_theme'),t=s==='gray'||s==='dark'?s:'light'";
+const cryptoPolyfillSnippet = "if(typeof crypto!=='undefined'&&typeof crypto.randomUUID!=='function'&&typeof crypto.getRandomValues==='function'){crypto.randomUUID=function(){var b=new Uint8Array(16);crypto.getRandomValues(b);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;var h='';for(var i=0;i<16;i++)h+=(b[i]<16?'0':'')+b[i].toString(16);return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};}";
 if (rootLayout.includes(defaultThemeAnchor)) {
   rootLayout = rootLayout.replace(
     defaultThemeAnchor,
-    "var s=localStorage.getItem('jackyun_theme'),t=s==='light'||s==='gray'||s==='dark'?s:'dark'",
+    `${cryptoPolyfillSnippet}var s=localStorage.getItem('jackyun_theme'),t=s==='light'||s==='gray'||s==='dark'?s:'dark'`,
   );
+} else if (!rootLayout.includes('crypto.randomUUID=function()')) {
+  const alreadyDarkAnchor = "var s=localStorage.getItem('jackyun_theme'),t=s==='light'||s==='gray'||s==='dark'?s:'dark'";
+  if (rootLayout.includes(alreadyDarkAnchor)) {
+    rootLayout = rootLayout.replace(alreadyDarkAnchor, `${cryptoPolyfillSnippet}${alreadyDarkAnchor}`);
+  }
 }
 await writeFile(rootLayoutPath, rootLayout);
 
