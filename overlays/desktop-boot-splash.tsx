@@ -10,6 +10,9 @@ export default function DesktopBootSplash() {
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     const url = new URL(window.location.href);
+    // Never block remote LAN browsers or /m mobile app with a Mac desktop boot splash
+    const isLocalDesktop = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+    if (!isLocalDesktop || url.pathname.startsWith('/m')) return;
     const forcedByBoot = url.searchParams.get('jy_boot') === '1';
     if (forcedByBoot) {
       url.searchParams.delete('jy_boot');

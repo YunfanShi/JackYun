@@ -565,6 +565,10 @@ function createLanHostGateway({
             '',
           ) || '/';
         }
+        // Prevent mobile/desktop browsers from caching stale HTML that points to old Next.js chunk hashes
+        if (String(resHeaders['content-type'] || '').includes('text/html')) {
+          resHeaders['cache-control'] = 'no-store, no-cache, must-revalidate';
+        }
         response.writeHead(upstreamRes.statusCode || 200, resHeaders);
         upstreamRes.pipe(response);
       },

@@ -204,7 +204,8 @@ export default function DesktopOnboardingWizard() {
 
   const fetchStatus = useCallback(async (forceOpen = false) => {
     if (typeof window === 'undefined') return;
-    if (window.location.pathname.startsWith('/float/')) return;
+    const isLocalDesktop = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+    if (!forceOpen && (window.location.pathname.startsWith('/float/') || window.location.pathname.startsWith('/m') || !isLocalDesktop)) return;
     setLoading(true);
     try {
       const res = await fetch('/__desktop/v1/onboarding/status', {
