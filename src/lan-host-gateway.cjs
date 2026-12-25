@@ -246,9 +246,26 @@ function createLanHostGateway({
   let lastIpSignature = '';
   const sessions = new Map(); // sessionId -> { id, ip, ua, createdAt, lastSeenAt }
   const recentActivities = []; // Ring buffer (max 16) of live LAN mobile/tablet actions
+  const relayItems = []; // Ring buffer (max 12) for cross-device clipboard, links & Handoff
+  const recentUploads = []; // Ring buffer (max 12) for streamed LAN file transfers
   const loginFailures = new Map(); // ip -> { count, lockedUntil }
   const MAX_PIN_FAILURES = 5;
   const PIN_LOCKOUT_MS = 60_000;
+  const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MB streaming upload cap
+
+  function getLanUploadsDir() {
+    const pathMod = require('node:path');
+    const fs = require('node:fs');
+    const dir = pathMod.join(os.homedir(), 'Downloads', 'JackYun-LAN');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  function sanitizeUploadName(rawName) {
+    const pathMod = require('node:path');
+    const base = pathMod.basename(String(rawName || 'file.bin')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim();
+    return (base || `upload-${Date.now()}.bin`).slice(0, 120);
+  }
 
   function recordLanActivity({ device = '移动端', ip = '', action = '', detail = '' }) {
     const cleanAction = String(action || '').trim().slice(0, 80);
@@ -469,6 +486,8 @@ function createLanHostGateway({
       clients,
       lastActivity: recentActivities[0] || null,
       recentActivities: recentActivities.slice(0, 10),
+      relayItems: relayItems.slice(0, 8),
+      recentUploads: recentUploads.slice(0, 8),
     };
   }
 
@@ -801,6 +820,126 @@ function createLanHostGateway({
         response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         response.end(JSON.stringify({ ok: false }));
       }
+      return;
+    }
+
+    // Cross-device Clipboard / Link / Handoff Relay
+    if (pathname === '/__lan_relay') {
+      if (request.method === 'GET') {
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, items: relayItems.slice(0, 10) }));
+        return;
+      }
+      if (request.method === 'POST') {
+        try {
+          const raw = await readSmallBody(request, 64 * 1024);
+          const body = JSON.parse(raw || '{}');
+          const content = String(body.content || '').trim().slice(0, 12000);
+          if (!content) {
+            response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(JSON.stringify({ ok: false, error: '内容不能为空' }));
+            return;
+          }
+          const kind = body.kind === 'url' || body.kind === 'handoff' ? body.kind : 'text';
+          const device = summarizeUserAgent(sess.ua);
+          const item = {
+            id: `rel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            ts: Date.now(),
+            device,
+            kind,
+            content,
+          };
+          relayItems.unshift(item);
+          if (relayItems.length > 12) relayItems.length = 12;
+          recordLanActivity({
+            device,
+            ip: sess.ip,
+            action: kind === 'handoff' ? '接力页面到 Mac' : '发送剪贴板内容',
+            detail: content.slice(0, 48),
+          });
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: true, item }));
+        } catch {
+          response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '解析失败' }));
+        }
+        return;
+      }
+    }
+
+    // Streaming LAN File Upload (up to 64 MB -> ~/Downloads/JackYun-LAN/)
+    if (pathname === '/__lan_upload' && request.method === 'POST') {
+      const contentLen = Number(request.headers['content-length'] || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_UPLOAD_BYTES) {
+        response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: '单文件最大支持 64 MB' }));
+        return;
+      }
+      const fs = require('node:fs');
+      const pathMod = require('node:path');
+      const rawName = decodeURIComponent(String(request.headers['x-file-name'] || parsedUrl.searchParams.get('name') || 'upload.bin'));
+      const safeName = sanitizeUploadName(rawName);
+      const dir = getLanUploadsDir();
+      const targetName = `${Date.now().toString(36)}-${safeName}`;
+      const targetPath = pathMod.join(dir, targetName);
+      const device = summarizeUserAgent(sess.ua);
+      let receivedBytes = 0;
+      let aborted = false;
+
+      const out = fs.createWriteStream(targetPath);
+      request.on('data', (chunk) => {
+        receivedBytes += chunk.length;
+        if (receivedBytes > MAX_UPLOAD_BYTES && !aborted) {
+          aborted = true;
+          out.destroy();
+          try { fs.unlinkSync(targetPath); } catch {}
+          if (!response.headersSent) {
+            response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(JSON.stringify({ ok: false, error: '文件超出 64 MB 限制' }));
+          }
+          request.destroy();
+        }
+      });
+      request.pipe(out);
+      out.on('finish', () => {
+        if (aborted) return;
+        const entry = {
+          id: `up-${Date.now().toString(36)}`,
+          ts: Date.now(),
+          device,
+          name: safeName,
+          savedName: targetName,
+          savedPath: targetPath,
+          sizeBytes: receivedBytes,
+        };
+        recentUploads.unshift(entry);
+        if (recentUploads.length > 12) recentUploads.length = 12;
+        recordLanActivity({
+          device,
+          ip: sess.ip,
+          action: '快传文件到 Mac',
+          detail: `${safeName} (${(receivedBytes / 1024 / 1024).toFixed(2)} MB)`,
+        });
+        if (!response.headersSent) {
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: true, file: entry }));
+        }
+      });
+      out.on('error', () => {
+        if (aborted) return;
+        aborted = true;
+        try { fs.unlinkSync(targetPath); } catch {}
+        if (!response.headersSent) {
+          response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '写入文件失败' }));
+        }
+      });
+      return;
+    }
+
+    if (pathname === '/__lan_uploads' && request.method === 'GET') {
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: true, files: recentUploads.slice(0, 12) }));
       return;
     }
 

@@ -36,6 +36,8 @@ interface LanHostStatus {
   clientCount?: number;
   lastActivity?: LanActivityItem | null;
   recentActivities?: LanActivityItem[];
+  relayItems?: Array<{ id: string; ts: number; device: string; kind: string; content: string }>;
+  recentUploads?: Array<{ id: string; ts: number; device: string; name: string; sizeBytes: number }>;
 }
 
 export default function DesktopQuickLanPill() {
@@ -278,6 +280,43 @@ export default function DesktopQuickLanPill() {
                   断开设备
                 </button>
               </div>
+              {Array.isArray(status?.relayItems) && status.relayItems.length > 0 && (
+                <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.03] p-2">
+                  <div className="mb-1 text-[10px] font-semibold text-[var(--muted-foreground)]">收到的剪贴板 / 接力</div>
+                  <div className="space-y-1">
+                    {status.relayItems.slice(0, 3).map((rel) => (
+                      <div key={rel.id} className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="min-w-0 truncate text-[var(--foreground)]">{rel.content}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(rel.content);
+                            jyToast('已复制到 Mac 剪贴板');
+                          }}
+                          className="shrink-0 text-[10px] font-medium text-blue-400 hover:underline"
+                        >
+                          复制
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {Array.isArray(status?.recentUploads) && status.recentUploads.length > 0 && (
+                <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.03] p-2">
+                  <div className="mb-1 text-[10px] font-semibold text-[var(--muted-foreground)]">收到的快传文件（~/Downloads/JackYun-LAN）</div>
+                  <div className="space-y-1">
+                    {status.recentUploads.slice(0, 3).map((u) => (
+                      <div key={u.id} className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="min-w-0 truncate text-[var(--foreground)]">{u.name}</span>
+                        <span className="shrink-0 font-mono text-[9.5px] text-[var(--muted-foreground)]">
+                          {(u.sizeBytes / 1024 / 1024).toFixed(2)} MB
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {recentActivities.length > 0 && (
                 <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.03] p-2">
                   <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[var(--muted-foreground)]">

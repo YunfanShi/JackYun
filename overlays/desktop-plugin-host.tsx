@@ -9,6 +9,7 @@ import DesktopAiEverywhere from '@/components/ai/desktop-ai-everywhere';
 import DesktopGlobalFeedbackHost, { jyProgress } from '@/components/ui/desktop-global-feedback';
 import DesktopQuickLanPill from '@/components/layout/desktop-topbar-lan-pill';
 import DesktopLanMobileDock from '@/components/layout/desktop-lan-mobile-dock';
+import { flushLanOutbox, hydrateLanWorkspaceNow, isRemoteLanOrigin } from '@/lib/desktop-lan-sync-engine';
 
 export const PLUGINS_CHANGED_EVENT = 'jackyun-plugins-changed';
 export const OPEN_PLUGIN_LAUNCHER_EVENT = 'jackyun-open-plugin-launcher';
@@ -68,31 +69,28 @@ export default function DesktopPluginHost() {
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     void loadPlugins();
-    // On remote LAN browsers (different origin from 127.0.0.1), hydrate browser localStorage from Mac's SQLite
-    // so Schedule, CUE Review, Dashboard, and Quiz immediately have 100% of Mac's learning data.
-    if (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost') {
-      void (async () => {
-        try {
-          const res = await fetch('/__desktop/v1/sql', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'export-json' }),
-          });
-          if (!res.ok) return;
-          const j = (await res.json()) as { result?: string | null };
-          if (typeof j?.result === 'string' && j.result.length > 20) {
-            const key = 'jackyun_schedule_control_v1';
-            const prev = window.localStorage.getItem(key);
-            if (prev !== j.result) {
-              window.localStorage.setItem(key, j.result);
-              window.dispatchEvent(new StorageEvent('storage', { key, newValue: j.result }));
-            }
-          }
-        } catch {
-          // Quiet
+    // On remote LAN browsers, show a clean waiting-for-data indicator while hydrating Mac SQLite + live timetable,
+    // and auto-flush any queued offline mutations when connectivity returns.
+    if (isRemoteLanOrigin()) {
+      const pid = jyProgress.start({ title: '正在从 Mac 同步课表与错题…', percent: 40 });
+      void hydrateLanWorkspaceNow((stage, detail) => {
+        if (stage === 'syncing') jyProgress.update(pid, { detail, percent: 75 });
+      }).then((res) => {
+        if (res.ok) {
+          jyProgress.done(pid, { title: '已与 Mac 同步完成', detail: `${res.courseCount} 门课 · ${res.cueCount} 张错题` });
+        } else {
+          jyProgress.done(pid, { title: '离线缓存模式', detail: '已启用离线队列，联网后自动补传' });
         }
-      })();
+      });
+      const onOnline = () => void flushLanOutbox();
+      window.addEventListener('online', onOnline);
+      window.addEventListener('focus', onOnline);
+      return () => {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('focus', onOnline);
+      };
     }
+    return undefined;
   }, [loadPlugins]);
 
   // Silent automatic update check on app launch (once per session, respects user toggle)

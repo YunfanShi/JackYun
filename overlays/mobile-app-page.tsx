@@ -2,6 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import {
+  flushLanOutbox,
+  getLanOutbox,
+  hydrateLanWorkspaceNow,
+  lanSqlMutate,
+  uploadFileToMacLan,
+  type LanUploadProgress,
+} from '@/lib/desktop-lan-sync-engine';
 
 type MobileTab = 'today' | 'cue' | 'ai' | 'focus' | 'more';
 
@@ -127,8 +135,15 @@ export default function JackYunMobileAppPage() {
   const [focusTask, setFocusTask] = useState<MobileTask | null>(null);
   const [musicTrack, setMusicTrack] = useState<{ title?: string; artist?: string; playing?: boolean } | null>(null);
 
-  // Trash
+  // Trash & Transfer Hub
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [outboxCount, setOutboxCount] = useState<number>(0);
+  const [syncStageText, setSyncStageText] = useState<string>('');
+  const [relayText, setRelayText] = useState<string>('');
+  const [relayItems, setRelayItems] = useState<Array<{ id: string; device: string; kind: string; content: string; ts: number }>>([]);
+  const [uploadState, setUploadState] = useState<{ fileName: string; progress: LanUploadProgress } | null>(null);
+  const uploadAbortRef = useRef<(() => void) | null>(null);
+  const fileTransferRef = useRef<HTMLInputElement | null>(null);
 
   const showNotice = useCallback((msg: string) => {
     setToast(msg);
@@ -153,6 +168,11 @@ export default function JackYunMobileAppPage() {
       if (res.ok) {
         setOnline(true);
         setLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
+        if (getLanOutbox().length > 0) {
+          const fl = await flushLanOutbox();
+          setOutboxCount(fl.remaining);
+          if (fl.flushed > 0) showNotice(`已自动补传 ${fl.flushed} 项离线操作`);
+        }
         return;
       }
     } catch {}
@@ -223,10 +243,69 @@ export default function JackYunMobileAppPage() {
     } catch {
       setTrashItems([]);
     }
+    try {
+      const r = await fetch('/__lan_relay', { cache: 'no-store' });
+      if (r.ok) {
+        const j = await r.json();
+        setRelayItems(Array.isArray(j?.items) ? j.items : []);
+      }
+    } catch {}
   }, []);
 
+  const sendRelayClip = async () => {
+    const content = relayText.trim();
+    if (!content) return;
+    try {
+      const kind = /^https?:\/\//i.test(content) ? 'url' : 'text';
+      const res = await fetch('/__lan_relay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, content }),
+      });
+      if (res.ok) {
+        setRelayText('');
+        showNotice('已发送到 Mac 剪贴板接力');
+        void loadTrash();
+      }
+    } catch {
+      showNotice('发送失败，请检查连接');
+    }
+  };
+
+  const handleStreamingUpload = async (file: File | null) => {
+    if (!file) return;
+    const { promise, abort } = uploadFileToMacLan(file, (p) => {
+      setUploadState({ fileName: file.name, progress: p });
+    });
+    uploadAbortRef.current = abort;
+    const res = await promise;
+    uploadAbortRef.current = null;
+    window.setTimeout(() => setUploadState(null), 900);
+    if (fileTransferRef.current) fileTransferRef.current.value = '';
+    if (res.ok) showNotice(`已快传到 Mac 下载目录：${file.name}`);
+    else showNotice(res.error || '文件传输失败');
+  };
+
   useEffect(() => {
+    setOutboxCount(getLanOutbox().length);
+    const onOutbox = (e: Event) => {
+      const ce = e as CustomEvent<{ count?: number }>;
+      setOutboxCount(typeof ce.detail?.count === 'number' ? ce.detail.count : getLanOutbox().length);
+    };
+    const onOnline = () => {
+      void checkConnectivity();
+      void flushLanOutbox().then((fl) => {
+        setOutboxCount(fl.remaining);
+        if (fl.flushed > 0) showNotice(`恢复连接，已补传 ${fl.flushed} 项操作`);
+      });
+    };
+    window.addEventListener('jackyun-lan-outbox-changed', onOutbox);
+    window.addEventListener('online', onOnline);
     void checkConnectivity();
+    void hydrateLanWorkspaceNow((stage, detail) => {
+      if (stage === 'connecting' || stage === 'syncing') setSyncStageText(detail || '正在同步…');
+      else setSyncStageText('');
+    });
     void loadTodayData();
     void loadAiAndMusic();
     void (async () => {
@@ -245,8 +324,12 @@ export default function JackYunMobileAppPage() {
     const pingTimer = window.setInterval(() => {
       if (!document.hidden) void checkConnectivity();
     }, 8000);
-    return () => window.clearInterval(pingTimer);
-  }, [checkConnectivity, loadTodayData, loadAiAndMusic]);
+    return () => {
+      window.clearInterval(pingTimer);
+      window.removeEventListener('jackyun-lan-outbox-changed', onOutbox);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [checkConnectivity, loadTodayData, loadAiAndMusic, showNotice]);
 
   useEffect(() => {
     const names: Record<MobileTab, string> = {
@@ -283,13 +366,15 @@ export default function JackYunMobileAppPage() {
   const toggleTaskDone = async (task: MobileTask) => {
     const nextStatus = task.status === 'done' ? 'todo' : 'done';
     setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
-    try {
-      await sqlPost({ action: 'task-update', id: task.id, patch: { status: nextStatus } });
+    const res = await lanSqlMutate(
+      { action: 'task-update', id: task.id, patch: { status: nextStatus } },
+      `${nextStatus === 'done' ? '完成' : '恢复'}：${task.title}`,
+    );
+    if (res.queued) {
+      showNotice('当前弱网，已加入离线同步队列');
+    } else {
       reportActivity(nextStatus === 'done' ? '完成任务' : '恢复待办', task.title);
       if (nextStatus === 'done') showNotice(`已完成 · ${task.title}`);
-    } catch {
-      await loadTodayData();
-      showNotice('同步失败');
     }
   };
 
@@ -386,14 +471,16 @@ export default function JackYunMobileAppPage() {
     setCueRatingBusy(true);
     const labelMap = { 1: '忘了', 2: '模糊', 3: '想起', 4: '秒杀' };
     try {
-      await sqlPost({ action: 'cue-review', review: { cueId: activeCue.id, rating, mode: 'mobile-flashcard' } });
-      reportActivity(`复习错题 (${labelMap[rating]})`, activeCue.subjectName || activeCue.prompt.slice(0, 20));
+      const res = await lanSqlMutate(
+        { action: 'cue-review', review: { cueId: activeCue.id, rating, mode: 'mobile-flashcard' } },
+        `错题评分 (${labelMap[rating]})`,
+      );
+      if (res.queued) showNotice('弱网已暂存评分，恢复连接自动上传');
+      else reportActivity(`复习错题 (${labelMap[rating]})`, activeCue.subjectName || activeCue.prompt.slice(0, 20));
       setCueReviewedCount((n) => n + 1);
       setCueRevealed(false);
       setDueCues((prev) => prev.filter((c) => c.id !== activeCue.id));
       setCueIndex(0);
-    } catch {
-      showNotice('保存失败');
     } finally {
       setCueRatingBusy(false);
     }
@@ -467,7 +554,7 @@ export default function JackYunMobileAppPage() {
         <div className="absolute -left-28 -top-28 h-[420px] w-[420px] rounded-full bg-indigo-600/25 blur-[110px]" />
         <div className="absolute -bottom-32 -right-28 h-[440px] w-[440px] rounded-full bg-violet-700/20 blur-[110px]" />
       </div>
-      {/* Hidden Native Camera Input */}
+      {/* Hidden Native Camera & Streaming File Transfer Inputs */}
       <input
         ref={cameraRef}
         type="file"
@@ -476,6 +563,29 @@ export default function JackYunMobileAppPage() {
         className="hidden"
         onChange={(e) => void handleCameraFile(e.target.files?.[0] || null)}
       />
+      <input
+        ref={fileTransferRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => void handleStreamingUpload(e.target.files?.[0] || null)}
+      />
+
+      {/* Smart Data Wait / Offline Queue Status Pill */}
+      {(syncStageText || outboxCount > 0) && (
+        <div className="fixed left-1/2 top-4 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#1a1b24]/92 px-3.5 py-1.5 text-[12px] font-medium text-white/90 shadow-xl backdrop-blur-2xl">
+          <span className={`h-2 w-2 rounded-full ${outboxCount > 0 ? 'bg-amber-400' : 'animate-pulse bg-blue-400'}`} />
+          <span>{syncStageText || `待补传 ${outboxCount} 项操作 · 恢复网络自动同步`}</span>
+          {outboxCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void flushLanOutbox().then((fl) => { setOutboxCount(fl.remaining); if (fl.flushed > 0) showNotice(`已补传 ${fl.flushed} 项`); })}
+              className="rounded-full bg-white/15 px-2 py-0.5 text-[10.5px] font-semibold text-white"
+            >
+              重试
+            </button>
+          )}
+        </div>
+      )}
 
       {/* iOS-Style Floating Pill Toast */}
       {toast && (
@@ -1058,6 +1168,80 @@ export default function JackYunMobileAppPage() {
               </section>
             )}
 
+            {/* LAN Transfer Hub: Clipboard Relay + Streaming File Drop */}
+            <section className="rounded-[24px] bg-[#16161b] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-[14px] font-semibold text-white">快传与剪贴板接力</div>
+                <button
+                  type="button"
+                  onClick={() => fileTransferRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-full bg-blue-500 px-3 py-1 text-[12px] font-semibold text-white active:scale-95"
+                >
+                  <span className="material-icons-round text-[15px]">upload_file</span>
+                  <span>传文件到 Mac</span>
+                </button>
+              </div>
+              {uploadState && (
+                <div className="rounded-[16px] bg-black/40 p-3">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="truncate text-white/90">{uploadState.fileName}</span>
+                    <span className="font-mono text-blue-300">
+                      {uploadState.progress.percent}% · {uploadState.progress.speedMbps.toFixed(1)} MB/s
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-blue-400 transition-all"
+                      style={{ width: `${uploadState.progress.percent}%` }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => uploadAbortRef.current?.()}
+                    className="mt-2 text-[11px] text-rose-400"
+                  >
+                    取消传输
+                  </button>
+                </div>
+              )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={relayText}
+                  onChange={(e) => setRelayText(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void sendRelayClip(); }}
+                  placeholder="粘贴文字、公式或链接发给 Mac…"
+                  className="min-w-0 flex-1 rounded-[14px] bg-black/40 px-3.5 py-2.5 text-[13px] text-white outline-none placeholder:text-white/35"
+                />
+                <button
+                  type="button"
+                  disabled={!relayText.trim()}
+                  onClick={() => void sendRelayClip()}
+                  className="shrink-0 rounded-[14px] bg-white px-4 py-2 text-[13px] font-semibold text-black disabled:opacity-35"
+                >
+                  发送
+                </button>
+              </div>
+              {relayItems.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {relayItems.slice(0, 3).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(item.content).catch(() => {});
+                        showNotice('已复制到本机剪贴板');
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-[12px] bg-black/30 px-3 py-2 text-left text-[12px] active:bg-white/10"
+                    >
+                      <span className="truncate text-white/80">{item.content}</span>
+                      <span className="shrink-0 text-[10.5px] text-blue-400">复制</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
             {/* Connection Card */}
             <section className="rounded-[22px] bg-[#16161b] p-4">
               <div className="flex items-center justify-between">
@@ -1070,10 +1254,15 @@ export default function JackYunMobileAppPage() {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => void checkConnectivity()}
+                    onClick={() => {
+                      void hydrateLanWorkspaceNow((st, d) => setSyncStageText(st === 'ready' || st === 'offline' ? '' : (d || '同步中…'))).then((r) => {
+                        if (r.ok) showNotice(`已同步 ${r.courseCount} 门课 · ${r.cueCount} 错题`);
+                        void loadTodayData();
+                      });
+                    }}
                     className="rounded-full bg-white/10 px-3.5 py-1.5 text-[12px] font-medium text-white"
                   >
-                    测速
+                    全量同步
                   </button>
                   {isLanClient && (
                     <button
