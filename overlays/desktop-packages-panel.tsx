@@ -80,6 +80,98 @@ function buildSandboxedSrcDoc(rawHtml: string, sdkScript: string): string {
   return `<!doctype html><html><head>${injected}</head><body>${cleaned}</body></html>`;
 }
 
+function renderInlineReleaseText(text: string) {
+  // Parse **bold** and `code` inline tokens cleanly without dumping raw Markdown syntax
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return (
+        <strong key={i} className="font-semibold text-[var(--foreground)]">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return (
+        <code
+          key={i}
+          className="mx-0.5 rounded-md border border-[var(--card-border)]/70 bg-[var(--foreground)]/[0.06] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--foreground)]"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={i}>{tok}</span>;
+  });
+}
+
+function PolishedReleaseNotes({ raw }: { raw: string }) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const blocks: Array<
+    | { kind: 'h2'; text: string }
+    | { kind: 'h3'; text: string }
+    | { kind: 'bullet'; text: string }
+    | { kind: 'para'; text: string }
+  > = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || /^---+$/.test(line)) continue;
+    if (line.startsWith('### ')) {
+      blocks.push({ kind: 'h3', text: line.slice(4).trim() });
+    } else if (line.startsWith('## ')) {
+      blocks.push({ kind: 'h2', text: line.slice(3).trim() });
+    } else if (line.startsWith('# ')) {
+      blocks.push({ kind: 'h2', text: line.slice(2).trim() });
+    } else if (/^[-*•]\s+/.test(line)) {
+      blocks.push({ kind: 'bullet', text: line.replace(/^[-*•]\s+/, '').trim() });
+    } else if (/^\d+\.\s+/.test(line)) {
+      blocks.push({ kind: 'bullet', text: line.replace(/^\d+\.\s+/, '').trim() });
+    } else {
+      blocks.push({ kind: 'para', text: line });
+    }
+  }
+
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="max-h-64 space-y-2 overflow-y-auto rounded-2xl border border-[var(--card-border)]/70 bg-[var(--foreground)]/[0.03] p-4 text-xs leading-relaxed text-[var(--muted-foreground)] backdrop-blur-md">
+      {blocks.map((b, idx) => {
+        if (b.kind === 'h2') {
+          return (
+            <div
+              key={idx}
+              className="border-b border-[var(--card-border)]/50 pb-1 pt-1.5 text-[12.5px] font-semibold tracking-tight text-[var(--foreground)] first:pt-0"
+            >
+              {renderInlineReleaseText(b.text)}
+            </div>
+          );
+        }
+        if (b.kind === 'h3') {
+          return (
+            <div key={idx} className="pt-1 text-[11.5px] font-semibold text-[var(--foreground)]/90">
+              {renderInlineReleaseText(b.text)}
+            </div>
+          );
+        }
+        if (b.kind === 'bullet') {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-0.5 text-[11.5px] leading-5">
+              <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--foreground)]/50" />
+              <span className="min-w-0 flex-1">{renderInlineReleaseText(b.text)}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} className="text-[11.5px] leading-5">
+            {renderInlineReleaseText(b.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function DesktopPackagesPanel() {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
@@ -513,41 +605,51 @@ export default function DesktopPackagesPanel() {
               {isEn ? `Remote ${remoteInfo.tagName}` : `远端版本 ${remoteInfo.tagName}`}
               {remoteInfo.coreUpdateAvailable ? (isEn ? ' · Update available' : ' · 有新版本可用') : (isEn ? ' · Up to date' : ' · 已是最新')}
             </strong>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {!remoteInfo.coreUpdateAvailable && !remoteInfo.portalUpdateAvailable && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  {isEn
+                    ? `Up to date (v${overview?.desktopVersion || remoteInfo.releaseVersion || ''})`
+                    : `已是最新版本 (v${overview?.desktopVersion || remoteInfo.releaseVersion || ''})`}
+                </span>
+              )}
               {remoteInfo.coreUpdateAvailable && remoteInfo.atomicCoreAsset?.sha256 && (
                 <button
                   type="button"
                   disabled={busy || updatingAtomic}
                   onClick={() => void handleCoreAtomicUpdate(remoteInfo.atomicCoreAsset!)}
-                  className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  className="rounded-full bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                 >
                   {updatingAtomic
                     ? (isEn ? 'Updating…' : '原子更新中…')
                     : (isEn ? `Atomic Update & Restart (${remoteInfo.tagName})` : `一键原子升级并重启 (${remoteInfo.tagName})`)}
                 </button>
               )}
-              {remoteInfo.portalAssets?.filter((a) => Boolean(a.sha256)).map((asset) => (
-                <button
-                  key={asset.name}
-                  type="button"
-                  disabled={busy || updatingAtomic}
-                  onClick={() => void handlePortalHotUpdate(asset)}
-                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                >
-                  {isEn ? `Hot-Update UI (${asset.version || 'latest'})` : `一键热更新界面 (${asset.version || '最新'})`}
-                </button>
-              ))}
-              {remoteInfo.coreAssets?.filter((a) => /\.dmg$/i.test(a.name)).map((asset) => (
-                <a
-                  key={asset.name}
-                  href={asset.downloadUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-lg bg-[var(--brand)] px-2.5 py-1 font-semibold text-white dark:text-[#202124]"
-                >
-                  {isEn ? `Download DMG` : `手动下载 DMG`}
-                </a>
-              ))}
+              {remoteInfo.portalUpdateAvailable &&
+                remoteInfo.portalAssets?.filter((a) => Boolean(a.sha256)).map((asset) => (
+                  <button
+                    key={asset.name}
+                    type="button"
+                    disabled={busy || updatingAtomic}
+                    onClick={() => void handlePortalHotUpdate(asset)}
+                    className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                  >
+                    {isEn ? `Hot-Update UI (${asset.version || 'latest'})` : `一键热更新界面 (${asset.version || '最新'})`}
+                  </button>
+                ))}
+              {remoteInfo.coreUpdateAvailable &&
+                remoteInfo.coreAssets?.filter((a) => /\.dmg$/i.test(a.name)).map((asset) => (
+                  <a
+                    key={asset.name}
+                    href={asset.downloadUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-full bg-[var(--foreground)] px-3 py-1 font-semibold text-[var(--background)] hover:opacity-90"
+                  >
+                    {isEn ? `Download DMG` : `手动下载 DMG`}
+                  </a>
+                ))}
               {remoteInfo.coreUpdateAvailable && !remoteInfo.atomicCoreAsset?.sha256 && (
                 <span className="self-center text-[11px] text-[var(--muted-foreground)]">
                   {isEn ? '(Checksums unavailable — use DMG)' : '（未获取到 SHA256SUMS 校验，请手动下载 DMG）'}
@@ -558,18 +660,14 @@ export default function DesktopPackagesPanel() {
                   href={remoteInfo.htmlUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="rounded-lg border border-[var(--card-border)] px-2.5 py-1 font-semibold hover:underline"
+                  className="rounded-full border border-[var(--card-border)] px-3 py-1 font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
-                  {isEn ? 'View Release ↗' : '查看 Release 页面 ↗'}
+                  {isEn ? 'Release Page ↗' : '查看 Release 页面 ↗'}
                 </a>
               )}
             </div>
           </div>
-          {remoteInfo.releaseNotes && (
-            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[var(--background)] p-2.5 font-sans text-[11px] leading-relaxed text-[var(--muted-foreground)]">
-              {remoteInfo.releaseNotes}
-            </pre>
-          )}
+          {remoteInfo.releaseNotes && <PolishedReleaseNotes raw={remoteInfo.releaseNotes} />}
         </div>
       )}
 

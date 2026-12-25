@@ -2,9 +2,29 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.6`
+- **Current Desktop Version**: `v0.4.7`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-22
+- **Last Updated**: 2026-12-25
+
+## [v0.4.7] - 2026-12-25
+
+### focus-blocklist-packs.cjs、PolishedReleaseNotes、desktop-global-feedback.tsx 与安全/歌词/AI 回归修复
+
+新增 GitHub/VPN 规则解析器与离线包；重构更新卡片渲染与版本防重复下载逻辑；统一 Obsidian Glass 进度中心与 ConfirmDialog；加固 desktop-guard.cjs、lan-host-gateway.cjs 与 Android 网络安全配置；修复 lyrics-api.cjs 副标题/多歌手检索与 agent-harness.cjs 代码块 tool_call 解析。
+
+#### Added
+- src/focus-blocklist-packs.cjs & src/focus-api.cjs：新增 7 套社区娱乐屏蔽包与通用 Clash/Surge/v2fly/AdGuard/Hosts 解析器及远程拉取接口。
+- overlays/desktop-global-feedback.tsx & overlays/desktop-topbar-lan-pill.tsx：新增全局 ProgressToast / ConfirmDialog 与右下角局域网快控胶囊。
+- JackYun-Scanner：新增 CoreMLDocumentDetector.swift（DocAlignerLCNet100.mlmodelc）与 15 步快照撤销/重做栈。
+
+#### Changed
+- overlays/desktop-packages-panel.tsx：新增 PolishedReleaseNotes 排版组件替代 <pre> 原始 Markdown，并仅在存在新版本时显示热更新与 DMG 下载按钮。
+- overlays/desktop-ai-everywhere.tsx & ai-progress-bar.tsx：全面清除实色黑底块，统一 Obsidian Glass 磨砂质感。
+- src/lan-host-gateway.cjs & src/desktop-guard.cjs：新增 PIN 输错锁定限流、一次性 qrToken 轮换、会话持久化与严格扩展 Origin/Header 校验。
+
+#### Fixed
+- 修复 src/agent-harness.cjs 未解析本地模型输出的代码块 JSON + </tool_call> 导致悬浮窗命令不触发权限确认与不执行的问题。
+- 修复 src/lyrics-api.cjs 对带括号中文副标题及多歌手拼接曲目（如 Where Life Blooms (花与生命之咏)）检索返回 none 的问题。
 
 ## [v0.4.6] - 2026-12-22
 
