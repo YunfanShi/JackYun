@@ -14,12 +14,24 @@ interface LanActivityItem {
   detail?: string;
 }
 
+interface LanEndpointItem {
+  ip: string;
+  iface: string;
+  kind: string;
+  label: string;
+  url: string;
+  qrJoinUrl?: string;
+  qrSvgDataUrl?: string | null;
+}
+
 interface LanHostStatus {
   running: boolean;
   port?: number;
   pin?: string;
   primaryUrl?: string;
+  primaryLabel?: string;
   urls?: string[];
+  endpoints?: LanEndpointItem[];
   qrSvgDataUrl?: string;
   clientCount?: number;
   lastActivity?: LanActivityItem | null;
@@ -31,6 +43,7 @@ export default function DesktopQuickLanPill() {
   const [remoteBlocked, setRemoteBlocked] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [selectedEndpointIdx, setSelectedEndpointIdx] = useState(0);
   const [status, setStatus] = useState<LanHostStatus | null>(null);
 
   const fetchStatus = useCallback(async () => {
@@ -191,34 +204,62 @@ export default function DesktopQuickLanPill() {
 
           {running ? (
             <div className="mt-3 space-y-2.5">
-              {status?.qrSvgDataUrl && (
-                <div className="flex justify-center rounded-2xl bg-white p-2.5">
-                  <img src={status.qrSvgDataUrl} alt="LAN 扫码直连二维码" className="h-32 w-32" />
+              {Array.isArray(status?.endpoints) && status.endpoints.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {status.endpoints.map((ep, idx) => (
+                    <button
+                      key={ep.ip}
+                      type="button"
+                      onClick={() => setSelectedEndpointIdx(idx)}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        (selectedEndpointIdx < status.endpoints!.length ? selectedEndpointIdx : 0) === idx
+                          ? 'bg-[var(--foreground)] text-[var(--background)]'
+                          : 'bg-[var(--foreground)]/[0.07] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                      }`}
+                    >
+                      {ep.label}
+                    </button>
+                  ))}
                 </div>
               )}
-              <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.04] px-3 py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-mono text-[11px]">{status?.primaryUrl || `:${status?.port || 45820}`}</span>
-                  {status?.primaryUrl && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(status.primaryUrl || '');
-                        jyToast('已复制局域网地址');
-                      }}
-                      className="shrink-0 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                    >
-                      复制
-                    </button>
-                  )}
-                </div>
-                <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                  <span className="text-[var(--muted-foreground)]">
-                    PIN：<strong className="font-mono text-[var(--foreground)]">{status?.pin || '------'}</strong>
-                  </span>
-                  <span className="text-[var(--muted-foreground)]">在线 {clients} 台</span>
-                </div>
-              </div>
+              {(() => {
+                const eps = Array.isArray(status?.endpoints) ? status.endpoints : [];
+                const activeEp = eps[selectedEndpointIdx] || eps[0] || null;
+                const activeQr = activeEp?.qrSvgDataUrl || status?.qrSvgDataUrl || '';
+                const activeUrl = activeEp?.url || status?.primaryUrl || `:${status?.port || 45820}`;
+                return (
+                  <>
+                    {activeQr && (
+                      <div className="flex justify-center rounded-2xl bg-white p-2.5">
+                        <img src={activeQr} alt="LAN 扫码直连二维码" className="h-32 w-32" />
+                      </div>
+                    )}
+                    <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.04] px-3 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-[11px]">{activeUrl}</span>
+                        {activeUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(activeUrl);
+                              jyToast('已复制局域网地址');
+                            }}
+                            className="shrink-0 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                          >
+                            复制
+                          </button>
+                        )}
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                        <span className="text-[var(--muted-foreground)]">
+                          PIN：<strong className="font-mono text-[var(--foreground)]">{status?.pin || '------'}</strong>
+                        </span>
+                        <span className="text-[var(--muted-foreground)]">在线 {clients} 台</span>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
               <div className="flex items-center justify-between gap-1.5">
                 <button
                   type="button"

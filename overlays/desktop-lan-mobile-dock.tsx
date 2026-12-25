@@ -138,7 +138,12 @@ export default function DesktopLanMobileDock() {
   }, [pathname, lanInfo?.isLanClient, reportLanActivity]);
 
   // Ensure bottom clearance on compact screens or LAN tablets so floating dock never overlaps content
-  const shouldShowDock = mounted && !pathname.startsWith('/float/') && (Boolean(lanInfo?.isLanClient) || isCompactViewport);
+  // Hide on /m since /m provides its own dedicated commercial native 5-tab mobile bar
+  const shouldShowDock =
+    mounted &&
+    !pathname.startsWith('/float/') &&
+    !pathname.startsWith('/m') &&
+    (Boolean(lanInfo?.isLanClient) || isCompactViewport);
 
   useEffect(() => {
     if (!shouldShowDock) return;
@@ -338,6 +343,16 @@ export default function DesktopLanMobileDock() {
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHubOpen(false);
+                    router.push('/m');
+                  }}
+                  className="rounded-xl bg-[var(--foreground)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--background)]"
+                >
+                  {isEn ? 'Mobile App' : '手机精简版'}
+                </button>
                 <button
                   type="button"
                   onClick={() => window.location.reload()}

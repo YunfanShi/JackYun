@@ -399,7 +399,58 @@ class MainActivity : AppCompatActivity() {
             }
             nsdDiscoveryListener = listener
             mgr.discoverServices("_jackyun._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            probeHotspotLanHosts()
         } catch (_: Exception) {}
+    }
+
+    /**
+     * Active fast-probe fallback for Personal Hotspots (iPhone 172.20.10.x, Android 192.168.43.x,
+     * Mac Internet Sharing 192.168.2.1) and campus Wi-Fi networks where mDNS/Bonjour is blocked.
+     */
+    private fun probeHotspotLanHosts(onDone: (() -> Unit)? = null) {
+        ioExecutor.execute {
+            val candidates = linkedSetOf<String>()
+            val savedMac = prefs.getString(KEY_MAC_LAN_URL, "").orEmpty().trim()
+            if (savedMac.isNotEmpty()) {
+                val hostOnly = savedMac.removePrefix("http://").removePrefix("https://").substringBefore("/").substringBefore(":")
+                if (hostOnly.isNotBlank()) candidates.add("http://$hostOnly:45820")
+            }
+            val savedServer = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim()
+            if (savedServer.contains(":45820")) {
+                val base = savedServer.substringBefore("/dashboard").substringBefore("/m").trimEnd('/')
+                if (base.startsWith("http://")) candidates.add(base)
+            }
+            // Mac Internet Sharing gateway + common Personal Hotspot subnets
+            candidates.add("http://192.168.2.1:45820")
+            for (i in 1..6) {
+                candidates.add("http://172.20.10.$i:45820")
+                candidates.add("http://192.168.43.$i:45820")
+                candidates.add("http://192.168.137.$i:45820")
+            }
+            for (baseUrl in candidates) {
+                try {
+                    val conn = (URL("$baseUrl/__lan_ping").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 650
+                        readTimeout = 650
+                    }
+                    if (conn.responseCode == 200) {
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val json = JSONObject(body)
+                        if (json.optBoolean("ok", false)) {
+                            val name = json.optString("hostName", "Mac 主机")
+                            synchronized(discoveredLanHosts) {
+                                discoveredLanHosts["$name (热点/直连)"] = baseUrl
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {}
+            }
+            if (onDone != null) {
+                runOnUiThread { onDone() }
+            }
+        }
     }
 
     private fun stopLanHostDiscovery() {
@@ -1350,29 +1401,40 @@ class MainActivity : AppCompatActivity() {
             container.addView(header)
             container.addView(sub)
             container.addView(makeLabel(modeSummary))
+            val lanLandingPath = if (currentDeviceClass() == "phone") "/m" else "/dashboard"
             container.addView(
-                makeActionButton(if (isMacHostMode) "☁️ 切回独立运行模式（脱离 Mac 使用）" else "🖥️ 切换至 Mac 主机模式（同 Wi-Fi 全功能）") {
+                makeActionButton(if (isMacHostMode) "切回独立运行模式（脱离 Mac 使用）" else "切换至 LAN 本地服务器模式（同 Wi-Fi / 热点全功能）") {
                     if (isMacHostMode) {
                         prefs.edit().remove(KEY_SERVER_URL).apply()
                         loadPortalUrl(defaultPortalUrl)
                         Toast.makeText(this, "已切换为独立运行模式", Toast.LENGTH_SHORT).show()
                     } else if (discoveredSnapshot.isNotEmpty()) {
                         val firstHost = discoveredSnapshot.first().second
-                        prefs.edit().putString(KEY_SERVER_URL, "$firstHost/dashboard").apply()
-                        loadPortalUrl("$firstHost/dashboard")
-                        Toast.makeText(this, "已连接局域网 Mac 主机：$firstHost", Toast.LENGTH_SHORT).show()
+                        prefs.edit().putString(KEY_SERVER_URL, "$firstHost$lanLandingPath").apply()
+                        loadPortalUrl("$firstHost$lanLandingPath")
+                        Toast.makeText(this, "已连接 LAN 本地服务器：$firstHost", Toast.LENGTH_SHORT).show()
                     } else {
-                        Toast.makeText(this, "未自动发现 Mac 主机，请在下方填入 Mac 局域网地址（端口 45820）", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "正在扫描个人热点与局域网 Mac 主机…", Toast.LENGTH_SHORT).show()
+                        probeHotspotLanHosts {
+                            val refreshed = synchronized(discoveredLanHosts) { discoveredLanHosts.entries.firstOrNull() }
+                            if (refreshed != null) {
+                                prefs.edit().putString(KEY_SERVER_URL, "${refreshed.value}$lanLandingPath").apply()
+                                loadPortalUrl("${refreshed.value}$lanLandingPath")
+                                Toast.makeText(this, "热点探测成功：${refreshed.value}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(this, "未自动发现 Mac 主机，请在下方填入 Mac 局域网/热点地址（端口 45820）", Toast.LENGTH_LONG).show()
+                            }
+                        }
                     }
                 }
             )
             if (discoveredSnapshot.isNotEmpty()) {
-                container.addView(makeLabel("已自动发现局域网全功能 Mac 主机（_jackyun._tcp）"))
+                container.addView(makeLabel("已发现 LAN 本地服务器（Wi-Fi / 热点）"))
                 for ((serviceName, hostUrl) in discoveredSnapshot) {
                     container.addView(
-                        makeActionButton("⚡ 直连 $serviceName ($hostUrl)") {
-                            prefs.edit().putString(KEY_SERVER_URL, "$hostUrl/dashboard").apply()
-                            loadPortalUrl("$hostUrl/dashboard")
+                        makeActionButton("直连 $serviceName ($hostUrl)") {
+                            prefs.edit().putString(KEY_SERVER_URL, "$hostUrl$lanLandingPath").apply()
+                            loadPortalUrl("$hostUrl$lanLandingPath")
                         }
                     )
                 }

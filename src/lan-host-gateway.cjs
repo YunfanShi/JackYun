@@ -30,17 +30,75 @@ function isRemotePathBlocked(pathname) {
   return false;
 }
 
-function getLanIPv4Addresses() {
+function isIgnoredVirtualInterface(ifaceName, ip) {
+  const name = String(ifaceName || '').toLowerCase();
+  if (/^(utun|tun|tap|llw|awdl|anpi|docker|vnic|vmnet|vboxnet|lo|gif|stf|ap\d)/i.test(name)) {
+    return true;
+  }
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return true;
+  // Filter link-local (169.254.0.0/16) and Clash/Surge/Mihomo fake-IP TUN range (198.18.0.0/15)
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
+  if (parts[0] === 127) return true;
+  return false;
+}
+
+function classifyLanInterface(ifaceName, ip) {
+  const name = String(ifaceName || '').toLowerCase();
+  if (/^172\.20\.10\./.test(ip)) {
+    return { kind: 'hotspot', label: 'iPhone 个人热点', priority: 100 };
+  }
+  if (name === 'bridge100' || /^192\.168\.2\./.test(ip)) {
+    return { kind: 'mac-hotspot', label: 'Mac 共享热点', priority: 96 };
+  }
+  if (/^192\.168\.(43|137|231)\./.test(ip)) {
+    return { kind: 'hotspot', label: '手机个人热点', priority: 95 };
+  }
+  if (name === 'en0' || name === 'en1') {
+    return { kind: 'wifi', label: 'Wi-Fi 局域网', priority: 88 };
+  }
+  if (/^en\d+$/.test(name)) {
+    return { kind: 'usb', label: 'USB / 有线直连', priority: 82 };
+  }
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) {
+    return { kind: 'mesh', label: '虚拟组网 (Tailscale)', priority: 45 };
+  }
+  return { kind: 'lan', label: '局域网', priority: 70 };
+}
+
+function getRankedLanInterfaces() {
   const nets = os.networkInterfaces();
-  const out = [];
-  for (const list of Object.values(nets)) {
+  const seen = new Set();
+  const ranked = [];
+  const fallback = [];
+  for (const [ifaceName, list] of Object.entries(nets)) {
     for (const info of list || []) {
-      if (info && info.family === 'IPv4' && !info.internal && info.address) {
-        out.push(info.address);
+      if (!info || info.family !== 'IPv4' || info.internal || !info.address) continue;
+      const ip = info.address;
+      if (seen.has(ip)) continue;
+      seen.add(ip);
+      if (isIgnoredVirtualInterface(ifaceName, ip)) {
+        if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) {
+          fallback.push({ iface: ifaceName, ip, kind: 'mesh', label: '虚拟组网', priority: 40 });
+        }
+        continue;
       }
+      const meta = classifyLanInterface(ifaceName, ip);
+      ranked.push({ iface: ifaceName, ip, ...meta });
     }
   }
-  return [...new Set(out)];
+  const pool = ranked.length > 0 ? ranked : fallback;
+  return pool.sort((a, b) => b.priority - a.priority || a.iface.localeCompare(b.iface));
+}
+
+function getLanIPv4Addresses() {
+  return getRankedLanInterfaces().map((item) => item.ip);
+}
+
+function isMobilePhoneUserAgent(ua) {
+  const s = String(ua || '');
+  return /iPhone|iPod|Android.*Mobile|Windows Phone|Mobile/i.test(s) && !/iPad/i.test(s);
 }
 
 function generateSixDigitPin() {
@@ -177,6 +235,7 @@ function createLanHostGateway({
   let qrTokenExpiresAt = 0;
   let bonjourProc = null;
   let bonjourActive = false;
+  let lastIpSignature = '';
   const sessions = new Map(); // sessionId -> { id, ip, ua, createdAt, lastSeenAt }
   const recentActivities = []; // Ring buffer (max 16) of live LAN mobile/tablet actions
   const loginFailures = new Map(); // ip -> { count, lockedUntil }
@@ -326,18 +385,47 @@ function createLanHostGateway({
 
   function getStatus() {
     pruneExpiredSessions();
-    const ips = getLanIPv4Addresses();
+    const rankedIfaces = getRankedLanInterfaces();
+    const ips = rankedIfaces.map((item) => item.ip);
     const running = Boolean(server && listenPort);
+    const ipSig = ips.join(',');
+    if (running && ipSig && ipSig !== lastIpSignature) {
+      lastIpSignature = ipSig;
+      if (enableBonjour && process.platform === 'darwin') {
+        startBonjour(listenPort);
+      }
+    }
     const urls = running ? ips.map((ip) => `http://${ip}:${listenPort}`) : [];
     const mdnsHost = `${hostName}.local`;
     const mdnsUrl = running ? `http://${mdnsHost}:${listenPort}` : null;
     if (running && (!qrToken || Date.now() > qrTokenExpiresAt - 60_000)) {
       refreshQrToken();
     }
-    const primaryUrl = urls[0] || mdnsUrl || (running ? `http://127.0.0.1:${listenPort}` : null);
-    const qrJoinUrl = running && primaryUrl && qrToken ? `${primaryUrl}/__lan_join?token=${qrToken}` : null;
-    let qrSvgDataUrl = null;
-    if (qrJoinUrl) {
+    const endpoints = running
+      ? rankedIfaces.map((item) => {
+          const baseUrl = `http://${item.ip}:${listenPort}`;
+          const joinUrl = qrToken ? `${baseUrl}/__lan_join?token=${qrToken}` : baseUrl;
+          let qrSvg = null;
+          try {
+            const svg = generateQrSvg(joinUrl, { quietZone: 3, darkColor: '#09090d', lightColor: '#ffffff' });
+            qrSvg = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+          } catch {}
+          return {
+            ip: item.ip,
+            iface: item.iface,
+            kind: item.kind,
+            label: item.label,
+            url: baseUrl,
+            qrJoinUrl: joinUrl,
+            qrSvgDataUrl: qrSvg,
+          };
+        })
+      : [];
+    const primaryEndpoint = endpoints[0] || null;
+    const primaryUrl = primaryEndpoint?.url || mdnsUrl || (running ? `http://127.0.0.1:${listenPort}` : null);
+    const qrJoinUrl = primaryEndpoint?.qrJoinUrl || (running && primaryUrl && qrToken ? `${primaryUrl}/__lan_join?token=${qrToken}` : null);
+    let qrSvgDataUrl = primaryEndpoint?.qrSvgDataUrl || null;
+    if (!qrSvgDataUrl && qrJoinUrl) {
       try {
         const svg = generateQrSvg(qrJoinUrl, { quietZone: 3, darkColor: '#09090d', lightColor: '#ffffff' });
         qrSvgDataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
@@ -359,7 +447,11 @@ function createLanHostGateway({
       pin: running ? pin : null,
       hostName,
       version,
+      primaryUrl,
+      primaryKind: primaryEndpoint?.kind || 'lan',
+      primaryLabel: primaryEndpoint?.label || '局域网',
       urls,
+      endpoints,
       mdnsUrl,
       bonjourActive: running && bonjourActive,
       qrJoinUrl,
@@ -492,8 +584,8 @@ function createLanHostGateway({
 
     const pathname = parsedUrl.pathname;
 
-    // 1. Public discovery ping for Android NsdManager / LAN probes
-    if (pathname === '/__lan_discover' && request.method === 'GET') {
+    // 1. Public discovery & fast latency ping for Android/iOS Hotspot & LAN probes
+    if ((pathname === '/__lan_discover' || pathname === '/__lan_ping') && request.method === 'GET') {
       response.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -502,6 +594,7 @@ function createLanHostGateway({
       response.end(
         JSON.stringify({
           ok: true,
+          ts: Date.now(),
           product: 'JackYun Desktop',
           hostName,
           version,
@@ -547,7 +640,8 @@ function createLanHostGateway({
           action: '扫码接入 LAN 本地服务器',
           detail: '免密认证成功',
         });
-        response.writeHead(303, { Location: '/dashboard', 'Cache-Control': 'no-store' });
+        const landingRoute = isMobilePhoneUserAgent(request.headers['user-agent']) ? '/m' : '/dashboard';
+        response.writeHead(303, { Location: landingRoute, 'Cache-Control': 'no-store' });
         response.end();
         return;
       }
@@ -599,11 +693,12 @@ function createLanHostGateway({
               action: '配对码接入 LAN 本地服务器',
               detail: '认证成功',
             });
+            const landingRoute = isMobilePhoneUserAgent(request.headers['user-agent']) ? '/m' : '/dashboard';
             if (ct.includes('application/json')) {
               response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-              response.end(JSON.stringify({ ok: true, redirect: '/dashboard' }));
+              response.end(JSON.stringify({ ok: true, redirect: landingRoute }));
             } else {
-              response.writeHead(303, { Location: '/dashboard', 'Cache-Control': 'no-store' });
+              response.writeHead(303, { Location: landingRoute, 'Cache-Control': 'no-store' });
               response.end();
             }
             return;
