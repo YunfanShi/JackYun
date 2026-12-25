@@ -147,6 +147,7 @@ for (const [overlayFile, target] of [
   ['desktop-topbar-lan-pill.tsx', 'src/components/layout/desktop-topbar-lan-pill.tsx'],
   ['desktop-lan-mobile-dock.tsx', 'src/components/layout/desktop-lan-mobile-dock.tsx'],
   ['desktop-lan-sync-engine.ts', 'src/lib/desktop-lan-sync-engine.ts'],
+  ['desktop-products-panel.tsx', 'src/components/settings/desktop-products-panel.tsx'],
   ['mobile-app-page.tsx', 'src/app/m/page.tsx'],
   ['desktop-review-page.tsx', 'src/app/(portal)/review/page.tsx'],
   ['desktop-supabase-server.ts', 'src/lib/supabase/server.ts'],
@@ -315,6 +316,20 @@ if (settingsLatest.includes(webAiPanelAnchor) && !settingsLatest.includes('/* JA
     '<Panel title="语音"><TtsConfigPanel /></Panel></>}',
     '<Panel title="语音"><TtsConfigPanel /></Panel></>)}',
   );
+}
+// Mount Products & Ecosystem tab inside Settings (available in Desktop, LAN, Web, and Mobile)
+const productsCatLine = "  { id: 'products', label: '产品与生态', labelEn: 'Products', icon: 'apps', keywords: '产品 下载 客户端 macOS Android Scanner Companion LAN 移动端 products download' },";
+const aboutCatAnchor = "  { id: 'about', label: '关于与支持', labelEn: 'About & Support', icon: 'info', keywords: '版本 更新 帮助 注销 version update about' },";
+if (!settingsLatest.includes("id: 'products'") && settingsLatest.includes(aboutCatAnchor)) {
+  settingsLatest = settingsLatest.replace(aboutCatAnchor, `${productsCatLine}\n${aboutCatAnchor}`);
+}
+const productsImportLine = "const DesktopProductsPanel = dynamic(() => import('@/components/settings/desktop-products-panel'), { loading: SettingsPanelLoading });";
+if (!settingsLatest.includes('DesktopProductsPanel') && settingsLatest.includes(accountConnDynamic)) {
+  settingsLatest = settingsLatest.replace(accountConnDynamic, `${accountConnDynamic}\n${productsImportLine}`);
+}
+const aboutSectionAnchor = "{active === 'about' && <>";
+if (!settingsLatest.includes("{active === 'products'") && settingsLatest.includes(aboutSectionAnchor)) {
+  settingsLatest = settingsLatest.replace(aboutSectionAnchor, `{active === 'products' && <DesktopProductsPanel />}\n        ${aboutSectionAnchor}`);
 }
 // Clean up web-only phrasing in Settings panels for Desktop mode
 settingsLatest = settingsLatest
