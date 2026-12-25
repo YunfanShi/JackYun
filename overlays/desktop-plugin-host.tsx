@@ -68,6 +68,31 @@ export default function DesktopPluginHost() {
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     void loadPlugins();
+    // On remote LAN browsers (different origin from 127.0.0.1), hydrate browser localStorage from Mac's SQLite
+    // so Schedule, CUE Review, Dashboard, and Quiz immediately have 100% of Mac's learning data.
+    if (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost') {
+      void (async () => {
+        try {
+          const res = await fetch('/__desktop/v1/sql', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'export-json' }),
+          });
+          if (!res.ok) return;
+          const j = (await res.json()) as { result?: string | null };
+          if (typeof j?.result === 'string' && j.result.length > 20) {
+            const key = 'jackyun_schedule_control_v1';
+            const prev = window.localStorage.getItem(key);
+            if (prev !== j.result) {
+              window.localStorage.setItem(key, j.result);
+              window.dispatchEvent(new StorageEvent('storage', { key, newValue: j.result }));
+            }
+          }
+        } catch {
+          // Quiet
+        }
+      })();
+    }
   }, [loadPlugins]);
 
   // Silent automatic update check on app launch (once per session, respects user toggle)

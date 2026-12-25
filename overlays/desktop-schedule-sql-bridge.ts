@@ -287,6 +287,24 @@ export function useDesktopScheduleSqlBridge({
       const parsed = normalizeSqlScheduleState(snap.raw);
       if (!parsed) return;
 
+      // If SQLite snapshot has no timetable courses, pull live timetable from Mac desktop (/timetable)
+      if (!parsed.timetable || !Array.isArray(parsed.timetable.courses) || parsed.timetable.courses.length === 0) {
+        try {
+          const ttRes = await fetch('/__desktop/v1/timetable', { cache: 'no-store' });
+          if (ttRes.ok) {
+            const ttJson = (await ttRes.json()) as {
+              result?: { courses?: unknown[]; schedule?: { courses?: unknown[] }; timetable?: ScheduleControlState['timetable'] };
+            };
+            const liveTt = ttJson?.result?.timetable;
+            if (liveTt && Array.isArray(liveTt.courses) && liveTt.courses.length > 0) {
+              parsed.timetable = liveTt;
+            }
+          }
+        } catch {
+          // Best-effort timetable enrichment
+        }
+      }
+
       // On startup, reconcile any unconfirmed exit draft (e.g. sendBeacon that failed or hit 409)
       if (reason === 'init') {
         const draft = readUnconfirmedDraft();
@@ -540,6 +558,10 @@ export function useDesktopScheduleSqlBridge({
     let cancelled = false;
     void (async () => {
       try {
+        const isRemoteLanOrigin =
+          typeof window !== 'undefined' &&
+          window.location.hostname !== '127.0.0.1' &&
+          window.location.hostname !== 'localhost';
         const statusRes = await fetch('/__desktop/v1/sql', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -547,7 +569,10 @@ export function useDesktopScheduleSqlBridge({
         });
         if (!statusRes.ok) return;
         const statusData = (await statusRes.json()) as { result?: { mode?: string } };
-        if (cancelled || statusData.result?.mode !== 'sqlite-primary') {
+        if (cancelled) return;
+        // Always hydrate & sync via Mac SQLite on remote LAN browsers (whose localStorage starts empty),
+        // and on localhost whenever SQLite is primary.
+        if (statusData.result?.mode !== 'sqlite-primary' && !isRemoteLanOrigin) {
           isSqlitePrimaryRef.current = false;
           return;
         }
