@@ -526,7 +526,15 @@ export default function JackYunMobileAppPage() {
         }),
       });
       const j = await res.json().catch(() => ({}));
-      const reply = String(j?.result?.content || j?.content || j?.choices?.[0]?.message?.content || j?.error || '本地模型未响应，请检查 LM Studio / Ollama。');
+      const rawReply =
+        j?.result?.message?.content ??
+        j?.result?.content ??
+        j?.result?.reply ??
+        j?.content ??
+        j?.choices?.[0]?.message?.content ??
+        (typeof j?.error === 'string' ? j.error : j?.error?.message) ??
+        '本地模型未响应，请检查 LM Studio / Ollama。';
+      const reply = typeof rawReply === 'string' ? rawReply : JSON.stringify(rawReply);
       setAiMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'assistant', content: reply }]);
     } catch {
       setAiMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'assistant', content: '暂时无法连接本机 AI 服务。' }]);

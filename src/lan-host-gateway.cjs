@@ -674,7 +674,7 @@ function createLanHostGateway({
           action: '扫码接入 LAN 本地服务器',
           detail: '免密认证成功',
         });
-        const landingRoute = isMobilePhoneUserAgent(request.headers['user-agent']) ? '/m' : '/dashboard';
+        const landingRoute = '/dashboard';
         response.writeHead(303, { Location: landingRoute, 'Cache-Control': 'no-store' });
         response.end();
         return;
@@ -727,7 +727,7 @@ function createLanHostGateway({
               action: '配对码接入 LAN 本地服务器',
               detail: '认证成功',
             });
-            const landingRoute = isMobilePhoneUserAgent(request.headers['user-agent']) ? '/m' : '/dashboard';
+            const landingRoute = '/dashboard';
             if (ct.includes('application/json')) {
               response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
               response.end(JSON.stringify({ ok: true, redirect: landingRoute }));

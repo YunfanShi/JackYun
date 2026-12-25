@@ -19,21 +19,25 @@ interface LanClientInfo {
 const PRIMARY_TABS = [
   { href: '/dashboard', icon: 'home', zh: '首页', en: 'Home' },
   { href: '/study/tasks', icon: 'task_alt', zh: '任务', en: 'Tasks' },
-  { href: '/review', icon: 'style', zh: '错题', en: 'CUE' },
-  { href: '/schedule', icon: 'calendar_month', zh: '课表', en: 'Schedule' },
+  { href: '/schedule', icon: 'calendar_month', zh: '日程', en: 'Schedule' },
   { href: '/ai', icon: 'auto_awesome', zh: 'AI', en: 'AI' },
 ];
 
 const HUB_SHORTCUTS = [
+  { href: '/review', icon: 'style', zh: '错题复习', en: 'CUE' },
   { href: '/music', icon: 'music_note', zh: '音乐工作室', en: 'Music' },
   { href: '/focus', icon: 'shield', zh: '专注守护', en: 'Focus' },
   { href: '/notes', icon: 'description', zh: '学习笔记', en: 'Notes' },
   { href: '/pomodoro', icon: 'timer', zh: '番茄钟', en: 'Pomodoro' },
-  { href: '/quiz', icon: 'quiz', zh: '模考刷题', en: 'Quiz' },
-  { href: '/study', icon: 'school', zh: '智能刷题', en: 'Study' },
+  { href: '/mock-portal', icon: 'quiz', zh: '模考刷题', en: 'Mock' },
+  { href: '/quiz', icon: 'psychology', zh: '智能刷题', en: 'Quiz' },
+  { href: '/answer-sheet', icon: 'fact_check', zh: '答题卡', en: 'Sheet' },
   { href: '/study/inbox', icon: 'inbox', zh: '收集箱', en: 'Inbox' },
   { href: '/examcountdown', icon: 'event', zh: '考试倒计时', en: 'Exams' },
-  { href: '/answer-sheet', icon: 'fact_check', zh: '答题卡', en: 'Sheet' },
+  { href: '/plugins', icon: 'extension', zh: '插件中心', en: 'Plugins' },
+  { href: '/tools', icon: 'build', zh: '工具箱', en: 'Tools' },
+  { href: '/study', icon: 'school', zh: '学习计划', en: 'Study' },
+  { href: '/vocab', icon: 'menu_book', zh: '词汇宝库', en: 'Vocab' },
   { href: '/settings', icon: 'settings', zh: '系统设置', en: 'Settings' },
 ];
 
@@ -53,8 +57,11 @@ export default function DesktopLanMobileDock() {
 
   const [mounted, setMounted] = useState(false);
   const [isCompactViewport, setIsCompactViewport] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [lanInfo, setLanInfo] = useState<LanClientInfo | null>(null);
   const [hubOpen, setHubOpen] = useState(false);
+  const [fileUploadBusy, setFileUploadBusy] = useState(false);
+  const macFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick Task Add (writes directly to Mac SQLite)
   const [quickTaskText, setQuickTaskText] = useState('');
@@ -74,6 +81,26 @@ export default function DesktopLanMobileDock() {
     };
     updateViewport();
     window.addEventListener('resize', updateViewport);
+
+    const onFocusIn = (e: FocusEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el) return;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable) {
+        if (window.innerWidth < 768) setKeyboardOpen(true);
+      }
+    };
+    const onFocusOut = () => {
+      window.setTimeout(() => {
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName || '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !active?.isContentEditable) {
+          setKeyboardOpen(false);
+        }
+      }, 120);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
 
     // Probe whether this browser is connected via Mac LAN Host Gateway (:45820)
     void (async () => {
@@ -100,6 +127,8 @@ export default function DesktopLanMobileDock() {
 
     return () => {
       window.removeEventListener('resize', updateViewport);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
     };
   }, []);
 
@@ -263,6 +292,39 @@ export default function DesktopLanMobileDock() {
     [captureBusy, captureNote, captureSubject, isEn, lanInfo?.device],
   );
 
+  const handleLanFileTransfer = useCallback(
+    async (file: File | null) => {
+      if (!file || fileUploadBusy) return;
+      setFileUploadBusy(true);
+      const pid = jyProgress.start({
+        title: isEn ? `Sending ${file.name} to Mac…` : `正在发送 ${file.name} 到 Mac…`,
+        percent: 25,
+      });
+      try {
+        const res = await fetch(`/__lan_upload?name=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        reportLanActivity('传文件到 Mac', file.name);
+        jyProgress.done(pid, {
+          title: isEn ? 'Saved to Mac Downloads/JackYun-LAN' : '已保存到 Mac 下载/JackYun-LAN',
+          detail: file.name,
+        });
+      } catch (err) {
+        jyProgress.fail(pid, {
+          title: isEn ? 'Transfer failed' : '文件传输失败',
+          detail: err instanceof Error ? err.message : '请重试',
+        });
+      } finally {
+        setFileUploadBusy(false);
+        if (macFileInputRef.current) macFileInputRef.current.value = '';
+      }
+    },
+    [fileUploadBusy, isEn, reportLanActivity],
+  );
+
   const handleLanLogout = useCallback(async () => {
     try {
       const res = await fetch('/__lan_logout', { method: 'POST' });
@@ -298,6 +360,12 @@ export default function DesktopLanMobileDock() {
         className="hidden"
         onChange={(e) => void handlePhotoFile(e.target.files?.[0] || null)}
       />
+      <input
+        ref={macFileInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => void handleLanFileTransfer(e.target.files?.[0] || null)}
+      />
 
       {/* Clean Apple iOS Bottom Sheet (No nested wireframe boxes) */}
       {hubOpen && (
@@ -332,17 +400,17 @@ export default function DesktopLanMobileDock() {
                   type="button"
                   onClick={() => {
                     setHubOpen(false);
-                    router.push('/m');
+                    window.dispatchEvent(new Event('toggle-mobile-sidebar'));
                   }}
-                  className="rounded-full bg-blue-500 px-3.5 py-1.5 text-[12px] font-semibold text-white active:scale-95"
+                  className="rounded-full bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white/90 active:scale-95"
                 >
-                  {isEn ? 'Mobile App' : '进入手机版'}
+                  {isEn ? 'All Menus' : '完整目录'}
                 </button>
                 {lanInfo?.isLanClient && (
                   <button
                     type="button"
                     onClick={() => void handleLanLogout()}
-                    className="rounded-full bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white/75"
+                    className="rounded-full bg-rose-500/20 px-3 py-1.5 text-[12px] font-medium text-rose-300"
                   >
                     {isEn ? 'Disconnect' : '断开'}
                   </button>
@@ -372,38 +440,49 @@ export default function DesktopLanMobileDock() {
               </button>
             </div>
 
-            {/* Camera / Album Quick Actions */}
-            <div className="mb-5 grid grid-cols-2 gap-2.5">
+            {/* Camera / Album / LAN File Transfer Quick Actions */}
+            <div className={`mb-5 grid gap-2.5 ${lanInfo?.isLanClient ? 'grid-cols-3' : 'grid-cols-2'}`}>
               <button
                 type="button"
                 disabled={captureBusy}
                 onClick={() => cameraInputRef.current?.click()}
-                className="flex items-center justify-center gap-2 rounded-[16px] bg-white py-3 text-[13.5px] font-semibold text-black active:scale-[0.98] disabled:opacity-50"
+                className="flex items-center justify-center gap-1.5 rounded-[16px] bg-white py-3 text-[13px] font-semibold text-black active:scale-[0.98] disabled:opacity-50"
               >
                 <span className="material-icons-round text-[18px]">photo_camera</span>
-                <span>{isEn ? 'Take Photo' : '拍错题'}</span>
+                <span>{isEn ? 'Camera' : '拍错题'}</span>
               </button>
               <button
                 type="button"
                 disabled={captureBusy}
                 onClick={() => galleryInputRef.current?.click()}
-                className="flex items-center justify-center gap-2 rounded-[16px] bg-white/10 py-3 text-[13.5px] font-medium text-white active:scale-[0.98] disabled:opacity-50"
+                className="flex items-center justify-center gap-1.5 rounded-[16px] bg-white/10 py-3 text-[13px] font-medium text-white active:scale-[0.98] disabled:opacity-50"
               >
                 <span className="material-icons-round text-[18px]">photo_library</span>
-                <span>{isEn ? 'Album' : '相册上传'}</span>
+                <span>{isEn ? 'Album' : '相册'}</span>
               </button>
+              {lanInfo?.isLanClient && (
+                <button
+                  type="button"
+                  disabled={fileUploadBusy}
+                  onClick={() => macFileInputRef.current?.click()}
+                  className="flex items-center justify-center gap-1.5 rounded-[16px] bg-indigo-500/25 py-3 text-[13px] font-medium text-indigo-200 active:scale-[0.98] disabled:opacity-50"
+                >
+                  <span className="material-icons-round text-[18px]">upload_file</span>
+                  <span>{isEn ? 'Send File' : '传 Mac'}</span>
+                </button>
+              )}
             </div>
 
-            {/* Spacious 4-Column Apple Squircle Grid */}
+            {/* Complete 4-Column Apple Squircle Grid (All Modules) */}
             <div className="grid grid-cols-4 gap-y-4">
-              {HUB_SHORTCUTS.slice(0, 8).map((item, idx) => {
+              {HUB_SHORTCUTS.map((item, idx) => {
                 const tones = [
-                  'bg-rose-500/20 text-rose-400',
                   'bg-indigo-500/20 text-indigo-400',
+                  'bg-rose-500/20 text-rose-400',
+                  'bg-emerald-500/20 text-emerald-400',
                   'bg-amber-500/20 text-amber-400',
                   'bg-orange-500/20 text-orange-400',
                   'bg-sky-500/20 text-sky-400',
-                  'bg-emerald-500/20 text-emerald-400',
                   'bg-purple-500/20 text-purple-400',
                   'bg-blue-500/20 text-blue-400',
                 ];
@@ -420,7 +499,7 @@ export default function DesktopLanMobileDock() {
                     <div className={`flex h-12 w-12 items-center justify-center rounded-[15px] ${tones[idx % tones.length]}`}>
                       <span className="material-icons-round text-[22px]">{item.icon}</span>
                     </div>
-                    <span className="text-[11.5px] font-medium text-white/80">{isEn ? item.en : item.zh}</span>
+                    <span className="text-[11px] font-medium text-white/80">{isEn ? item.en : item.zh}</span>
                   </button>
                 );
               })}
@@ -429,14 +508,15 @@ export default function DesktopLanMobileDock() {
         </div>
       )}
 
-      {/* Floating Obsidian Glass Bottom Navigation Dock */}
+      {/* Floating Obsidian Glass Bottom Navigation Dock (auto-hides while typing on phone) */}
+      {!keyboardOpen && (
       <nav
         aria-label="Mobile & Tablet Navigation"
         style={{
           bottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
-          backgroundColor: 'color-mix(in srgb, var(--card-elevated, var(--card)) 86%, transparent)',
+          backgroundColor: 'color-mix(in srgb, var(--card-elevated, var(--card)) 88%, transparent)',
         }}
-        className="fixed left-1/2 z-[9990] flex w-[min(94vw,480px)] -translate-x-1/2 items-center justify-between gap-1 rounded-[24px] border border-[var(--card-border)] px-2 py-1.5 shadow-2xl backdrop-blur-2xl"
+        className="fixed left-1/2 z-[9990] flex w-[min(94vw,480px)] -translate-x-1/2 items-center justify-between gap-1 rounded-[26px] border border-[var(--card-border)] px-2 py-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl"
       >
         {PRIMARY_TABS.map((tab) => {
           const active = pathname === tab.href || (tab.href !== '/dashboard' && pathname.startsWith(tab.href));
@@ -469,9 +549,10 @@ export default function DesktopLanMobileDock() {
             <span className="absolute right-2.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" />
           )}
           <span className="material-icons-round text-[19px] leading-none">apps</span>
-          <span className="text-[10px] font-medium leading-none">{isEn ? 'Hub' : '全部'}</span>
+          <span className="text-[10px] font-medium leading-none">{isEn ? 'All' : '全部'}</span>
         </button>
       </nav>
+      )}
     </>,
     document.body,
   );

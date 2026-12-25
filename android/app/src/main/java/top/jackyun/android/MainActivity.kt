@@ -485,7 +485,7 @@ class MainActivity : AppCompatActivity() {
                             val current = webView.url.orEmpty()
                             if (current.startsWith(offlineFallbackUrl)) {
                                 val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull() }
-                                val landing = if (currentDeviceClass() == "phone") "/m" else "/dashboard"
+                                val landing = "/dashboard"
                                 if (found != null) {
                                     prefs.edit().putString(KEY_SERVER_URL, "$found$landing").apply()
                                     loadPortalUrl("$found$landing")
@@ -1420,7 +1420,7 @@ class MainActivity : AppCompatActivity() {
             container.addView(header)
             container.addView(sub)
             container.addView(makeLabel(modeSummary))
-            val lanLandingPath = if (currentDeviceClass() == "phone") "/m" else "/dashboard"
+            val lanLandingPath = "/dashboard"
             container.addView(
                 makeActionButton(if (isMacHostMode) "切回独立运行模式（脱离 Mac 使用）" else "切换至 LAN 本地服务器模式（同 Wi-Fi / 热点全功能）") {
                     if (isMacHostMode) {
@@ -1792,7 +1792,7 @@ class MainActivity : AppCompatActivity() {
             }
             probeHotspotLanHosts {
                 val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull() }
-                val landing = if (currentDeviceClass() == "phone") "/m" else "/dashboard"
+                val landing = "/dashboard"
                 if (found != null) {
                     prefs.edit().putString(KEY_SERVER_URL, "$found$landing").apply()
                     loadPortalUrl("$found$landing")
