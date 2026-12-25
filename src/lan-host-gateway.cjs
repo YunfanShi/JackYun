@@ -248,6 +248,74 @@ function createLanHostGateway({
   const recentActivities = []; // Ring buffer (max 16) of live LAN mobile/tablet actions
   const relayItems = []; // Ring buffer (max 12) for cross-device clipboard, links & Handoff
   const recentUploads = []; // Ring buffer (max 12) for streamed LAN file transfers
+  let lastScanRequest = null;
+  const sseClients = new Set();
+  const scannerBridge = {
+    active: false,
+    port: 0,
+    token: '',
+    sessionTitle: 'A4试卷扫描',
+    pageCount: 0,
+    updatedAt: 0,
+  };
+
+  function broadcastSseEvent(eventName, payload) {
+    const line = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of sseClients) {
+      try {
+        res.write(line);
+      } catch {
+        sseClients.delete(res);
+      }
+    }
+  }
+
+  function getScannerBridgePublicState() {
+    const isFresh = scannerBridge.active && scannerBridge.port > 0 && Date.now() - scannerBridge.updatedAt < 4 * 60 * 60 * 1000;
+    return {
+      active: isFresh,
+      sessionTitle: scannerBridge.sessionTitle,
+      pageCount: scannerBridge.pageCount,
+      updatedAt: scannerBridge.updatedAt,
+      lastScanRequest,
+      proxyBase: '/__scan',
+    };
+  }
+
+  function registerScannerBridge(info = {}) {
+    scannerBridge.active = Boolean(info.active) && Number(info.port) > 0;
+    scannerBridge.port = Number(info.port) || 0;
+    scannerBridge.token = typeof info.token === 'string' ? info.token : '';
+    if (typeof info.sessionTitle === 'string' && info.sessionTitle.trim()) {
+      scannerBridge.sessionTitle = info.sessionTitle.trim().slice(0, 120);
+    }
+    if (Number.isFinite(Number(info.pageCount))) {
+      scannerBridge.pageCount = Math.max(0, Math.round(Number(info.pageCount)));
+    }
+    scannerBridge.updatedAt = Date.now();
+    const pub = getScannerBridgePublicState();
+    broadcastSseEvent('scanner-status', pub);
+    return pub;
+  }
+
+  function broadcastScanRequest(info = {}) {
+    if (typeof info.sessionTitle === 'string' && info.sessionTitle.trim()) {
+      scannerBridge.sessionTitle = info.sessionTitle.trim().slice(0, 120);
+    }
+    if (Number.isFinite(Number(info.pageCount))) {
+      scannerBridge.pageCount = Math.max(0, Math.round(Number(info.pageCount)));
+    }
+    lastScanRequest = {
+      id: `scan-${Date.now().toString(36)}`,
+      sessionTitle: scannerBridge.sessionTitle,
+      pageCount: scannerBridge.pageCount,
+      note: String(info.note || '').slice(0, 140),
+      requestedAt: Date.now(),
+      proxyBase: '/__scan',
+    };
+    broadcastSseEvent('scan-request', lastScanRequest);
+    return lastScanRequest;
+  }
   const loginFailures = new Map(); // ip -> { count, lockedUntil }
   const MAX_PIN_FAILURES = 5;
   const PIN_LOCKOUT_MS = 60_000;
@@ -772,6 +840,89 @@ function createLanHostGateway({
       return;
     }
 
+    // 4a. SSE real-time Continuity Event Bus for connected phones/tablets/Android
+    if (pathname === '/__lan_events' && request.method === 'GET') {
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      response.write(`event: connected\ndata: ${JSON.stringify({ ok: true, hostName, ts: Date.now() })}\n\n`);
+      response.write(`event: scanner-status\ndata: ${JSON.stringify(getScannerBridgePublicState())}\n\n`);
+      sseClients.add(response);
+      const keepAlive = setInterval(() => {
+        try {
+          response.write(': ping\n\n');
+        } catch {
+          clearInterval(keepAlive);
+          sseClients.delete(response);
+        }
+      }, 25000);
+      request.on('close', () => {
+        clearInterval(keepAlive);
+        sseClients.delete(response);
+      });
+      return;
+    }
+
+    // 4a-2. Unified Scanner Reverse Proxy (/__scan/* -> 127.0.0.1:<scannerPort>/*)
+    // Reuses the existing authenticated LAN session cookie — zero second QR code needed!
+    if (pathname === '/__scan' || pathname.startsWith('/__scan/')) {
+      const pub = getScannerBridgePublicState();
+      if (!pub.active || !scannerBridge.port || !scannerBridge.token) {
+        response.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: false, error: 'Mac 端 JackYun Scanner 尚未开启无线扫描服务' }));
+        return;
+      }
+      const subPath = pathname.slice('/__scan'.length) || '/';
+      const qs = urlObj.search || '';
+      const targetPath = `${subPath}${qs}`;
+      const fwdHeaders = { ...request.headers };
+      delete fwdHeaders['sec-fetch-site'];
+      delete fwdHeaders['sec-fetch-mode'];
+      delete fwdHeaders['sec-fetch-dest'];
+      delete fwdHeaders.cookie;
+      fwdHeaders.host = `127.0.0.1:${scannerBridge.port}`;
+      fwdHeaders.origin = `http://127.0.0.1:${scannerBridge.port}`;
+      fwdHeaders['x-jy-token'] = scannerBridge.token;
+
+      if (request.method === 'POST' && subPath.startsWith('/upload')) {
+        recordLanActivity({
+          device: summarizeUserAgent(sess.ua),
+          ip: sess.ip,
+          action: '接力拍摄直传 Scanner',
+          detail: scannerBridge.sessionTitle,
+        });
+      }
+
+      const proxyReq = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: scannerBridge.port,
+          path: targetPath,
+          method: request.method,
+          headers: fwdHeaders,
+        },
+        (proxyRes) => {
+          const respHeaders = { ...proxyRes.headers };
+          respHeaders['cache-control'] = 'no-store';
+          response.writeHead(proxyRes.statusCode || 200, respHeaders);
+          proxyRes.pipe(response);
+        },
+      );
+      proxyReq.on('error', () => {
+        if (!response.headersSent) {
+          response.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '无法连接本机 JackYun Scanner 服务' }));
+        } else {
+          response.end();
+        }
+      });
+      request.pipe(proxyReq);
+      return;
+    }
+
     // 4b. Authenticated LAN client metadata & logout endpoints for mobile/tablet shell
     if (pathname === '/__lan_client_info' && request.method === 'GET') {
       response.writeHead(200, {
@@ -1068,6 +1219,9 @@ function createLanHostGateway({
       return getStatus();
     },
     getStatus,
+    registerScannerBridge,
+    broadcastScanRequest,
+    getScannerBridgePublicState,
   };
 }
 

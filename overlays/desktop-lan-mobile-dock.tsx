@@ -61,7 +61,16 @@ export default function DesktopLanMobileDock() {
   const [lanInfo, setLanInfo] = useState<LanClientInfo | null>(null);
   const [hubOpen, setHubOpen] = useState(false);
   const [fileUploadBusy, setFileUploadBusy] = useState(false);
+  const [scannerOnline, setScannerOnline] = useState<{ active: boolean; sessionTitle: string; pageCount: number }>({
+    active: false,
+    sessionTitle: 'A4试卷扫描',
+    pageCount: 0,
+  });
+  const [scanBannerOpen, setScanBannerOpen] = useState(false);
+  const [scannerSentCount, setScannerSentCount] = useState(0);
+  const [scannerUploadBusy, setScannerUploadBusy] = useState(false);
   const macFileInputRef = useRef<HTMLInputElement | null>(null);
+  const scannerCameraRef = useRef<HTMLInputElement | null>(null);
 
   // Quick Task Add (writes directly to Mac SQLite)
   const [quickTaskText, setQuickTaskText] = useState('');
@@ -141,6 +150,73 @@ export default function DesktopLanMobileDock() {
       keepalive: true,
     }).catch(() => {});
   }, [lanInfo?.isLanClient]);
+
+  // Subscribe to Mac LAN SSE Continuity event bus (/__lan_events) for instant Scanner handoff
+  useEffect(() => {
+    if (!lanInfo?.isLanClient || typeof EventSource === 'undefined') return;
+    let closed = false;
+    const es = new EventSource('/__lan_events');
+    es.addEventListener('scanner-status', (ev) => {
+      if (closed) return;
+      try {
+        const data = JSON.parse((ev as MessageEvent).data || '{}');
+        setScannerOnline({
+          active: Boolean(data.active),
+          sessionTitle: String(data.sessionTitle || 'A4试卷扫描'),
+          pageCount: Number(data.pageCount || 0),
+        });
+      } catch {}
+    });
+    es.addEventListener('scan-request', (ev) => {
+      if (closed) return;
+      try {
+        const data = JSON.parse((ev as MessageEvent).data || '{}');
+        setScannerOnline({
+          active: true,
+          sessionTitle: String(data.sessionTitle || 'A4试卷扫描'),
+          pageCount: Number(data.pageCount || 0),
+        });
+        setScanBannerOpen(true);
+      } catch {}
+    });
+    return () => {
+      closed = true;
+      es.close();
+    };
+  }, [lanInfo?.isLanClient]);
+
+  const handleScannerContinuityPhoto = useCallback(
+    async (file: File | null) => {
+      if (!file || scannerUploadBusy) return;
+      setScannerUploadBusy(true);
+      const pid = jyProgress.start({
+        title: isEn ? 'Sending page to Mac Scanner…' : '正在直传高清页到 Mac Scanner…',
+        percent: 30,
+      });
+      try {
+        const res = await fetch('/__scan/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'image/jpeg' },
+          body: file,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        setScannerSentCount((n) => n + 1);
+        jyProgress.done(pid, {
+          title: isEn ? 'Received by Mac Scanner ✓' : 'Mac Scanner 已接收并裁边 ✓',
+          detail: scannerOnline.sessionTitle,
+        });
+      } catch (err) {
+        jyProgress.fail(pid, {
+          title: isEn ? 'Scanner upload failed' : '传给 Scanner 失败',
+          detail: err instanceof Error ? err.message : '请确认 Mac 端 JackYun Scanner 已打开',
+        });
+      } finally {
+        setScannerUploadBusy(false);
+        if (scannerCameraRef.current) scannerCameraRef.current.value = '';
+      }
+    },
+    [scannerUploadBusy, isEn, scannerOnline.sessionTitle],
+  );
 
   // Report page navigation to Mac top-right live HUD in real time
   useEffect(() => {
@@ -366,6 +442,64 @@ export default function DesktopLanMobileDock() {
         className="hidden"
         onChange={(e) => void handleLanFileTransfer(e.target.files?.[0] || null)}
       />
+      <input
+        ref={scannerCameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => void handleScannerContinuityPhoto(e.target.files?.[0] || null)}
+      />
+
+      {/* Apple Continuity-style Scanner Handoff Banner (Zero second QR scan!) */}
+      {scanBannerOpen && scannerOnline.active && (
+        <div
+          style={{ bottom: 'calc(76px + env(safe-area-inset-bottom, 0px))' }}
+          className="fixed left-1/2 z-[9991] w-[min(94vw,440px)] -translate-x-1/2 rounded-[22px] border border-sky-400/35 bg-[#12141c]/92 p-3.5 text-white shadow-[0_18px_48px_rgba(0,0,0,0.55)] backdrop-blur-2xl"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400">
+                <span className="material-icons-round text-[22px]">document_scanner</span>
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-[13.5px] font-semibold text-white">
+                  {isEn ? 'Mac Scanner Ready' : 'Mac 正在扫描试卷 · 接力拍摄'}
+                </p>
+                <p className="truncate text-[11.5px] text-white/60">
+                  {scannerOnline.sessionTitle}
+                  {scannerSentCount > 0 ? ` · 已传 ${scannerSentCount} 页 ✓` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setScanBannerOpen(false)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-white/70"
+              aria-label="关闭"
+            >
+              ×
+            </button>
+          </div>
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={scannerUploadBusy}
+              onClick={() => scannerCameraRef.current?.click()}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-500 py-2.5 text-[13px] font-semibold text-white active:scale-[0.98] disabled:opacity-50"
+            >
+              <span className="material-icons-round text-[18px]">photo_camera</span>
+              <span>{scannerUploadBusy ? '上传中…' : isEn ? 'Capture to Mac' : '立即拍照直传'}</span>
+            </button>
+            <a
+              href="/__scan/"
+              className="flex items-center justify-center gap-1 rounded-xl bg-white/10 px-3.5 py-2.5 text-[12.5px] font-medium text-white/90 active:scale-[0.98]"
+            >
+              <span>{isEn ? 'Full Remote' : '完整扫描台'}</span>
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Clean Apple iOS Bottom Sheet (No nested wireframe boxes) */}
       {hubOpen && (

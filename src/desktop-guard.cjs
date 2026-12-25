@@ -1071,6 +1071,53 @@ http.Server.prototype.emit = function (event, ...args) {
       version: resolvedDesktopVersion,
     });
   }
+  if (
+    url.pathname === '/__desktop/v1/scanner/register' ||
+    url.pathname === '/__desktop/v1/scanner/request-phone' ||
+    url.pathname === '/__desktop/v1/scanner/status'
+  ) {
+    const gateway = require('./lan-host-gateway.cjs').getDefaultGateway({
+      upstreamPort: port,
+      desktopSecret: secret,
+      version: resolvedDesktopVersion,
+    });
+    if (url.pathname === '/__desktop/v1/scanner/status' && request.method === 'GET') {
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: true, result: gateway.getScannerBridgePublicState() }));
+      return true;
+    }
+    if (request.headers['x-jackyun-remote-lan'] === '1') {
+      response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ ok: false, error: '仅限 Mac 本机注册 Scanner' }));
+      return true;
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+      return true;
+    }
+    const chunks = [];
+    let bytes = 0;
+    request.on('data', (c) => {
+      bytes += c.length;
+      if (bytes <= 16 * 1024) chunks.push(c);
+    });
+    request.on('end', () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const result =
+          url.pathname === '/__desktop/v1/scanner/register'
+            ? gateway.registerScannerBridge(body)
+            : gateway.broadcastScanRequest(body);
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, result }));
+      } catch {
+        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      }
+    });
+    return true;
+  }
   if (url.pathname === '/__desktop/v1/lyrics') {
     handleLyricsApi(request, response);
     return true;
