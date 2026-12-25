@@ -10,7 +10,7 @@ Official plugin packages and the GitHub plugin registry (`registry.json`). Plugi
 | `class-island` | Floating timetable status bar | macOS, Web, Android |
 | `cue-explorer` | Local SQLite CUE inspector & search | macOS, Web |
 | `deep-calmness` | Ambient soundscape generator | macOS, Web, Android |
-| `jackyun-scanner` | Native bridge to JackYun Scanner 4K | macOS |
+| `jackyun-scanner` | Native bridge to JackYun Scanner | macOS |
 | `keep-awake` | macOS `caffeinate` sleep prevention | macOS |
 | `lan-file-drop` | LocalDrop LAN file transfer | macOS, Web |
 | `lan-music-sync` | Synchronized LAN music playback | macOS, Web |

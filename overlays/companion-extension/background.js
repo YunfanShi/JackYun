@@ -1207,7 +1207,7 @@ function setupContextMenus() {
     });
     chrome.contextMenus.create({
       id: 'jy-launch-scanner',
-      title: '启动 JackYun Scanner 4K 扫描仪',
+      title: '启动 JackYun Scanner',
       contexts: ['page'],
     });
     chrome.contextMenus.create({

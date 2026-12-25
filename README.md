@@ -26,7 +26,7 @@ JackYun combines spaced-repetition flashcards (FSRS), task and timetable schedul
 - **Focus & Blocking** — Pomodoro timer, ambient noise, macOS app/site blocking with community rulesets (Clash / v2fly / Surge / Hosts), and floating timetable/focus windows.
 - **Music Studio** — Local audio library with dual-deck crossfade, macOS media key integration, and NetEase / LRCLIB synced lyrics.
 - **Companion Extension (`v2.6.0`)** — Chrome/Edge extension adding a ChatGPT Feynman review split panel (marking-point tracking, spoiler masking), web clipper, and focus block overlay.
-- **JackYun Scanner 4K** — Companion macOS native app (Swift / Metal / CoreML) for A4 exam paper scanning, OCR, and direct crop-to-CUE export.
+- **JackYun Scanner** — Companion macOS native app (Swift / Metal / CoreML) for A4 exam paper scanning, OCR, and direct crop-to-CUE export.
 
 ## Installation
 

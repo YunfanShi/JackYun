@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JackYun Scanner · 原生 4K 试卷扫描与 Google Drive 中心</title>
+  <title>JackYun Scanner · 原生试卷扫描与 Google Drive 中心</title>
   <script src="/__desktop/v1/sdk.js"></script>
   <style>
     :root {
@@ -491,7 +491,7 @@
           </div>
           <h1>JackYun Scanner 原生文档扫描插件</h1>
           <p class="subtitle">
-            Apple Silicon 原生 Swift/Metal 4K 试卷扫描仪 · 仅识别真实纸张（自动排除人物/白墙）· 空格即扫 · 正常色彩默认 · Google Drive 自动归档
+            Apple Silicon 原生 Swift/Metal 试卷扫描仪 · 仅识别真实纸张（自动排除人物/白墙）· 空格即扫 · 正常色彩默认 · Google Drive 自动归档
           </p>
         </div>
       </div>
@@ -1205,7 +1205,7 @@
       var args = [];
       if (cur && cur.id) args.push('--preset', cur.id);
       if (state.config && state.config.autoUploadAfterExport) args.push('--auto-upload');
-      showNotice('正在唤起 JackYun Scanner 原生 4K 扫描仪…', 'info');
+      showNotice('正在唤起 JackYun Scanner…', 'info');
       try {
         await window.JackYunDesktop.native.launch(args);
         showNotice('已启动 JackYun Scanner（当前预设：' + (cur ? cur.name : '默认') + ' · 按空格即可快速扫描）', 'ok');

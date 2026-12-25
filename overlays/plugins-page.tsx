@@ -1541,7 +1541,7 @@ export default function PluginsPlatformPage() {
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#60a5fa] to-[#3b82f6] px-4 py-2.5 text-xs font-semibold text-[#060913] shadow-[0_8px_24px_-8px_rgba(96,165,250,0.65)] transition-all hover:brightness-110"
               >
                 <span className="material-icons-round text-base">document_scanner</span>
-                <span>{locale === 'en' ? 'Launch 4K Scanner' : '一键启动 4K 扫描仪'}</span>
+                <span>{locale === 'en' ? 'Launch JackYun Scanner' : '一键启动 JackYun Scanner'}</span>
               </button>
             )}
             <button

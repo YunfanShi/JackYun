@@ -301,7 +301,7 @@ function createLanHostGateway({
       mesh.registerService({
         serviceId: 'scanner',
         pluginId: 'jackyun-scanner',
-        title: 'JackYun Scanner 4K',
+        title: 'JackYun Scanner',
         active: scannerBridge.active,
         port: scannerBridge.port,
         token: scannerBridge.token,

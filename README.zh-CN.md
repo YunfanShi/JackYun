@@ -26,7 +26,7 @@ JackYun 将间隔重复卡片（FSRS）、任务与课表、Markdown 笔记、�
 - **专注与防分心** — 番茄钟、环境白噪音、macOS 应用/网站拦截（支持 Clash / v2fly / Surge / Hosts 规则导入）及课表/专注悬浮窗。
 - **音乐工作室** — 本地音频库，支持双轨 Crossfade 切歌、macOS 物理媒体键接管与网易云 / LRCLIB 双源歌词同步。
 - **Companion 扩展（`v2.6.0`）** — Chrome / Edge 扩展，提供 ChatGPT 右侧费曼复习分屏（采分点追踪、防剧透遮罩）、网页剪藏与专注拦截页。
-- **JackYun Scanner 4K** — 配套 macOS 原生扫描应用（Swift / Metal / CoreML），支持 A4 试卷扫描、离线 OCR 与框选错题直推 CUE。
+- **JackYun Scanner** — 配套 macOS 原生扫描应用（Swift / Metal / CoreML），支持 A4 试卷扫描、离线 OCR 与框选错题直推 CUE。
 
 ## 安装
 

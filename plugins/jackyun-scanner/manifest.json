@@ -44,7 +44,7 @@
     "commands": [
       {
         "id": "jackyun-scanner.launch",
-        "title": "启动原生 4K 试卷扫描仪",
+        "title": "启动 JackYun Scanner",
         "icon": "document_scanner",
         "shortcut": "⌘⇧S",
         "action": "native-launch",
@@ -96,6 +96,6 @@
   },
   "minDesktopVersion": "0.4.3",
   "files": {
-    "index.html": "8cd7e1401a323c074a37e38528b0eff7aa62920dcb0d4adfae782649eba35f8c"
+    "index.html": "86a6cd4c3dbfe10538d84fb9551370211ccfc0f2ecde47aacd0b5478c99dbb5d"
   }
 }

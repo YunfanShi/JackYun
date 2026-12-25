@@ -1,6 +1,6 @@
 # JackYun Platform Mesh Specification (v1.0)
 
-`src/platform-mesh.cjs` defines the unified Continuity, Home-Server, and Plugin runtime substrate shared across macOS Desktop, Mac LAN Gateway (`:45820`), Mobile/Tablet Web, Android, Chrome Companion, Watch, and native plugins (such as JackYun Scanner 4K).
+`src/platform-mesh.cjs` defines the unified Continuity, Home-Server, and Plugin runtime substrate shared across macOS Desktop, Mac LAN Gateway (`:45820`), Mobile/Tablet Web, Android, Chrome Companion, Watch, and native plugins (such as JackYun Scanner).
 
 Its goal is to provide **one standard set of primitives** so new plugins and cross-device workflows (Mac operating Phone, Phone operating Mac, or Mac acting as a private LAN server) require **zero extra ports, zero extra QR codes, and zero custom auth code**.
 
@@ -19,7 +19,7 @@ Mac Host (JackYun Desktop :45817 loopback + :45820 LAN Gateway)
 └── Connected Clients (Authenticated via 7-day LAN Cookie or Loopback)
     ├── iPhone / iPad / Android Browser
     ├── JackYun Android Native App
-    ├── JackYun Scanner 4K (registered as serviceId: "scanner")
+    ├── JackYun Scanner (registered as serviceId: "scanner")
     ├── Chrome Companion Extension
     └── Future Plugins / Sidecars (Python, Swift, Rust, Node)
 ```
@@ -63,7 +63,7 @@ Any local native app or plugin sidecar running on `127.0.0.1:<port>` can expose 
 {
   "serviceId": "scanner",
   "pluginId": "jackyun-scanner",
-  "title": "JackYun Scanner 4K",
+  "title": "JackYun Scanner",
   "port": 54321,
   "token": "internal-random-secret",
   "tokenHeader": "x-jy-token",
