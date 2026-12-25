@@ -54,11 +54,15 @@ function todayYmd(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function todayFriendlyDate(): string {
+  const d = new Date();
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return `${d.getMonth() + 1}月${d.getDate()}日 · ${weekdays[d.getDay()]}`;
+}
+
 function fmtMmSs(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
 async function sqlPost<T = unknown>(payload: Record<string, unknown>): Promise<T> {
@@ -78,13 +82,13 @@ export default function JackYunMobileAppPage() {
   const [toast, setToast] = useState<string>('');
 
   // Connection & Telemetry
-  const [hostName, setHostName] = useState<string>('Mac 主机');
+  const [hostName, setHostName] = useState<string>('Mac');
   const [deviceLabel, setDeviceLabel] = useState<string>('Mobile');
   const [isLanClient, setIsLanClient] = useState<boolean>(false);
   const [online, setOnline] = useState<boolean>(true);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
-  // Today Tab State
+  // Today Tab
   const [tasks, setTasks] = useState<MobileTask[]>([]);
   const [courses, setCourses] = useState<MobileCourse[]>([]);
   const [loadingToday, setLoadingToday] = useState<boolean>(true);
@@ -92,7 +96,7 @@ export default function JackYunMobileAppPage() {
   const [quickTaskInput, setQuickTaskInput] = useState<string>('');
   const [quickBusy, setQuickBusy] = useState<boolean>(false);
 
-  // CUE Flashcard Tab State
+  // CUE Flashcard Tab
   const [dueCues, setDueCues] = useState<MobileCue[]>([]);
   const [cueSubjectFilter, setCueSubjectFilter] = useState<string>('ALL');
   const [cueIndex, setCueIndex] = useState<number>(0);
@@ -102,35 +106,35 @@ export default function JackYunMobileAppPage() {
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const [captureBusy, setCaptureBusy] = useState<boolean>(false);
 
-  // AI Chat Tab State
-  const [aiModelLabel, setAiModelLabel] = useState<string>('Mac 本机模型');
+  // AI Chat Tab
+  const [aiModelLabel, setAiModelLabel] = useState<string>('本机 AI');
   const [aiEndpoint, setAiEndpoint] = useState<{ baseUrl?: string; model?: string; providerId?: string }>({});
   const [aiMessages, setAiMessages] = useState<ChatMsg[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      content: '你好！已直连 Mac 本地 AI，可以问我错题思路、今晚学习安排，或让我给你出变式题。',
+      content: '你好，随时问我错题解析、知识点梳理，或者让我帮你规划今晚复习。',
     },
   ]);
   const [aiInput, setAiInput] = useState<string>('');
   const [aiBusy, setAiBusy] = useState<boolean>(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Focus Timer & Mac Music Remote State
+  // Focus & Music Remote
   const [focusPresetMin, setFocusPresetMin] = useState<number>(25);
   const [focusLeftSec, setFocusLeftSec] = useState<number>(25 * 60);
   const [focusRunning, setFocusRunning] = useState<boolean>(false);
   const [focusTask, setFocusTask] = useState<MobileTask | null>(null);
   const [musicTrack, setMusicTrack] = useState<{ title?: string; artist?: string; playing?: boolean } | null>(null);
 
-  // More / Trash Tab State
+  // Trash
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
 
   const showNotice = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((cur) => (cur === msg ? '' : cur));
-    }, 2600);
+    }, 2400);
   }, []);
 
   const reportActivity = useCallback((action: string, detail = '') => {
@@ -142,7 +146,6 @@ export default function JackYunMobileAppPage() {
     }).catch(() => {});
   }, []);
 
-  // 1. Live Ping & LAN Info
   const checkConnectivity = useCallback(async () => {
     const t0 = performance.now();
     try {
@@ -152,9 +155,7 @@ export default function JackYunMobileAppPage() {
         setLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
         return;
       }
-    } catch {
-      // Fallback probe for non-LAN local/web mode
-    }
+    } catch {}
     try {
       const res2 = await fetch('/api/health', { cache: 'no-store' });
       setOnline(res2.ok);
@@ -165,7 +166,6 @@ export default function JackYunMobileAppPage() {
     }
   }, []);
 
-  // 2. Load Today Data (Tasks + Timetable + Due CUEs)
   const loadTodayData = useCallback(async () => {
     setLoadingToday(true);
     try {
@@ -192,7 +192,6 @@ export default function JackYunMobileAppPage() {
     }
   }, []);
 
-  // 3. Load Mac Local AI Discovery & Music Snapshot
   const loadAiAndMusic = useCallback(async () => {
     try {
       const res = await fetch('/__desktop/v1/local-ai/discover', { cache: 'no-store' });
@@ -201,7 +200,7 @@ export default function JackYunMobileAppPage() {
         const providers = Array.isArray(j?.result?.providers) ? j.result.providers : [];
         const ready = providers.find((p: { online?: boolean; models?: string[] }) => p.online && Array.isArray(p.models) && p.models.length > 0);
         if (ready) {
-          setAiModelLabel(`${ready.name || ready.id} · ${ready.models[0]}`);
+          setAiModelLabel(String(ready.models[0]));
           setAiEndpoint({ baseUrl: ready.baseUrl, model: ready.models[0], providerId: ready.id });
         }
       }
@@ -211,11 +210,7 @@ export default function JackYunMobileAppPage() {
       if (res.ok) {
         const j = await res.json();
         if (j?.track) {
-          setMusicTrack({
-            title: j.track.title || '',
-            artist: j.track.artist || '',
-            playing: Boolean(j.playing),
-          });
+          setMusicTrack({ title: j.track.title || '', artist: j.track.artist || '', playing: Boolean(j.playing) });
         }
       }
     } catch {}
@@ -241,7 +236,7 @@ export default function JackYunMobileAppPage() {
           const j = await res.json();
           if (j?.ok && j?.isLanClient) {
             setIsLanClient(true);
-            setHostName(String(j.hostName || 'Mac 主机'));
+            setHostName(String(j.hostName || 'Mac'));
             setDeviceLabel(String(j.device || 'Mobile'));
           }
         }
@@ -255,25 +250,24 @@ export default function JackYunMobileAppPage() {
 
   useEffect(() => {
     const names: Record<MobileTab, string> = {
-      today: '移动端 · 今日待办',
-      cue: '移动端 · 错题闪卡复习',
-      ai: '移动端 · AI 对话',
-      focus: '移动端 · 专注计时与音乐遥控',
-      more: '移动端 · 更多工具与连接',
+      today: '查看今日待办',
+      cue: '复习错题闪卡',
+      ai: '使用 AI 对话',
+      focus: '专注与音乐遥控',
+      more: '浏览工作台',
     };
     reportActivity(names[tab], `/m#${tab}`);
     if (tab === 'more') void loadTrash();
     if (tab === 'focus') void loadAiAndMusic();
   }, [tab, reportActivity, loadTrash, loadAiAndMusic]);
 
-  // Focus Countdown Ticker
   useEffect(() => {
     if (!focusRunning) return;
     const id = window.setInterval(() => {
       setFocusLeftSec((prev) => {
         if (prev <= 1) {
           setFocusRunning(false);
-          showNotice('专注完成！已记录专注时长');
+          showNotice('专注完成，已记录时长');
           if (focusTask) {
             void sqlPost({ action: 'task-log-focus', id: focusTask.id, minutes: focusPresetMin, completedPomodoro: true }).catch(() => {});
           }
@@ -286,21 +280,19 @@ export default function JackYunMobileAppPage() {
     return () => window.clearInterval(id);
   }, [focusRunning, focusTask, focusPresetMin, showNotice, reportActivity]);
 
-  // Task Toggle
   const toggleTaskDone = async (task: MobileTask) => {
     const nextStatus = task.status === 'done' ? 'todo' : 'done';
     setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
     try {
       await sqlPost({ action: 'task-update', id: task.id, patch: { status: nextStatus } });
       reportActivity(nextStatus === 'done' ? '完成任务' : '恢复待办', task.title);
-      showNotice(nextStatus === 'done' ? `已完成：${task.title}` : '已恢复为待办');
+      if (nextStatus === 'done') showNotice(`已完成 · ${task.title}`);
     } catch {
       await loadTodayData();
-      showNotice('同步失败，请检查网络连接');
+      showNotice('同步失败');
     }
   };
 
-  // Smart Quick Task Add
   const submitQuickTask = async () => {
     const text = quickTaskInput.trim();
     if (!text || quickBusy) return;
@@ -324,8 +316,8 @@ export default function JackYunMobileAppPage() {
       await sqlPost({ action: 'task-create', tasks: [item] });
       setQuickTaskInput('');
       setQuickSheetOpen(false);
-      reportActivity('移动端快添任务', item.title);
-      showNotice(`已添加到今日：${item.title}`);
+      reportActivity('添加待办', item.title);
+      showNotice(`已添加 · ${item.title}`);
       await loadTodayData();
     } catch {
       showNotice('添加失败，请重试');
@@ -334,7 +326,6 @@ export default function JackYunMobileAppPage() {
     }
   };
 
-  // Camera Snap -> Mac CUE
   const handleCameraFile = async (file: File | null) => {
     if (!file || captureBusy) return;
     setCaptureBusy(true);
@@ -350,9 +341,9 @@ export default function JackYunMobileAppPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           source: 'mobile-app-camera',
-          title: `手机快拍错题 · ${file.name}`,
+          title: `随手拍错题 · ${file.name}`,
           subject: cueSubjectFilter !== 'ALL' ? cueSubjectFilter : '未分类',
-          prompt: `手机快拍错题 · ${file.name}`,
+          prompt: `随手拍错题 · ${file.name}`,
           imageDataUrl: dataUrl,
           capturedAt: new Date().toISOString(),
         }),
@@ -361,37 +352,33 @@ export default function JackYunMobileAppPage() {
         await sqlPost({
           action: 'cue-create',
           cue: {
-            subjectName: cueSubjectFilter !== 'ALL' ? cueSubjectFilter : '手机快拍',
-            prompt: `手机快拍错题 · ${file.name}`,
+            subjectName: cueSubjectFilter !== 'ALL' ? cueSubjectFilter : '随手拍',
+            prompt: `随手拍错题 · ${file.name}`,
             answer: '',
           },
         });
       }
       reportActivity('拍照上传错题', file.name);
-      showNotice('已直传到 Mac 错题收集箱');
+      showNotice('已存入错题本');
       setQuickSheetOpen(false);
     } catch {
-      showNotice('上传失败，请检查与 Mac 的连接');
+      showNotice('上传失败');
     } finally {
       setCaptureBusy(false);
       if (cameraRef.current) cameraRef.current.value = '';
     }
   };
 
-  // CUE Flashcard Filter & Rating
   const cueSubjects = useMemo(() => {
     const s = new Set<string>();
-    for (const c of dueCues) {
-      if (c.subjectName) s.add(c.subjectName);
-    }
+    for (const c of dueCues) if (c.subjectName) s.add(c.subjectName);
     return ['ALL', ...Array.from(s)];
   }, [dueCues]);
 
-  const filteredCues = useMemo(() => {
-    if (cueSubjectFilter === 'ALL') return dueCues;
-    return dueCues.filter((c) => c.subjectName === cueSubjectFilter);
-  }, [dueCues, cueSubjectFilter]);
-
+  const filteredCues = useMemo(
+    () => (cueSubjectFilter === 'ALL' ? dueCues : dueCues.filter((c) => c.subjectName === cueSubjectFilter)),
+    [dueCues, cueSubjectFilter],
+  );
   const activeCue = filteredCues[cueIndex] || null;
 
   const rateActiveCue = async (rating: 1 | 2 | 3 | 4) => {
@@ -399,23 +386,19 @@ export default function JackYunMobileAppPage() {
     setCueRatingBusy(true);
     const labelMap = { 1: '忘了', 2: '模糊', 3: '想起', 4: '秒杀' };
     try {
-      await sqlPost({
-        action: 'cue-review',
-        review: { cueId: activeCue.id, rating, mode: 'mobile-flashcard' },
-      });
-      reportActivity(`复习错题 (${labelMap[rating]})`, activeCue.subjectName || activeCue.prompt.slice(0, 24));
+      await sqlPost({ action: 'cue-review', review: { cueId: activeCue.id, rating, mode: 'mobile-flashcard' } });
+      reportActivity(`复习错题 (${labelMap[rating]})`, activeCue.subjectName || activeCue.prompt.slice(0, 20));
       setCueReviewedCount((n) => n + 1);
       setCueRevealed(false);
       setDueCues((prev) => prev.filter((c) => c.id !== activeCue.id));
       setCueIndex(0);
     } catch {
-      showNotice('保存评分失败');
+      showNotice('保存失败');
     } finally {
       setCueRatingBusy(false);
     }
   };
 
-  // AI Chat Submit
   const sendAiMessage = async (overrideText?: string) => {
     const text = (overrideText ?? aiInput).trim();
     if (!text || aiBusy) return;
@@ -424,7 +407,7 @@ export default function JackYunMobileAppPage() {
     setAiMessages(nextHistory);
     setAiInput('');
     setAiBusy(true);
-    reportActivity('向 Mac 本地 AI 提问', text.slice(0, 32));
+    reportActivity('AI 提问', text.slice(0, 28));
     window.setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
     try {
       const res = await fetch('/__desktop/v1/local-ai/chat', {
@@ -435,26 +418,22 @@ export default function JackYunMobileAppPage() {
           model: aiEndpoint.model,
           providerId: aiEndpoint.providerId,
           messages: [
-            { role: 'system', content: '你是 JackYun 移动端学习助手，回答简洁清晰、适合手机屏幕阅读，支持中文与学科公式说明。' },
+            { role: 'system', content: '你是 JackYun 学习助手，回答精炼清晰、适合手机阅读。' },
             ...nextHistory.slice(-10).map((m) => ({ role: m.role, content: m.content })),
           ],
         }),
       });
       const j = await res.json().catch(() => ({}));
-      const reply = String(j?.result?.content || j?.content || j?.choices?.[0]?.message?.content || j?.error || 'Mac 本地模型未响应，请确认 LM Studio / Ollama 已加载模型。');
+      const reply = String(j?.result?.content || j?.content || j?.choices?.[0]?.message?.content || j?.error || '本地模型未响应，请检查 LM Studio / Ollama。');
       setAiMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'assistant', content: reply }]);
     } catch {
-      setAiMessages((prev) => [
-        ...prev,
-        { id: `a-${Date.now()}`, role: 'assistant', content: '暂时无法连接 Mac 本地模型，请检查网络或确认 Mac 端本地 AI 服务已启动。' },
-      ]);
+      setAiMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'assistant', content: '暂时无法连接本机 AI 服务。' }]);
     } finally {
       setAiBusy(false);
       window.setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     }
   };
 
-  // Mac Music Remote Control
   const controlMacMusic = async (command: 'prev' | 'playpause' | 'next') => {
     try {
       await fetch('/__desktop/v1/lyrics', {
@@ -462,10 +441,10 @@ export default function JackYunMobileAppPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'control', command }),
       });
-      reportActivity('遥控 Mac 音乐', command);
+      reportActivity('遥控音乐', command);
       window.setTimeout(() => void loadAiAndMusic(), 450);
     } catch {
-      showNotice('音乐控制失败');
+      showNotice('控制失败');
     }
   };
 
@@ -473,21 +452,16 @@ export default function JackYunMobileAppPage() {
   const doneTasks = useMemo(() => tasks.filter((t) => t.status === 'done'), [tasks]);
   const remainMin = useMemo(() => todoTasks.reduce((s, t) => s + (Number(t.durationMinutes) || 25), 0), [todoTasks]);
   const completionPct = tasks.length > 0 ? Math.round((doneTasks.length / tasks.length) * 100) : 0;
+  const focusProgress = focusPresetMin > 0 ? 1 - focusLeftSec / (focusPresetMin * 60) : 0;
 
   return (
     <div
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
-        paddingBottom: 'calc(84px + env(safe-area-inset-bottom, 0px))',
+        paddingBottom: 'calc(102px + env(safe-area-inset-bottom, 0px))',
       }}
-      className="min-h-[100dvh] bg-[#09090d] text-[#f5f5f7] antialiased selection:bg-blue-500/30"
+      className="min-h-[100dvh] bg-black text-[#f5f5f7] antialiased selection:bg-blue-500/30"
     >
-      {/* Subtle Ambient Apple-Style Background Glow */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -left-24 -top-24 h-72 w-72 rounded-full bg-indigo-600/20 blur-[90px]" />
-        <div className="absolute -bottom-24 -right-24 h-80 w-80 rounded-full bg-blue-500/15 blur-[100px]" />
-      </div>
-
       {/* Hidden Native Camera Input */}
       <input
         ref={cameraRef}
@@ -498,177 +472,208 @@ export default function JackYunMobileAppPage() {
         onChange={(e) => void handleCameraFile(e.target.files?.[0] || null)}
       />
 
-      {/* Top Glass Header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.08] bg-[#09090d]/80 px-4 py-3 backdrop-blur-2xl">
-        <div>
-          <div className="text-[11px] font-medium uppercase tracking-wider text-white/45">JackYun Mobile</div>
-          <h1 className="text-lg font-semibold tracking-tight">
-            {tab === 'today' && '今日学习'}
-            {tab === 'cue' && '错题闪卡'}
-            {tab === 'ai' && 'AI 助手'}
-            {tab === 'focus' && '深度专注'}
-            {tab === 'more' && '工作台与连接'}
-          </h1>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            void checkConnectivity();
-            setTab('more');
-          }}
-          className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-3 py-1.5 text-[11px] font-medium active:scale-95"
-        >
-          <span className={`h-2 w-2 rounded-full ${online ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-          <span className="max-w-[100px] truncate">{isLanClient ? hostName : 'JackYun'}</span>
-          {online && latencyMs !== null && <span className="font-mono text-[10px] text-white/50">{latencyMs}ms</span>}
-        </button>
-      </header>
-
-      {/* Floating Toast */}
+      {/* iOS-Style Floating Pill Toast */}
       {toast && (
-        <div className="fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-black/85 px-4 py-2 text-xs font-medium text-white shadow-2xl backdrop-blur-xl">
+        <div className="fixed left-1/2 top-5 z-50 -translate-x-1/2 rounded-full bg-[#24242b]/95 px-4 py-2 text-[13px] font-medium text-white shadow-[0_12px_36px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
           {toast}
         </div>
       )}
 
-      {/* Main Content Area */}
-      <main className="relative z-10 mx-auto max-w-xl px-4 pt-4">
-        {/* ==================== TAB 1: TODAY ==================== */}
+      {/* Main Content Container */}
+      <main className="mx-auto max-w-[500px] px-5 pt-4">
+        {/* Apple iOS Large Title Header */}
+        <header className="mb-5 flex items-end justify-between">
+          <div>
+            <div className="text-[12px] font-medium text-white/45">{todayFriendlyDate()}</div>
+            <h1 className="mt-0.5 text-[30px] font-bold leading-tight tracking-[-0.03em] text-white">
+              {tab === 'today' && '今天'}
+              {tab === 'cue' && '错题'}
+              {tab === 'ai' && 'AI 助手'}
+              {tab === 'focus' && '专注'}
+              {tab === 'more' && '我的'}
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void checkConnectivity();
+              if (tab !== 'more') setTab('more');
+            }}
+            className="mb-1 flex items-center gap-1.5 rounded-full bg-[#1c1c21] px-3 py-1.5 text-[12px] font-medium text-white/80 transition-transform active:scale-95"
+          >
+            <span className={`h-2 w-2 rounded-full ${online ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+            <span>{isLanClient ? hostName : '已就绪'}</span>
+            {online && latencyMs !== null && <span className="font-mono text-[11px] text-white/40">{latencyMs}ms</span>}
+          </button>
+        </header>
+
+        {/* ==================== TAB 1: TODAY (Apple Fitness + Things 3) ==================== */}
         {tab === 'today' && (
-          <div className="space-y-4">
-            {/* Progress Hero Card */}
-            <section className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4 shadow-xl backdrop-blur-xl">
-              <div className="flex items-center justify-between gap-4">
+          <div className="space-y-6">
+            {/* Hero Ambient Bento Card */}
+            <section className="relative overflow-hidden rounded-[28px] bg-gradient-to-br from-[#1d2238] via-[#171824] to-[#131319] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
+              <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-blue-500/20 blur-3xl" />
+              <div className="relative flex items-center justify-between gap-4">
                 <div>
-                  <div className="text-xs text-white/55">{todayYmd()}</div>
-                  <div className="mt-1 text-2xl font-semibold tabular-nums">
-                    {doneTasks.length} / {tasks.length} <span className="text-sm font-normal text-white/55">项完成</span>
+                  <div className="text-[13px] font-medium text-white/60">今日节奏</div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="text-[34px] font-bold leading-none tracking-tight tabular-nums text-white">
+                      {completionPct}%
+                    </span>
+                    <span className="text-[13px] text-white/50">
+                      {doneTasks.length}/{tasks.length} 项
+                    </span>
                   </div>
-                  <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-white/65">
-                    <span className="rounded-full bg-white/[0.07] px-2.5 py-0.5">剩余约 {remainMin}m</span>
-                    <button
-                      type="button"
-                      onClick={() => setTab('cue')}
-                      className="rounded-full bg-blue-500/20 px-2.5 py-0.5 text-blue-300"
-                    >
-                      到期错题 {dueCues.length} 张 →
-                    </button>
+                  <div className="mt-3 flex items-center gap-2 text-[12px] text-white/65">
+                    <span>剩余约 {remainMin} 分钟</span>
+                    <span className="text-white/25">·</span>
+                    <span>{dueCues.length} 张错题待刷</span>
                   </div>
                 </div>
-                <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
-                  <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64">
-                    <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="6" />
+                <div className="relative flex h-[74px] w-[74px] shrink-0 items-center justify-center">
+                  <svg className="h-full w-full -rotate-90" viewBox="0 0 72 72">
+                    <circle cx="36" cy="36" r="29" fill="none" stroke="rgba(255,255,255,0.09)" strokeWidth="7" />
                     <circle
-                      cx="32"
-                      cy="32"
-                      r="26"
+                      cx="36"
+                      cy="36"
+                      r="29"
                       fill="none"
-                      stroke="#60a5fa"
-                      strokeWidth="6"
+                      stroke="#3b82f6"
+                      strokeWidth="7"
                       strokeLinecap="round"
-                      strokeDasharray={`${(completionPct / 100) * 163.36} 163.36`}
+                      strokeDasharray={`${(completionPct / 100) * 182.2} 182.2`}
                     />
                   </svg>
-                  <span className="absolute text-xs font-semibold tabular-nums">{completionPct}%</span>
+                  <span className="material-icons-round absolute text-[22px] text-blue-400">bolt</span>
                 </div>
+              </div>
+
+              {/* Quick 2-Column Action Pills */}
+              <div className="relative mt-4 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setTab('cue')}
+                  className="flex items-center justify-center gap-1.5 rounded-[16px] bg-white py-2.5 text-[13px] font-semibold text-black transition-transform active:scale-[0.97]"
+                >
+                  <span className="material-icons-round text-[17px]">style</span>
+                  <span>刷错题 ({dueCues.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraRef.current?.click()}
+                  className="flex items-center justify-center gap-1.5 rounded-[16px] bg-white/12 py-2.5 text-[13px] font-semibold text-white backdrop-blur-md transition-transform active:scale-[0.97]"
+                >
+                  <span className="material-icons-round text-[17px]">photo_camera</span>
+                  <span>拍错题</span>
+                </button>
               </div>
             </section>
 
-            {/* Today's Courses Horizontal Rail */}
+            {/* Horizontal Course Cards (Apple Calendar style) */}
             {courses.length > 0 && (
               <section>
-                <div className="mb-2 flex items-center justify-between px-1">
-                  <span className="text-xs font-semibold text-white/60">今日课表 ({courses.length})</span>
-                  <button type="button" onClick={() => router.push('/schedule')} className="text-[11px] text-blue-400">
-                    完整课表
+                <div className="mb-2.5 flex items-center justify-between px-1">
+                  <h2 className="text-[15px] font-semibold text-white/90">今日课程</h2>
+                  <button type="button" onClick={() => router.push('/schedule')} className="text-[13px] font-medium text-blue-400">
+                    全部
                   </button>
                 </div>
-                <div className="flex gap-2.5 overflow-x-auto pb-1">
+                <div className="-mx-5 flex gap-3 overflow-x-auto px-5 pb-1">
                   {courses.map((c, idx) => (
                     <div
                       key={c.id || idx}
-                      className="min-w-[140px] shrink-0 rounded-2xl border border-white/10 bg-white/[0.045] p-3"
+                      className="min-w-[148px] shrink-0 rounded-[20px] bg-[#16161b] p-3.5"
                     >
-                      <div className="text-[10px] font-mono text-white/50">
-                        {c.startTime || '--:--'} - {c.endTime || '--:--'}
+                      <div className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: c.color || '#3b82f6' }} />
+                        <span className="font-mono text-[11px] text-white/50">{c.startTime || '--:--'}</span>
                       </div>
-                      <div className="mt-1 truncate text-xs font-semibold">{c.shortName || c.name || '课程'}</div>
-                      {c.room && <div className="mt-0.5 truncate text-[10px] text-white/45">{c.room}</div>}
+                      <div className="mt-1.5 truncate text-[14px] font-semibold text-white">{c.shortName || c.name || '课程'}</div>
+                      <div className="mt-0.5 truncate text-[12px] text-white/45">{c.room || '教室待定'}</div>
                     </div>
                   ))}
                 </div>
               </section>
             )}
 
-            {/* Today's Tasks List */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-white/60">待完成 ({todoTasks.length})</span>
-                <button type="button" onClick={() => void loadTodayData()} className="text-[11px] text-white/45">
-                  刷新
+            {/* Apple Grouped List for Today's Tasks */}
+            <section>
+              <div className="mb-2.5 flex items-center justify-between px-1">
+                <h2 className="text-[15px] font-semibold text-white/90">待办清单</h2>
+                <button
+                  type="button"
+                  onClick={() => setQuickSheetOpen(true)}
+                  className="text-[13px] font-medium text-blue-400"
+                >
+                  + 新建
                 </button>
               </div>
+
               {loadingToday ? (
-                <div className="rounded-2xl border border-white/10 bg-white/[0.04] py-10 text-center text-xs text-white/45">
-                  正在从 Mac 同步今日待办…
-                </div>
+                <div className="rounded-[22px] bg-[#16161b] py-12 text-center text-[13px] text-white/45">正在同步…</div>
               ) : todoTasks.length === 0 ? (
-                <div className="rounded-2xl border border-white/10 bg-white/[0.04] py-10 text-center text-xs text-white/55">
-                  今日待办已全部清空，点右下角 + 随时记一条。
+                <div className="rounded-[22px] bg-[#16161b] px-5 py-10 text-center">
+                  <div className="text-[15px] font-semibold text-white">今日待办已清空</div>
+                  <p className="mt-1 text-[13px] text-white/45">点右上角「+ 新建」或右下角按钮随时添加</p>
                 </div>
               ) : (
-                todoTasks.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.045] px-3.5 py-3 active:bg-white/[0.08]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void toggleTaskDone(t)}
-                      aria-label="完成任务"
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/30 bg-black/30"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13.5px] font-medium">{t.title}</div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-white/45">
-                        {(t.courseName || t.subject) && <span>{t.courseName || t.subject}</span>}
-                        <span>{t.durationMinutes || 25}m</span>
-                        {t.priorityTier === 'must' && <span className="text-rose-400">P1 必做</span>}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFocusTask(t);
-                        const mins = Math.max(5, Math.min(90, Number(t.durationMinutes) || 25));
-                        setFocusPresetMin(mins);
-                        setFocusLeftSec(mins * 60);
-                        setFocusRunning(true);
-                        setTab('focus');
-                      }}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.07] text-white/75 active:scale-95"
-                      title="开始专注"
+                <div className="overflow-hidden rounded-[22px] bg-[#16161b]">
+                  {todoTasks.map((t, idx) => (
+                    <div
+                      key={t.id}
+                      className={`flex items-center gap-3.5 px-4 py-3.5 transition-colors active:bg-white/[0.06] ${
+                        idx > 0 ? 'border-t border-white/[0.06]' : ''
+                      }`}
                     >
-                      <span className="material-icons-round text-base">play_arrow</span>
-                    </button>
-                  </div>
-                ))
+                      <button
+                        type="button"
+                        onClick={() => void toggleTaskDone(t)}
+                        aria-label="完成"
+                        className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full border-2 border-white/25 transition-transform active:scale-90"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[15px] font-medium text-white">{t.title}</div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[12px] text-white/45">
+                          {(t.courseName || t.subject) && <span>{t.courseName || t.subject}</span>}
+                          <span>{t.durationMinutes || 25} 分钟</span>
+                          {t.priorityTier === 'must' && <span className="font-medium text-rose-400">重要</span>}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusTask(t);
+                          const mins = Math.max(5, Math.min(90, Number(t.durationMinutes) || 25));
+                          setFocusPresetMin(mins);
+                          setFocusLeftSec(mins * 60);
+                          setFocusRunning(true);
+                          setTab('focus');
+                        }}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-500/15 text-blue-400 active:scale-90"
+                      >
+                        <span className="material-icons-round text-[18px]">play_arrow</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
               )}
 
               {doneTasks.length > 0 && (
-                <details className="pt-2">
-                  <summary className="cursor-pointer px-1 text-xs font-medium text-white/45">
+                <details className="mt-4">
+                  <summary className="cursor-pointer list-none px-1 text-[13px] font-medium text-white/45">
                     已完成 ({doneTasks.length})
                   </summary>
-                  <div className="mt-2 space-y-1.5">
-                    {doneTasks.map((t) => (
+                  <div className="mt-2 overflow-hidden rounded-[20px] bg-[#141418]">
+                    {doneTasks.map((t, idx) => (
                       <div
                         key={t.id}
                         onClick={() => void toggleTaskDone(t)}
-                        className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 opacity-60"
+                        className={`flex items-center gap-3 px-4 py-3 opacity-55 ${
+                          idx > 0 ? 'border-t border-white/[0.05]' : ''
+                        }`}
                       >
-                        <span className="material-icons-round text-base text-emerald-400">check_circle</span>
-                        <span className="truncate text-xs line-through">{t.title}</span>
+                        <span className="material-icons-round text-[20px] text-emerald-400">check_circle</span>
+                        <span className="truncate text-[14px] line-through">{t.title}</span>
                       </div>
                     ))}
                   </div>
@@ -678,50 +683,40 @@ export default function JackYunMobileAppPage() {
           </div>
         )}
 
-        {/* ==================== TAB 2: CUE FLASHCARDS ==================== */}
+        {/* ==================== TAB 2: CUE FLASHCARDS (Duolingo / Anki iOS) ==================== */}
         {tab === 'cue' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-1 gap-1.5 overflow-x-auto pb-1">
-                {cueSubjects.map((subj) => (
-                  <button
-                    key={subj}
-                    type="button"
-                    onClick={() => {
-                      setCueSubjectFilter(subj);
-                      setCueIndex(0);
-                      setCueRevealed(false);
-                    }}
-                    className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium ${
-                      cueSubjectFilter === subj ? 'bg-white text-black' : 'bg-white/[0.07] text-white/70'
-                    }`}
-                  >
-                    {subj === 'ALL' ? `全部 (${dueCues.length})` : subj}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                disabled={captureBusy}
-                onClick={() => cameraRef.current?.click()}
-                className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-blue-500 px-3 text-xs font-semibold text-white active:scale-95"
-              >
-                <span className="material-icons-round text-sm">photo_camera</span>
-                <span>拍错题</span>
-              </button>
+            <div className="-mx-5 flex items-center gap-2 overflow-x-auto px-5 pb-1">
+              {cueSubjects.map((subj) => (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => {
+                    setCueSubjectFilter(subj);
+                    setCueIndex(0);
+                    setCueRevealed(false);
+                  }}
+                  className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-medium transition-all active:scale-95 ${
+                    cueSubjectFilter === subj ? 'bg-white text-black' : 'bg-[#1c1c22] text-white/70'
+                  }`}
+                >
+                  {subj === 'ALL' ? `全部 (${dueCues.length})` : subj}
+                </button>
+              ))}
             </div>
 
             {activeCue ? (
-              <div className="rounded-[26px] border border-white/12 bg-white/[0.05] p-5 shadow-2xl backdrop-blur-2xl">
-                <div className="mb-3 flex items-center justify-between text-[11px] text-white/50">
-                  <span className="rounded-full bg-white/[0.08] px-2.5 py-0.5 text-white/80">
-                    {[activeCue.subjectName, activeCue.unit].filter(Boolean).join(' · ') || 'CUE 错题'}
+              <div className="rounded-[30px] bg-[#16161b] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+                <div className="mb-4 flex items-center justify-between">
+                  <span className="rounded-full bg-blue-500/15 px-3 py-1 text-[12px] font-semibold text-blue-300">
+                    {[activeCue.subjectName, activeCue.unit].filter(Boolean).join(' · ') || '错题卡片'}
                   </span>
-                  <span>
-                    剩余 {filteredCues.length} · 本轮已刷 {cueReviewedCount}
+                  <span className="text-[12px] font-medium text-white/45">
+                    剩 {filteredCues.length} · 已刷 {cueReviewedCount}
                   </span>
                 </div>
-                <div className="min-h-[120px] whitespace-pre-wrap text-[15px] leading-relaxed text-white">
+
+                <div className="min-h-[150px] whitespace-pre-wrap text-[17px] font-medium leading-[1.65] text-white">
                   {activeCue.prompt}
                 </div>
 
@@ -729,31 +724,31 @@ export default function JackYunMobileAppPage() {
                   <button
                     type="button"
                     onClick={() => setCueRevealed(true)}
-                    className="mt-6 w-full rounded-2xl bg-white py-3.5 text-sm font-semibold text-black active:scale-[0.98]"
+                    className="mt-7 w-full rounded-[18px] bg-white py-4 text-[15px] font-semibold text-black transition-transform active:scale-[0.98]"
                   >
-                    查看解析与采分点
+                    显示答案与采分点
                   </button>
                 ) : (
-                  <div className="mt-5 space-y-4 border-t border-white/10 pt-4">
-                    <div className="whitespace-pre-wrap rounded-2xl bg-black/35 p-3.5 text-xs leading-6 text-white/85">
-                      {activeCue.answer || '（暂无文字参考答案，可按记忆掌握度自评）'}
+                  <div className="mt-6 space-y-4 border-t border-white/[0.08] pt-5">
+                    <div className="whitespace-pre-wrap rounded-[20px] bg-black/45 p-4 text-[14px] leading-relaxed text-white/85">
+                      {activeCue.answer || '（暂无文字参考答案，请按真实回忆掌握度评分）'}
                     </div>
                     {Array.isArray(activeCue.markingPoints) && activeCue.markingPoints.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-semibold text-white/50">关键采分点</div>
+                      <div className="space-y-2">
+                        <div className="text-[12px] font-semibold text-white/45">采分点</div>
                         {activeCue.markingPoints.map((mp, idx) => (
-                          <div key={idx} className="rounded-xl bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                          <div key={idx} className="rounded-[14px] bg-emerald-500/12 px-3.5 py-2.5 text-[13px] text-emerald-200">
                             {idx + 1}. {mp}
                           </div>
                         ))}
                       </div>
                     )}
-                    <div className="grid grid-cols-4 gap-2 pt-1">
+                    <div className="grid grid-cols-4 gap-2 pt-2">
                       <button
                         type="button"
                         disabled={cueRatingBusy}
                         onClick={() => void rateActiveCue(1)}
-                        className="rounded-2xl border border-rose-500/35 bg-rose-500/15 py-3 text-xs font-semibold text-rose-300 active:scale-95"
+                        className="rounded-[16px] bg-rose-500/20 py-3.5 text-[13px] font-semibold text-rose-300 active:scale-95"
                       >
                         忘了
                       </button>
@@ -761,7 +756,7 @@ export default function JackYunMobileAppPage() {
                         type="button"
                         disabled={cueRatingBusy}
                         onClick={() => void rateActiveCue(2)}
-                        className="rounded-2xl border border-amber-500/35 bg-amber-500/15 py-3 text-xs font-semibold text-amber-300 active:scale-95"
+                        className="rounded-[16px] bg-amber-500/20 py-3.5 text-[13px] font-semibold text-amber-300 active:scale-95"
                       >
                         模糊
                       </button>
@@ -769,7 +764,7 @@ export default function JackYunMobileAppPage() {
                         type="button"
                         disabled={cueRatingBusy}
                         onClick={() => void rateActiveCue(3)}
-                        className="rounded-2xl border border-sky-500/35 bg-sky-500/15 py-3 text-xs font-semibold text-sky-300 active:scale-95"
+                        className="rounded-[16px] bg-sky-500/20 py-3.5 text-[13px] font-semibold text-sky-300 active:scale-95"
                       >
                         想起
                       </button>
@@ -777,7 +772,7 @@ export default function JackYunMobileAppPage() {
                         type="button"
                         disabled={cueRatingBusy}
                         onClick={() => void rateActiveCue(4)}
-                        className="rounded-2xl border border-emerald-500/35 bg-emerald-500/15 py-3 text-xs font-semibold text-emerald-300 active:scale-95"
+                        className="rounded-[16px] bg-emerald-500/20 py-3.5 text-[13px] font-semibold text-emerald-300 active:scale-95"
                       >
                         秒杀
                       </button>
@@ -786,39 +781,35 @@ export default function JackYunMobileAppPage() {
                 )}
               </div>
             ) : (
-              <div className="rounded-[26px] border border-white/10 bg-white/[0.04] px-6 py-14 text-center">
-                <div className="text-base font-semibold">今日到期错题已全部刷完</div>
-                <p className="mt-1.5 text-xs text-white/50">本轮共完成 {cueReviewedCount} 张闪卡复习，所有记录已同步 Mac SQLite。</p>
+              <div className="rounded-[30px] bg-[#16161b] px-6 py-16 text-center">
+                <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400">
+                  <span className="material-icons-round text-3xl">done_all</span>
+                </div>
+                <div className="text-[18px] font-bold">今日错题已全部完成</div>
+                <p className="mt-1.5 text-[13px] text-white/50">本轮共复习 {cueReviewedCount} 张卡片</p>
                 <button
                   type="button"
-                  onClick={() => void loadTodayData()}
-                  className="mt-4 rounded-full bg-white/10 px-4 py-2 text-xs font-medium"
+                  onClick={() => cameraRef.current?.click()}
+                  className="mt-5 rounded-full bg-white px-5 py-2.5 text-[13px] font-semibold text-black active:scale-95"
                 >
-                  重新检查到期卡片
+                  拍一张新错题
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* ==================== TAB 3: MOBILE AI CHAT ==================== */}
+        {/* ==================== TAB 3: AI CHAT (ChatGPT iOS) ==================== */}
         {tab === 'ai' && (
-          <div className="flex min-h-[calc(100dvh-180px)] flex-col justify-between">
-            <div className="space-y-3 pb-4">
-              <div className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-[11px] text-white/60">
-                <span>直连模型：{aiModelLabel}</span>
-                <button type="button" onClick={() => void loadAiAndMusic()} className="text-blue-400">
-                  重扫
-                </button>
-              </div>
-
-              <div className="flex gap-1.5 overflow-x-auto pb-1">
-                {['帮我规划今晚剩余待办', '给我出 2 道高二物理动量变式题', '用费曼法抽查我一个易错点'].map((q) => (
+          <div className="flex min-h-[calc(100dvh-210px)] flex-col justify-between">
+            <div className="space-y-3.5 pb-6">
+              <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
+                {['帮我规划今晚复习', '出 2 道物理变式题', '抽查我一个易错概念'].map((q) => (
                   <button
                     key={q}
                     type="button"
                     onClick={() => void sendAiMessage(q)}
-                    className="shrink-0 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1.5 text-[11px] text-white/80 active:scale-95"
+                    className="shrink-0 rounded-full bg-[#1c1c22] px-3.5 py-2 text-[12.5px] font-medium text-white/80 active:scale-95"
                   >
                     {q}
                   </button>
@@ -828,10 +819,8 @@ export default function JackYunMobileAppPage() {
               {aiMessages.map((m) => (
                 <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                   <div
-                    className={`max-w-[85%] whitespace-pre-wrap rounded-[20px] px-4 py-2.5 text-[13.5px] leading-relaxed ${
-                      m.role === 'user'
-                        ? 'bg-white text-black'
-                        : 'border border-white/10 bg-white/[0.06] text-white/90'
+                    className={`max-w-[84%] whitespace-pre-wrap rounded-[22px] px-4 py-3 text-[15px] leading-relaxed ${
+                      m.role === 'user' ? 'bg-blue-500 text-white' : 'bg-[#1c1c22] text-white/90'
                     }`}
                   >
                     {m.content}
@@ -839,14 +828,14 @@ export default function JackYunMobileAppPage() {
                 </div>
               ))}
               {aiBusy && (
-                <div className="inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-3.5 py-2 text-xs text-white/60">
-                  Mac 本地模型思考中…
+                <div className="inline-flex rounded-[20px] bg-[#1c1c22] px-4 py-3 text-[13px] text-white/55">
+                  {aiModelLabel} 思考中…
                 </div>
               )}
               <div ref={chatEndRef} />
             </div>
 
-            <div className="sticky bottom-[88px] flex items-center gap-2 rounded-full border border-white/15 bg-[#12131a]/95 p-1.5 pl-4 shadow-2xl backdrop-blur-xl">
+            <div className="sticky bottom-[96px] flex items-center gap-2 rounded-full bg-[#1c1c22]/95 p-1.5 pl-4 shadow-[0_12px_36px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
               <input
                 type="text"
                 value={aiInput}
@@ -854,34 +843,50 @@ export default function JackYunMobileAppPage() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void sendAiMessage();
                 }}
-                placeholder="问 Mac 本地 AI 任何学习问题…"
-                className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/40"
+                placeholder={`向 ${aiModelLabel} 提问…`}
+                className="min-w-0 flex-1 bg-transparent text-[15px] text-white outline-none placeholder:text-white/40"
               />
               <button
                 type="button"
                 disabled={aiBusy || !aiInput.trim()}
                 onClick={() => void sendAiMessage()}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black disabled:opacity-35"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-black disabled:opacity-30"
               >
-                <span className="material-icons-round text-base">arrow_upward</span>
+                <span className="material-icons-round text-[20px]">arrow_upward</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* ==================== TAB 4: FOCUS & MUSIC REMOTE ==================== */}
+        {/* ==================== TAB 4: FOCUS & APPLE MUSIC REMOTE ==================== */}
         {tab === 'focus' && (
-          <div className="space-y-4">
-            <section className="rounded-[28px] border border-white/10 bg-white/[0.05] px-5 py-7 text-center shadow-2xl">
+          <div className="space-y-5">
+            <section className="rounded-[32px] bg-gradient-to-b from-[#1a1b26] to-[#121218] px-6 py-8 text-center">
               {focusTask && (
-                <div className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-blue-500/15 px-3 py-1 text-xs text-blue-300">
-                  <span>正在专注：{focusTask.title}</span>
+                <div className="mb-4 inline-flex items-center rounded-full bg-blue-500/15 px-3.5 py-1 text-[12.5px] font-medium text-blue-300">
+                  {focusTask.title}
                 </div>
               )}
-              <div className="font-mono text-6xl font-semibold tracking-tight tabular-nums">
-                {fmtMmSs(focusLeftSec)}
+              <div className="relative mx-auto flex h-56 w-56 items-center justify-center">
+                <svg className="h-full w-full -rotate-90" viewBox="0 0 220 220">
+                  <circle cx="110" cy="110" r="96" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="10" />
+                  <circle
+                    cx="110"
+                    cy="110"
+                    r="96"
+                    fill="none"
+                    stroke="#60a5fa"
+                    strokeWidth="10"
+                    strokeLinecap="round"
+                    strokeDasharray={`${focusProgress * 603.2} 603.2`}
+                  />
+                </svg>
+                <div className="absolute font-mono text-[52px] font-bold tracking-tight tabular-nums text-white">
+                  {fmtMmSs(focusLeftSec)}
+                </div>
               </div>
-              <div className="mt-5 flex justify-center gap-2">
+
+              <div className="mt-6 inline-flex rounded-full bg-black/45 p-1">
                 {[15, 25, 45, 90].map((m) => (
                   <button
                     key={m}
@@ -891,23 +896,24 @@ export default function JackYunMobileAppPage() {
                       setFocusPresetMin(m);
                       setFocusLeftSec(m * 60);
                     }}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-medium ${
-                      focusPresetMin === m ? 'bg-white text-black' : 'bg-white/[0.08] text-white/70'
+                    className={`rounded-full px-4 py-1.5 text-[13px] font-medium transition-all ${
+                      focusPresetMin === m ? 'bg-white text-black' : 'text-white/60'
                     }`}
                   >
                     {m}m
                   </button>
                 ))}
               </div>
+
               <div className="mt-6 flex justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => {
                     const next = !focusRunning;
                     setFocusRunning(next);
-                    reportActivity(next ? '开启专注倒计时' : '暂停专注倒计时', `${focusPresetMin}m`);
+                    reportActivity(next ? '开启专注' : '暂停专注', `${focusPresetMin}m`);
                   }}
-                  className="min-w-[140px] rounded-full bg-white px-6 py-3 text-sm font-semibold text-black active:scale-95"
+                  className="min-w-[152px] rounded-full bg-white py-3.5 text-[15px] font-semibold text-black active:scale-95"
                 >
                   {focusRunning ? '暂停' : '开始专注'}
                 </button>
@@ -917,47 +923,46 @@ export default function JackYunMobileAppPage() {
                     setFocusRunning(false);
                     setFocusLeftSec(focusPresetMin * 60);
                   }}
-                  className="rounded-full border border-white/15 bg-white/[0.06] px-5 py-3 text-sm font-medium text-white/80 active:scale-95"
+                  className="rounded-full bg-white/10 px-6 py-3.5 text-[15px] font-medium text-white/85 active:scale-95"
                 >
                   重置
                 </button>
               </div>
             </section>
 
-            {/* Mac Music Remote Card */}
-            <section className="rounded-[24px] border border-white/10 bg-white/[0.045] p-4">
-              <div className="mb-2 flex items-center justify-between text-[11px] text-white/50">
-                <span>Mac 音乐遥控器</span>
-                <button type="button" onClick={() => router.push('/music')} className="text-blue-400">
-                  打开曲库
-                </button>
-              </div>
+            {/* Apple Music Style Now Playing Remote */}
+            <section className="rounded-[26px] bg-gradient-to-r from-[#221826] via-[#1a1822] to-[#16161d] p-4">
               <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold">{musicTrack?.title || '未检测到正在播放'}</div>
-                  <div className="truncate text-xs text-white/50">{musicTrack?.artist || '点击按钮可遥控 Mac 播放器'}</div>
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] bg-rose-500/20 text-rose-400">
+                    <span className="material-icons-round text-2xl">music_note</span>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-[15px] font-semibold text-white">{musicTrack?.title || 'Mac 音乐遥控'}</div>
+                    <div className="truncate text-[12.5px] text-white/50">{musicTrack?.artist || '轻点右侧控制播放'}</div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => void controlMacMusic('prev')}
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.08] active:scale-95"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-white/80 active:bg-white/10"
                   >
-                    <span className="material-icons-round text-lg">skip_previous</span>
+                    <span className="material-icons-round text-2xl">skip_previous</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void controlMacMusic('playpause')}
-                    className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-black active:scale-95"
+                    className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-black active:scale-90"
                   >
-                    <span className="material-icons-round text-xl">{musicTrack?.playing ? 'pause' : 'play_arrow'}</span>
+                    <span className="material-icons-round text-2xl">{musicTrack?.playing ? 'pause' : 'play_arrow'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void controlMacMusic('next')}
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.08] active:scale-95"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-white/80 active:bg-white/10"
                   >
-                    <span className="material-icons-round text-lg">skip_next</span>
+                    <span className="material-icons-round text-2xl">skip_next</span>
                   </button>
                 </div>
               </div>
@@ -965,140 +970,152 @@ export default function JackYunMobileAppPage() {
           </div>
         )}
 
-        {/* ==================== TAB 5: MORE & CONNECTION ==================== */}
+        {/* ==================== TAB 5: MORE (iOS Settings Grouped Style) ==================== */}
         {tab === 'more' && (
-          <div className="space-y-4">
-            {/* Connection Health Card */}
-            <section className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-sm font-semibold">{isLanClient ? `LAN 本地服务器 · ${hostName}` : 'JackYun 工作台'}</div>
-                  <div className="mt-0.5 text-xs text-white/50">
-                    {online ? `已连接 · 延迟 ${latencyMs ?? '--'}ms · ${deviceLabel}` : '连接中断，请检查 Wi-Fi 或个人热点'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void checkConnectivity()}
-                  className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium"
-                >
-                  测速重连
-                </button>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => router.push('/dashboard')}
-                  className="rounded-xl border border-white/12 bg-white/[0.06] py-2.5 text-xs font-medium"
-                >
-                  切换桌面完整版
-                </button>
-                {isLanClient && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await fetch('/__lan_logout', { method: 'POST' }).catch(() => {});
-                      window.location.href = '/__lan_login';
-                    }}
-                    className="rounded-xl border border-rose-500/30 bg-rose-500/10 py-2.5 text-xs font-medium text-rose-300"
-                  >
-                    断开 LAN 配对
-                  </button>
-                )}
-              </div>
-            </section>
-
-            {/* All Desktop Modules Grid */}
-            <section className="grid grid-cols-3 gap-2">
+          <div className="space-y-5">
+            {/* 2-Column Colorful Bento Shortcuts */}
+            <section className="grid grid-cols-2 gap-3">
               {[
-                { href: '/notes', icon: 'description', label: '学习笔记' },
-                { href: '/schedule', icon: 'calendar_month', label: '课程表' },
-                { href: '/music', icon: 'music_note', label: '音乐工作室' },
-                { href: '/examcountdown', icon: 'event', label: '考试倒计时' },
-                { href: '/study/inbox', icon: 'inbox', label: '收集箱' },
-                { href: '/quiz', icon: 'quiz', label: '模考刷题' },
-                { href: '/study/tasks', icon: 'task_alt', label: '任务全视图' },
-                { href: '/answer-sheet', icon: 'fact_check', label: '答题卡' },
-                { href: '/settings', icon: 'settings', label: '系统设置' },
+                { href: '/music', icon: 'music_note', label: '音乐工作室', sub: '无损曲库与歌词', bg: 'bg-rose-500/18 text-rose-400' },
+                { href: '/notes', icon: 'description', label: '学习笔记', sub: 'Markdown 同步', bg: 'bg-amber-500/18 text-amber-400' },
+                { href: '/schedule', icon: 'calendar_month', label: '课程表', sub: '每周课表安排', bg: 'bg-emerald-500/18 text-emerald-400' },
+                { href: '/examcountdown', icon: 'event', label: '考试倒计时', sub: '备考进度追踪', bg: 'bg-indigo-500/18 text-indigo-400' },
               ].map((m) => (
                 <button
                   key={m.href}
                   type="button"
                   onClick={() => router.push(m.href)}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.045] py-4 active:scale-95"
+                  className="flex flex-col items-start rounded-[22px] bg-[#16161b] p-4 text-left transition-transform active:scale-[0.97]"
                 >
-                  <span className="material-icons-round text-xl text-white/80">{m.icon}</span>
-                  <span className="text-xs font-medium text-white/80">{m.label}</span>
+                  <div className={`flex h-10 w-10 items-center justify-center rounded-[12px] ${m.bg}`}>
+                    <span className="material-icons-round text-[22px]">{m.icon}</span>
+                  </div>
+                  <div className="mt-3 text-[15px] font-semibold text-white">{m.label}</div>
+                  <div className="mt-0.5 text-[12px] text-white/45">{m.sub}</div>
                 </button>
               ))}
             </section>
 
-            {/* 7-Day Trash Quick Restore */}
-            <section className="rounded-[24px] border border-white/10 bg-white/[0.045] p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-semibold text-white/70">7 天回收站 ({trashItems.length})</span>
-                <button type="button" onClick={() => void loadTrash()} className="text-[11px] text-white/45">
-                  刷新
-                </button>
-              </div>
-              {trashItems.length === 0 ? (
-                <div className="py-3 text-center text-xs text-white/45">回收站为空</div>
-              ) : (
-                <div className="space-y-1.5">
-                  {trashItems.slice(0, 6).map((item) => (
-                    <div key={item.id} className="flex items-center justify-between gap-2 rounded-xl bg-black/30 px-3 py-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium">{item.title}</div>
-                        <div className="truncate text-[10px] text-white/45">{item.meta}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await sqlPost({ action: 'trash-restore', id: item.id });
-                          showNotice('已恢复任务');
-                          void loadTrash();
-                          void loadTodayData();
-                        }}
-                        className="shrink-0 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium"
-                      >
-                        恢复
-                      </button>
+            {/* iOS Grouped List for Other Modules */}
+            <section className="overflow-hidden rounded-[22px] bg-[#16161b]">
+              {[
+                { href: '/quiz', icon: 'quiz', label: '模考刷题', color: 'bg-sky-500/20 text-sky-400' },
+                { href: '/study/inbox', icon: 'inbox', label: '错题收集箱', color: 'bg-purple-500/20 text-purple-400' },
+                { href: '/answer-sheet', icon: 'fact_check', label: '智能答题卡', color: 'bg-teal-500/20 text-teal-400' },
+                { href: '/dashboard', icon: 'desktop_mac', label: '切换桌面完整视图', color: 'bg-white/12 text-white/80' },
+              ].map((row, idx) => (
+                <button
+                  key={row.href}
+                  type="button"
+                  onClick={() => router.push(row.href)}
+                  className={`flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-white/[0.06] ${
+                    idx > 0 ? 'border-t border-white/[0.06]' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className={`flex h-8 w-8 items-center justify-center rounded-[9px] ${row.color}`}>
+                      <span className="material-icons-round text-[18px]">{row.icon}</span>
                     </div>
-                  ))}
+                    <span className="text-[15px] font-medium text-white">{row.label}</span>
+                  </div>
+                  <span className="material-icons-round text-[18px] text-white/30">chevron_right</span>
+                </button>
+              ))}
+            </section>
+
+            {/* 7-Day Trash */}
+            {trashItems.length > 0 && (
+              <section className="overflow-hidden rounded-[22px] bg-[#16161b]">
+                <div className="px-4 py-3 text-[12px] font-semibold text-white/45">7 天回收站 ({trashItems.length})</div>
+                {trashItems.slice(0, 5).map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 border-t border-white/[0.06] px-4 py-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[14px] font-medium text-white">{item.title}</div>
+                      <div className="truncate text-[11px] text-white/45">{item.meta}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await sqlPost({ action: 'trash-restore', id: item.id });
+                        showNotice('已恢复');
+                        void loadTrash();
+                        void loadTodayData();
+                      }}
+                      className="shrink-0 rounded-full bg-blue-500/18 px-3 py-1 text-[12px] font-semibold text-blue-300"
+                    >
+                      恢复
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
+
+            {/* Connection Card */}
+            <section className="rounded-[22px] bg-[#16161b] p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-[14px] font-semibold text-white">{isLanClient ? hostName : 'JackYun'}</div>
+                  <div className="mt-0.5 text-[12px] text-white/45">
+                    {online ? `${deviceLabel} · 延迟 ${latencyMs ?? '--'}ms` : '连接已断开'}
+                  </div>
                 </div>
-              )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void checkConnectivity()}
+                    className="rounded-full bg-white/10 px-3.5 py-1.5 text-[12px] font-medium text-white"
+                  >
+                    测速
+                  </button>
+                  {isLanClient && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await fetch('/__lan_logout', { method: 'POST' }).catch(() => {});
+                        window.location.href = '/__lan_login';
+                      }}
+                      className="rounded-full bg-rose-500/18 px-3.5 py-1.5 text-[12px] font-medium text-rose-300"
+                    >
+                      断开
+                    </button>
+                  )}
+                </div>
+              </div>
             </section>
           </div>
         )}
       </main>
 
-      {/* Floating Quick Add (+) FAB on Today Tab */}
+      {/* Floating + Action Button on Today */}
       {tab === 'today' && (
         <button
           type="button"
           onClick={() => setQuickSheetOpen(true)}
-          aria-label="快速添加任务或拍照"
-          style={{ bottom: 'calc(92px + env(safe-area-inset-bottom, 0px))' }}
-          className="fixed right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-white text-black shadow-[0_12px_32px_rgba(0,0,0,0.55)] active:scale-90"
+          aria-label="新建"
+          style={{ bottom: 'calc(96px + env(safe-area-inset-bottom, 0px))' }}
+          className="fixed right-5 z-30 flex h-[56px] w-[56px] items-center justify-center rounded-full bg-blue-500 text-white shadow-[0_12px_32px_rgba(59,130,246,0.45)] transition-transform active:scale-90"
         >
-          <span className="material-icons-round text-2xl">add</span>
+          <span className="material-icons-round text-[28px]">add</span>
         </button>
       )}
 
-      {/* Quick Action Bottom Sheet */}
+      {/* iOS Native Slide-Up Sheet */}
       {quickSheetOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end bg-black/65 backdrop-blur-sm"
           onClick={() => setQuickSheetOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            style={{ paddingBottom: 'calc(20px + env(safe-area-inset-bottom, 0px))' }}
-            className="w-full rounded-t-[28px] border-t border-white/15 bg-[#12131b] p-5 shadow-2xl"
+            style={{ paddingBottom: 'calc(24px + env(safe-area-inset-bottom, 0px))' }}
+            className="w-full rounded-t-[30px] bg-[#1c1c22] px-5 pt-3 shadow-2xl"
           >
-            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20" />
-            <div className="mb-2 text-sm font-semibold">快速添加（实时同步 Mac）</div>
-            <div className="flex gap-2">
+            <div className="mx-auto mb-5 h-1.5 w-10 rounded-full bg-white/20" />
+            <div className="mb-3 text-[17px] font-bold text-white">新建待办</div>
+            <div className="flex gap-2.5">
               <input
                 type="text"
                 autoFocus
@@ -1107,14 +1124,14 @@ export default function JackYunMobileAppPage() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submitQuickTask();
                 }}
-                placeholder="如：物理 P1 错题整理 30m…"
-                className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-black/40 px-4 py-3 text-sm text-white outline-none"
+                placeholder="例如：物理 P1 错题整理 30m"
+                className="min-w-0 flex-1 rounded-[16px] bg-black/45 px-4 py-3.5 text-[15px] text-white outline-none placeholder:text-white/35"
               />
               <button
                 type="button"
                 disabled={quickBusy || !quickTaskInput.trim()}
                 onClick={() => void submitQuickTask()}
-                className="rounded-2xl bg-white px-5 py-3 text-sm font-semibold text-black disabled:opacity-40"
+                className="rounded-[16px] bg-blue-500 px-5 py-3.5 text-[15px] font-semibold text-white disabled:opacity-35"
               >
                 添加
               </button>
@@ -1123,27 +1140,27 @@ export default function JackYunMobileAppPage() {
               type="button"
               disabled={captureBusy}
               onClick={() => cameraRef.current?.click()}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] py-3 text-sm font-medium text-white"
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-[16px] bg-white/10 py-3.5 text-[15px] font-medium text-white active:scale-[0.98]"
             >
-              <span className="material-icons-round text-lg">photo_camera</span>
-              <span>{captureBusy ? '正在上传…' : '拍照直传 Mac 错题本'}</span>
+              <span className="material-icons-round text-[20px]">photo_camera</span>
+              <span>{captureBusy ? '正在上传…' : '拍照存入错题本'}</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Native 5-Tab Bottom Navigation Bar */}
+      {/* Floating Apple-Style Frosted Pill Tab Bar */}
       <nav
-        style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))' }}
-        className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-white/10 bg-[#0c0d13]/90 px-2 pt-2 backdrop-blur-2xl"
+        style={{ bottom: 'calc(14px + env(safe-area-inset-bottom, 0px))' }}
+        className="fixed left-1/2 z-40 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between rounded-[28px] bg-[#18181f]/88 px-2 py-2 shadow-[0_18px_50px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-3xl"
       >
         {(
           [
-            { id: 'today', icon: 'today', label: '今日' },
+            { id: 'today', icon: 'today', label: '今天' },
             { id: 'cue', icon: 'style', label: '错题' },
             { id: 'ai', icon: 'auto_awesome', label: 'AI' },
             { id: 'focus', icon: 'timer', label: '专注' },
-            { id: 'more', icon: 'grid_view', label: '更多' },
+            { id: 'more', icon: 'person', label: '我的' },
           ] as Array<{ id: MobileTab; icon: string; label: string }>
         ).map((item) => {
           const active = tab === item.id;
@@ -1152,11 +1169,11 @@ export default function JackYunMobileAppPage() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`flex min-w-[56px] flex-col items-center gap-1 rounded-2xl px-3 py-1 transition-all active:scale-95 ${
-                active ? 'text-white' : 'text-white/45'
+              className={`flex flex-1 flex-col items-center gap-0.5 rounded-[20px] py-1.5 transition-all active:scale-90 ${
+                active ? 'bg-white/12 text-white' : 'text-white/45'
               }`}
             >
-              <span className={`material-icons-round text-[22px] ${active ? 'scale-105' : ''}`}>{item.icon}</span>
+              <span className="material-icons-round text-[21px]">{item.icon}</span>
               <span className="text-[10px] font-medium">{item.label}</span>
             </button>
           );

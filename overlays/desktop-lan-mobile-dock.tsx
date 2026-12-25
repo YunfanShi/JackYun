@@ -299,48 +299,33 @@ export default function DesktopLanMobileDock() {
         onChange={(e) => void handlePhotoFile(e.target.files?.[0] || null)}
       />
 
-      {/* Full-Featured Mobile & Tablet Hub Sheet */}
+      {/* Clean Apple iOS Bottom Sheet (No nested wireframe boxes) */}
       {hubOpen && (
         <div
-          className="fixed inset-0 z-[9992] flex items-end justify-center bg-black/55 backdrop-blur-md transition-opacity sm:items-center sm:p-4"
+          className="fixed inset-0 z-[9992] flex items-end justify-center bg-black/65 backdrop-blur-sm sm:items-center sm:p-4"
           onClick={() => setHubOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             style={{
-              backgroundColor: 'color-mix(in srgb, var(--card-elevated, var(--card)) 92%, transparent)',
-              paddingBottom: 'calc(18px + env(safe-area-inset-bottom, 0px))',
+              paddingBottom: 'calc(22px + env(safe-area-inset-bottom, 0px))',
             }}
-            className="max-h-[86dvh] w-full max-w-lg overflow-y-auto rounded-t-[28px] border border-[var(--card-border)] p-4 shadow-2xl backdrop-blur-3xl sm:rounded-[28px]"
+            className="max-h-[86dvh] w-full max-w-[440px] overflow-y-auto rounded-t-[30px] bg-[#16161c] px-5 pt-3 text-[#f5f5f7] shadow-[0_24px_70px_rgba(0,0,0,0.75)] sm:rounded-[30px]"
           >
-            {/* Drag Handle */}
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--foreground)]/20 sm:hidden" />
+            <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
 
-            {/* Header & LAN Status */}
-            <div className="mb-3.5 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-[var(--foreground)]">
-                    {lanInfo?.isLanClient
-                      ? `Mac 主机 · ${lanInfo.hostName}`
-                      : isEn
-                        ? 'JackYun Quick Hub'
-                        : 'JackYun 移动工作台'}
+            {/* Header */}
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="text-[18px] font-bold tracking-tight text-white">
+                  {lanInfo?.isLanClient ? lanInfo.hostName : 'JackYun'}
+                </span>
+                {lanInfo?.isLanClient && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/18 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    已连接
                   </span>
-                  {lanInfo?.isLanClient && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      LAN · {lanInfo.device}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
-                  {lanInfo?.isLanClient
-                    ? `v${lanInfo.version} · 实时直连 Mac SQLite / AI / 课表 / 音乐`
-                    : isEn
-                      ? 'All modules synced across devices'
-                      : '全功能模块一键直达'}
-                </p>
+                )}
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -349,22 +334,15 @@ export default function DesktopLanMobileDock() {
                     setHubOpen(false);
                     router.push('/m');
                   }}
-                  className="rounded-xl bg-[var(--foreground)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--background)]"
+                  className="rounded-full bg-blue-500 px-3.5 py-1.5 text-[12px] font-semibold text-white active:scale-95"
                 >
-                  {isEn ? 'Mobile App' : '手机精简版'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.location.reload()}
-                  className="rounded-xl border border-[var(--card-border)] bg-[var(--background)]/70 px-2.5 py-1.5 text-[11px] font-medium text-[var(--foreground)]"
-                >
-                  {isEn ? 'Refresh' : '刷新'}
+                  {isEn ? 'Mobile App' : '进入手机版'}
                 </button>
                 {lanInfo?.isLanClient && (
                   <button
                     type="button"
                     onClick={() => void handleLanLogout()}
-                    className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-400"
+                    className="rounded-full bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white/75"
                   >
                     {isEn ? 'Disconnect' : '断开'}
                   </button>
@@ -372,83 +350,63 @@ export default function DesktopLanMobileDock() {
               </div>
             </div>
 
-            {/* 1. Quick Add Task -> Mac SQLite */}
-            <div className="mb-3 rounded-2xl border border-[var(--card-border)] bg-[var(--background)]/55 p-3">
-              <div className="mb-1.5 text-[11px] font-semibold text-[var(--muted-foreground)]">
-                {isEn ? 'Quick Add Task (Syncs to Mac)' : '一句话快添任务（直写 Mac SQLite）'}
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={quickTaskText}
-                  onChange={(e) => setQuickTaskText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleQuickTaskSubmit();
-                  }}
-                  placeholder={isEn ? 'e.g. Physics P1 review 30m...' : '如：物理 P1 错题整理 30m…'}
-                  className="min-w-0 flex-1 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs text-[var(--foreground)] outline-none focus:border-[var(--foreground)]/40"
-                />
-                <button
-                  type="button"
-                  disabled={taskBusy || !quickTaskText.trim()}
-                  onClick={() => void handleQuickTaskSubmit()}
-                  className="shrink-0 rounded-xl bg-[var(--foreground)] px-3.5 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
-                >
-                  {taskBusy ? '…' : isEn ? 'Add' : '添加'}
-                </button>
-              </div>
+            {/* Quick Add Task */}
+            <div className="mb-3 flex items-center gap-2 rounded-[18px] bg-black/40 p-1.5 pl-3.5">
+              <input
+                type="text"
+                value={quickTaskText}
+                onChange={(e) => setQuickTaskText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleQuickTaskSubmit();
+                }}
+                placeholder={isEn ? 'Quick add task…' : '记一条今日待办…'}
+                className="min-w-0 flex-1 bg-transparent text-[14px] text-white outline-none placeholder:text-white/35"
+              />
+              <button
+                type="button"
+                disabled={taskBusy || !quickTaskText.trim()}
+                onClick={() => void handleQuickTaskSubmit()}
+                className="shrink-0 rounded-[14px] bg-white px-4 py-2 text-[13px] font-semibold text-black disabled:opacity-35"
+              >
+                {taskBusy ? '…' : isEn ? 'Add' : '添加'}
+              </button>
             </div>
 
-            {/* 2. Camera / Gallery -> Mac CUE Inbox */}
-            <div className="mb-3.5 rounded-2xl border border-[var(--card-border)] bg-[var(--background)]/55 p-3">
-              <div className="mb-2 text-[11px] font-semibold text-[var(--muted-foreground)]">
-                {isEn ? 'Snap Mistake / Photo to Mac CUE' : '手机 / 平板随手拍 → 直传 Mac 错题本'}
-              </div>
-              <div className="mb-2 grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={captureSubject}
-                  onChange={(e) => setCaptureSubject(e.target.value)}
-                  placeholder={isEn ? 'Subject (optional)' : '学科（可选，如 Physics）'}
-                  className="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-2.5 py-1.5 text-xs text-[var(--foreground)] outline-none"
-                />
-                <input
-                  type="text"
-                  value={captureNote}
-                  onChange={(e) => setCaptureNote(e.target.value)}
-                  placeholder={isEn ? 'Short note...' : '题干 / 备注（可选）'}
-                  className="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-2.5 py-1.5 text-xs text-[var(--foreground)] outline-none"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={captureBusy}
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--foreground)] px-3 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-50"
-                >
-                  <span className="material-icons-round text-sm">photo_camera</span>
-                  <span>{isEn ? 'Take Photo' : '直接拍照上传'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={captureBusy}
-                  onClick={() => galleryInputRef.current?.click()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs font-medium text-[var(--foreground)] disabled:opacity-50"
-                >
-                  <span className="material-icons-round text-sm">photo_library</span>
-                  <span>{isEn ? 'From Album' : '从相册选择'}</span>
-                </button>
-              </div>
+            {/* Camera / Album Quick Actions */}
+            <div className="mb-5 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={captureBusy}
+                onClick={() => cameraInputRef.current?.click()}
+                className="flex items-center justify-center gap-2 rounded-[16px] bg-white py-3 text-[13.5px] font-semibold text-black active:scale-[0.98] disabled:opacity-50"
+              >
+                <span className="material-icons-round text-[18px]">photo_camera</span>
+                <span>{isEn ? 'Take Photo' : '拍错题'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={captureBusy}
+                onClick={() => galleryInputRef.current?.click()}
+                className="flex items-center justify-center gap-2 rounded-[16px] bg-white/10 py-3 text-[13.5px] font-medium text-white active:scale-[0.98] disabled:opacity-50"
+              >
+                <span className="material-icons-round text-[18px]">photo_library</span>
+                <span>{isEn ? 'Album' : '相册上传'}</span>
+              </button>
             </div>
 
-            {/* 3. Full Module Grid */}
-            <div className="mb-2 text-[11px] font-semibold text-[var(--muted-foreground)]">
-              {isEn ? 'All Workspace Modules' : '全部功能模块'}
-            </div>
-            <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-5">
-              {HUB_SHORTCUTS.map((item) => {
-                const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+            {/* Spacious 4-Column Apple Squircle Grid */}
+            <div className="grid grid-cols-4 gap-y-4">
+              {HUB_SHORTCUTS.slice(0, 8).map((item, idx) => {
+                const tones = [
+                  'bg-rose-500/20 text-rose-400',
+                  'bg-indigo-500/20 text-indigo-400',
+                  'bg-amber-500/20 text-amber-400',
+                  'bg-orange-500/20 text-orange-400',
+                  'bg-sky-500/20 text-sky-400',
+                  'bg-emerald-500/20 text-emerald-400',
+                  'bg-purple-500/20 text-purple-400',
+                  'bg-blue-500/20 text-blue-400',
+                ];
                 return (
                   <button
                     key={item.href}
@@ -457,27 +415,16 @@ export default function DesktopLanMobileDock() {
                       setHubOpen(false);
                       router.push(item.href);
                     }}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-2xl border px-1.5 py-2.5 text-center transition-all active:scale-95 ${
-                      active
-                        ? 'border-[var(--foreground)]/35 bg-[var(--foreground)]/12 text-[var(--foreground)]'
-                        : 'border-[var(--card-border)]/70 bg-[var(--background)]/45 text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                    }`}
+                    className="flex flex-col items-center gap-1.5 transition-transform active:scale-90"
                   >
-                    <span className="material-icons-round text-[18px]">{item.icon}</span>
-                    <span className="truncate text-[10px] font-medium">{isEn ? item.en : item.zh}</span>
+                    <div className={`flex h-12 w-12 items-center justify-center rounded-[15px] ${tones[idx % tones.length]}`}>
+                      <span className="material-icons-round text-[22px]">{item.icon}</span>
+                    </div>
+                    <span className="text-[11.5px] font-medium text-white/80">{isEn ? item.en : item.zh}</span>
                   </button>
                 );
               })}
             </div>
-
-            {/* PWA Home Screen tip for Safari / Mobile browsers */}
-            {lanInfo?.isLanClient && !isStandalonePwa && (
-              <div className="mt-3 rounded-xl border border-[var(--card-border)]/60 bg-[var(--background)]/40 px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
-                {isEn
-                  ? 'Tip: Use Share -> Add to Home Screen for a full-screen native app experience.'
-                  : '小技巧：点击浏览器「分享 → 添加到主屏幕」，即可像原生 iOS / iPadOS App 一样全屏使用。'}
-              </div>
-            )}
           </div>
         </div>
       )}
