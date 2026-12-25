@@ -23,6 +23,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Checkout portal repository into website/
+        uses: actions/checkout@v4
+        with:
+          repository: YunfanShi/YunfanShi.github.io
+          path: website
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -90,7 +96,8 @@ jobs:
           VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
           mkdir -p release-assets-macos
           npm run pack:portal
-          cp dist-packages/jackyun-portal-*.tar.gz release-assets-macos/
+          PORTAL_DIR=$(ls -d dist-packages/jackyun-portal-* | head -n 1)
+          tar -czf "release-assets-macos/$(basename "$PORTAL_DIR").tar.gz" -C dist-packages "$(basename "$PORTAL_DIR")"
           cp dist-packages/jackyun-web-*.tar.gz release-assets-macos/
           cp dist-packages/plugins-release/plugins-registry.json release-assets-macos/
           cp dist-packages/plugins-release/plugin-*.tar.gz release-assets-macos/
