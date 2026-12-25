@@ -41,6 +41,14 @@ function isIgnoredVirtualInterface(ifaceName, ip) {
   if (parts[0] === 169 && parts[1] === 254) return true;
   if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
   if (parts[0] === 127) return true;
+  // Filter Parallels Desktop (10.211.55.x / 10.37.129.x) & VirtualBox (192.168.56.x) VM bridges
+  if (parts[0] === 10 && parts[1] === 211 && parts[2] === 55) return true;
+  if (parts[0] === 10 && parts[1] === 37 && parts[2] === 129) return true;
+  if (parts[0] === 192 && parts[1] === 168 && parts[2] === 56) return true;
+  // Only keep macOS bridge* if it is actually macOS Internet Sharing (192.168.2.x)
+  if (/^bridge\d+$/i.test(name) && !(parts[0] === 192 && parts[1] === 168 && parts[2] === 2)) {
+    return true;
+  }
   return false;
 }
 
@@ -49,7 +57,7 @@ function classifyLanInterface(ifaceName, ip) {
   if (/^172\.20\.10\./.test(ip)) {
     return { kind: 'hotspot', label: 'iPhone 个人热点', priority: 100 };
   }
-  if (name === 'bridge100' || /^192\.168\.2\./.test(ip)) {
+  if (name === 'bridge100' && /^192\.168\.2\./.test(ip)) {
     return { kind: 'mac-hotspot', label: 'Mac 共享热点', priority: 96 };
   }
   if (/^192\.168\.(43|137|231)\./.test(ip)) {
@@ -525,6 +533,9 @@ function createLanHostGateway({
     }
     headers.cookie = `jackyun_desktop_session=${desktopSecret}`;
     headers['x-jackyun-remote-lan'] = '1';
+    if (headers['sec-fetch-site'] === 'cross-site') {
+      headers['sec-fetch-site'] = 'same-origin';
+    }
     const remoteIp = String(request.socket?.remoteAddress || '').replace(/^::ffff:/, '');
     if (remoteIp) headers['x-forwarded-for'] = remoteIp;
 
@@ -840,6 +851,7 @@ function createLanHostGateway({
       const srv = http.createServer((req, res) => {
         void handleGatewayRequest(req, res);
       });
+      srv.__jackyunLanGateway = true;
       try {
         await new Promise((resolve, reject) => {
           srv.once('error', reject);

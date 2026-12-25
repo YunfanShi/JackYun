@@ -185,6 +185,10 @@ const deny = (response) => {
 
 const originalEmit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, ...args) {
+  // Let JackYun's own LAN Host Gateway server (:45820) run its dedicated auth & reverse-proxy pipeline
+  if (this && this.__jackyunLanGateway) {
+    return originalEmit.call(this, event, ...args);
+  }
   if (event === 'listening') {
     const address = this.address();
     if (address && typeof address === 'object' && address.port === port && (isWebMode || address.address === '127.0.0.1')) {
