@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '@/components/language-provider';
+import { jyProgress } from '@/components/ui/desktop-global-feedback';
 
 type PowerStatus = {
   active: boolean;
@@ -44,6 +45,7 @@ type Diagnostics = {
     loadAvg5m: number;
   };
   power?: PowerStatus;
+  launchAtLogin?: boolean;
   activeWindows?: ActiveWindow[];
   databases: {
     learningDbBytes?: number;
@@ -82,6 +84,87 @@ export default function DesktopDiagnosticsPanel() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState('');
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.localStorage.getItem('jackyun_auto_check_updates_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  function toggleAutoCheckUpdates() {
+    const next = !autoCheckUpdates;
+    setAutoCheckUpdates(next);
+    try {
+      window.localStorage.setItem('jackyun_auto_check_updates_v1', next ? '1' : '0');
+    } catch {}
+    jyProgress.done(`pref-auto-update-${Date.now()}`, {
+      title: next
+        ? (isEn ? 'Auto-check updates enabled' : '已开启启动自动检测新版本')
+        : (isEn ? 'Auto-check updates disabled' : '已关闭启动自动检测新版本'),
+    });
+  }
+
+  async function runSnapshotBackup() {
+    setActionBusy('create-data-snapshot');
+    const progId = jyProgress.start({
+      title: isEn ? 'Creating Local Data Snapshot' : '正在创建本地 SQLite 快照备份',
+      percent: 45,
+    });
+    try {
+      const res = await fetch('/__desktop/v1/diagnostics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create-data-snapshot' }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j?.error || '备份失败');
+      const snap = j?.result?.snapshot;
+      const mb = snap ? (snap.totalBytes / (1024 * 1024)).toFixed(2) : '0';
+      jyProgress.done(progId, {
+        title: isEn ? 'Snapshot Saved' : '本地数据快照已保存',
+        detail: snap ? `${snap.snapshotName}（${snap.fileCount} 个库 · ${mb} MB）` : undefined,
+      });
+    } catch (err) {
+      jyProgress.fail(progId, {
+        title: isEn ? 'Snapshot Failed' : '快照备份失败',
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setActionBusy('');
+    }
+  }
+
+  async function runClearCaches() {
+    setActionBusy('clear-caches');
+    const progId = jyProgress.start({
+      title: isEn ? 'Clearing temporary caches…' : '正在清理临时缓存与冗余日志…',
+      percent: 50,
+    });
+    try {
+      const res = await fetch('/__desktop/v1/diagnostics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'clear-caches' }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j?.error || '清理失败');
+      const kb = Math.round(Number(j?.result?.freedBytes || 0) / 1024);
+      jyProgress.done(progId, {
+        title: isEn ? 'Caches Cleared' : '缓存清理完成',
+        detail: isEn ? `Freed ${kb} KB (${j?.result?.removedFiles || 0} files)` : `释放 ${kb} KB（清理 ${j?.result?.removedFiles || 0} 项临时文件）`,
+      });
+      await load();
+    } catch (err) {
+      jyProgress.fail(progId, {
+        title: isEn ? 'Cache cleanup failed' : '缓存清理失败',
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setActionBusy('');
+    }
+  }
   const [notice, setNotice] = useState('');
   const [logFilter, setLogFilter] = useState('');
 
@@ -275,6 +358,100 @@ export default function DesktopDiagnosticsPanel() {
           {error}
         </div>
       )}
+
+      {/* System Preferences & Software Maintenance */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-3.5">
+          <div>
+            <div className="text-xs font-semibold text-[var(--foreground)]">
+              {isEn ? 'Auto-Check Updates' : '启动自动检测新版本'}
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+              {isEn ? 'Silently check GitHub Releases on every launch.' : '每次打开软件自动静默检查新版本并右下角提醒。'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleAutoCheckUpdates}
+            className={`self-start rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+              autoCheckUpdates
+                ? 'bg-[var(--foreground)] text-[var(--background)]'
+                : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+            }`}
+          >
+            {autoCheckUpdates ? (isEn ? 'Enabled' : '已开启') : (isEn ? 'Disabled' : '已关闭')}
+          </button>
+        </div>
+
+        <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-3.5">
+          <div>
+            <div className="text-xs font-semibold text-[var(--foreground)]">
+              {isEn ? 'Launch at Login' : 'macOS 开机自启动'}
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+              {isEn ? 'Start JackYun automatically via LaunchAgent.' : '登录 macOS 后自动拉起 JackYun 与课表灵动岛。'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={actionBusy === 'set-launch-at-login'}
+            onClick={() =>
+              void runSystemAction(
+                'set-launch-at-login',
+                { enabled: !info?.launchAtLogin },
+                !info?.launchAtLogin
+                  ? (isEn ? 'Launch at Login enabled' : '已开启 macOS 开机自启动')
+                  : (isEn ? 'Launch at Login disabled' : '已关闭 macOS 开机自启动'),
+              )
+            }
+            className={`self-start rounded-full px-3 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+              info?.launchAtLogin
+                ? 'bg-[var(--foreground)] text-[var(--background)]'
+                : 'border border-[var(--card-border)] text-[var(--muted-foreground)]'
+            }`}
+          >
+            {info?.launchAtLogin ? (isEn ? 'Enabled' : '已开启') : (isEn ? 'Disabled' : '未开启')}
+          </button>
+        </div>
+
+        <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-3.5">
+          <div>
+            <div className="text-xs font-semibold text-[var(--foreground)]">
+              {isEn ? 'Local Data Snapshot' : '一键本地数据快照'}
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+              {isEn ? 'Snapshot all SQLite DBs (keeps latest 10).' : '备份全部 SQLite 数据库至 backups/（自动留存近 10 份）。'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={actionBusy === 'create-data-snapshot'}
+            onClick={() => void runSnapshotBackup()}
+            className="self-start rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.06] px-3 py-1 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.12] disabled:opacity-50"
+          >
+            {actionBusy === 'create-data-snapshot' ? (isEn ? 'Saving…' : '备份中…') : (isEn ? 'Backup Now' : '立即快照')}
+          </button>
+        </div>
+
+        <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-3.5">
+          <div>
+            <div className="text-xs font-semibold text-[var(--foreground)]">
+              {isEn ? 'Cache & Log Cleanup' : '清理临时缓存'}
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+              {isEn ? 'Clean temp downloads & trim large logs safely.' : '安全清理临时下载缓存并裁切超大日志，不删任何学习数据。'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={actionBusy === 'clear-caches'}
+            onClick={() => void runClearCaches()}
+            className="self-start rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.06] px-3 py-1 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.12] disabled:opacity-50"
+          >
+            {actionBusy === 'clear-caches' ? (isEn ? 'Cleaning…' : '清理中…') : (isEn ? 'Clean Now' : '一键清理')}
+          </button>
+        </div>
+      </div>
 
       {info && (
         <>

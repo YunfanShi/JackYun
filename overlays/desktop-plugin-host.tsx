@@ -6,7 +6,7 @@ import type { DesktopPluginRecord } from './desktop-plugin-sdk-frame';
 import { useLanguage } from '@/components/language-provider';
 import { DESKTOP_I18N } from '@/lib/desktop-i18n';
 import DesktopAiEverywhere from '@/components/ai/desktop-ai-everywhere';
-import DesktopGlobalFeedbackHost from '@/components/ui/desktop-global-feedback';
+import DesktopGlobalFeedbackHost, { jyProgress } from '@/components/ui/desktop-global-feedback';
 import DesktopQuickLanPill from '@/components/layout/desktop-topbar-lan-pill';
 
 export const PLUGINS_CHANGED_EVENT = 'jackyun-plugins-changed';
@@ -68,6 +68,49 @@ export default function DesktopPluginHost() {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
     void loadPlugins();
   }, [loadPlugins]);
+
+  // Silent automatic update check on app launch (once per session, respects user toggle)
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
+    if (typeof window === 'undefined') return;
+    try {
+      if (window.localStorage.getItem('jackyun_auto_check_updates_v1') === '0') return;
+      if (window.sessionStorage.getItem('jackyun_startup_update_checked_v1') === '1') return;
+      window.sessionStorage.setItem('jackyun_startup_update_checked_v1', '1');
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await fetch('/__desktop/v1/packages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'check-remote-updates' }),
+          });
+          if (!res.ok) return;
+          const j = await res.json();
+          const info = j?.result;
+          if (!info?.ok || !info?.hasRelease) return;
+          if (!info.coreUpdateAvailable && !info.portalUpdateAvailable) return;
+          const tag = String(info.tagName || info.releaseVersion || 'latest');
+          jyProgress.done(`startup-update-${tag}`, {
+            title: isEn ? `New Version Available (${tag})` : `发现新版本 ${tag}`,
+            detail: isEn
+              ? 'Click to review polished release notes and update.'
+              : '点击右侧按钮查看更新亮点并一键升级。',
+            undoLabel: isEn ? 'Update' : '前往更新',
+            onUndo: () => {
+              router.push('/settings?tab=updates');
+            },
+          });
+        } catch {
+          // Offline or quiet fail on startup
+        }
+      })();
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [isEn, router]);
 
   useEffect(() => {
     if (launcherOpen) {
@@ -221,6 +264,81 @@ export default function DesktopPluginHost() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'stop' }),
           }).catch(() => {});
+        }),
+      },
+      {
+        id: 'sys-check-updates',
+        group: 'system',
+        title: isEn ? 'Check for Updates' : '检查 JackYun 新版本',
+        subtitle: isEn ? 'Query GitHub Releases for core & UI updates' : '立即检测 GitHub 最新版本与热更新包',
+        icon: 'system_update_alt',
+        keywords: 'update version release check 更新 新版本 升级',
+        run: closeAnd(async () => {
+          const id = jyProgress.start({
+            title: isEn ? 'Checking for updates…' : '正在检查新版本…',
+            percent: 40,
+          });
+          try {
+            const res = await fetch('/__desktop/v1/packages', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'check-remote-updates' }),
+            });
+            const j = await res.json();
+            const info = j?.result;
+            if (!res.ok || !info?.ok) throw new Error(info?.error || '检查失败');
+            if (info.coreUpdateAvailable || info.portalUpdateAvailable) {
+              jyProgress.done(id, {
+                title: isEn ? `Update available: ${info.tagName}` : `发现新版本 ${info.tagName}`,
+                detail: isEn ? 'Open Settings → Updates to install.' : '点击前往更新面板查看详情并安装。',
+                undoLabel: isEn ? 'Open' : '前往更新',
+                onUndo: () => router.push('/settings?tab=updates'),
+              });
+            } else {
+              jyProgress.done(id, {
+                title: isEn ? 'You are up to date' : '当前已是最新版本',
+                detail: info.tagName ? `${info.tagName}` : undefined,
+              });
+            }
+          } catch (err) {
+            jyProgress.fail(id, {
+              title: isEn ? 'Update check failed' : '检查更新失败',
+              detail: err instanceof Error ? err.message : undefined,
+            });
+          }
+        }),
+      },
+      {
+        id: 'sys-data-snapshot',
+        group: 'system',
+        title: isEn ? 'Create Local Data Snapshot' : '一键创建本地数据快照备份',
+        subtitle: isEn ? 'Safely snapshot all SQLite study & focus databases' : '立即备份全部 SQLite 学习与专注数据库（自动保留最近 10 份）',
+        icon: 'backup',
+        keywords: 'backup snapshot sqlite data 备份 快照 数据',
+        run: closeAnd(async () => {
+          const id = jyProgress.start({
+            title: isEn ? 'Creating SQLite snapshot…' : '正在创建本地数据快照…',
+            percent: 45,
+          });
+          try {
+            const res = await fetch('/__desktop/v1/diagnostics', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'create-data-snapshot' }),
+            });
+            const j = await res.json();
+            if (!res.ok) throw new Error(j?.error || '备份失败');
+            const snap = j?.result?.snapshot;
+            jyProgress.done(id, {
+              title: isEn ? 'Snapshot created' : '数据快照已创建',
+              detail: snap ? `${snap.snapshotName} · ${snap.fileCount} DB` : undefined,
+            });
+          } catch (err) {
+            jyProgress.fail(id, {
+              title: isEn ? 'Snapshot failed' : '快照创建失败',
+              detail: err instanceof Error ? err.message : undefined,
+            });
+          }
         }),
       },
       {

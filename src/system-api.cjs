@@ -84,6 +84,150 @@ function collectHostTelemetry() {
   };
 }
 
+function getLaunchAgentPath() {
+  return join(os.homedir(), 'Library', 'LaunchAgents', 'top.jackyun.desktop.plist');
+}
+
+function isLaunchAtLoginEnabled() {
+  if (process.platform !== 'darwin') return false;
+  try {
+    return fs.existsSync(getLaunchAgentPath());
+  } catch {
+    return false;
+  }
+}
+
+function resolveAppBundlePath() {
+  const candidates = [
+    process.env.JACKYUN_APP_BUNDLE_PATH,
+    '/Applications/JackYun Desktop.app',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return '/Applications/JackYun Desktop.app';
+}
+
+function setLaunchAtLogin(enabled) {
+  if (process.platform !== 'darwin') {
+    throw new Error('开机自启动目前仅支持 macOS');
+  }
+  const plistPath = getLaunchAgentPath();
+  if (!enabled) {
+    try {
+      if (fs.existsSync(plistPath)) fs.unlinkSync(plistPath);
+    } catch {}
+    return false;
+  }
+  const dir = join(os.homedir(), 'Library', 'LaunchAgents');
+  fs.mkdirSync(dir, { recursive: true });
+  const appPath = resolveAppBundlePath().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>top.jackyun.desktop</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/open</string>
+    <string>-a</string>
+    <string>${appPath}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+</dict>
+</plist>
+`;
+  fs.writeFileSync(plistPath, plist, { encoding: 'utf8', mode: 0o644 });
+  return true;
+}
+
+function createDataSnapshot(dataDir) {
+  if (!dataDir) throw new Error('桌面数据目录未初始化');
+  const backupsRoot = join(dataDir, 'backups');
+  fs.mkdirSync(backupsRoot, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const snapshotName = `snapshot-${stamp}`;
+  const destDir = join(backupsRoot, snapshotName);
+  fs.mkdirSync(destDir, { recursive: true });
+
+  const dbFiles = [
+    'learning.sqlite',
+    'focus.sqlite',
+    'cue-images.sqlite',
+    'workspace.sqlite',
+    'ai-chats.sqlite',
+    'kb.sqlite',
+    'notes.sqlite',
+  ];
+  let fileCount = 0;
+  let totalBytes = 0;
+  for (const name of dbFiles) {
+    const src = join(dataDir, name);
+    if (!fs.existsSync(src)) continue;
+    const dst = join(destDir, name);
+    fs.copyFileSync(src, dst);
+    totalBytes += fileSizeSafe(dst);
+    fileCount += 1;
+  }
+
+  // Retain latest 10 snapshots to keep disk usage bounded
+  try {
+    const dirs = fs
+      .readdirSync(backupsRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith('snapshot-'))
+      .map((d) => d.name)
+      .sort();
+    while (dirs.length > 10) {
+      const oldest = dirs.shift();
+      if (oldest) fs.rmSync(join(backupsRoot, oldest), { recursive: true, force: true });
+    }
+  } catch {}
+
+  return { snapshotName, destDir, fileCount, totalBytes };
+}
+
+function clearTempCaches(dataDir) {
+  if (!dataDir) return { freedBytes: 0, removedFiles: 0 };
+  let freedBytes = 0;
+  let removedFiles = 0;
+  for (const sub of ['tmp', 'cache', 'downloads-tmp']) {
+    const target = join(dataDir, sub);
+    if (!fs.existsSync(target)) continue;
+    try {
+      for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+        const full = join(target, entry.name);
+        try {
+          if (entry.isFile()) {
+            freedBytes += fileSizeSafe(full);
+            fs.unlinkSync(full);
+            removedFiles += 1;
+          } else if (entry.isDirectory()) {
+            fs.rmSync(full, { recursive: true, force: true });
+            removedFiles += 1;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  const logFile = join(dataDir, 'logs', 'desktop.log');
+  const logSize = fileSizeSafe(logFile);
+  if (logSize > 2 * 1024 * 1024) {
+    try {
+      const raw = fs.readFileSync(logFile, 'utf8');
+      const tail = raw.split('\n').slice(-300).join('\n');
+      fs.writeFileSync(logFile, tail, 'utf8');
+      freedBytes += Math.max(0, logSize - Buffer.byteLength(tail, 'utf8'));
+    } catch {}
+  }
+  return { freedBytes, removedFiles };
+}
+
 function handleHealth(request, response) {
   if (request.method !== 'GET') return sendJson(response, 405, { error: 'Method Not Allowed' });
   return sendJson(response, 200, {
@@ -153,6 +297,18 @@ function handleDiagnostics(request, response) {
           }
           return sendJson(response, 200, { result: { ok: true, cleared: true } });
         }
+        if (action === 'set-launch-at-login') {
+          const enabled = setLaunchAtLogin(Boolean(body.enabled));
+          return sendJson(response, 200, { result: { ok: true, launchAtLogin: enabled } });
+        }
+        if (action === 'create-data-snapshot') {
+          const snapshot = createDataSnapshot(dataDir);
+          return sendJson(response, 200, { result: { ok: true, snapshot } });
+        }
+        if (action === 'clear-caches') {
+          const cleared = clearTempCaches(dataDir);
+          return sendJson(response, 200, { result: { ok: true, ...cleared } });
+        }
         return sendJson(response, 400, { error: `不支持的系统操作：${action}` });
       } catch (error) {
         return sendJson(response, 400, {
@@ -196,6 +352,7 @@ function handleDiagnostics(request, response) {
           memoryHeapTotalMb: Number((mem.heapTotal / (1024 * 1024)).toFixed(1)),
           host: collectHostTelemetry(),
           power: defaultPowerController.status(),
+          launchAtLogin: isLaunchAtLoginEnabled(),
           activeWindows: listFloatingWindows(),
           databases: {
             ...databases,
