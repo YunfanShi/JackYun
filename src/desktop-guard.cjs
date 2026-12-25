@@ -1071,6 +1071,12 @@ http.Server.prototype.emit = function (event, ...args) {
       version: resolvedDesktopVersion,
     });
   }
+  if (url.pathname === '/__desktop/v1/mesh' || url.pathname.startsWith('/__desktop/v1/mesh/')) {
+    const { getDefaultPlatformMesh, handlePlatformMeshApi } = require('./platform-mesh.cjs');
+    const mesh = getDefaultPlatformMesh({ version: resolvedDesktopVersion });
+    const isRemoteLan = request.headers['x-jackyun-remote-lan'] === '1';
+    return handlePlatformMeshApi(request, response, url, { mesh, isRemoteLan });
+  }
   if (
     url.pathname === '/__desktop/v1/scanner/register' ||
     url.pathname === '/__desktop/v1/scanner/request-phone' ||

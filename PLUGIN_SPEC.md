@@ -110,3 +110,33 @@ JackYun Desktop injects the following environment variables into every backend p
 - Shared configuration path synced live with native `JackYun Scanner.app`:
   - `~/Library/Application Support/JackYunScanner/google-drive-config.json`
   - `~/Library/Application Support/JackYunScanner/export-history.json`
+
+---
+
+## 7. Platform Mesh 与跨设备接力标准（v1.0）
+
+所有需要**跨设备协同（Mac ↔ 手机 / 平板 / Android）**或提供**本地后端 Sidecar**的插件，均通过统一的 **JackYun Platform Mesh**（`src/platform-mesh.cjs`）接入，无需自建局域网端口、二次扫码或独立鉴权。
+
+插件可在 `manifest.json` 中声明可选的 `mesh` 字段：
+
+```json
+{
+  "mesh": {
+    "serviceId": "my-plugin",
+    "exposedToLan": true,
+    "requiredCapabilities": ["camera.rear"],
+    "publishes": ["plugin.my-plugin.completed"],
+    "subscribes": ["continuity.handoff"],
+    "commands": [
+      { "action": "plugin.my-plugin.run", "tier": "control" }
+    ]
+  }
+}
+```
+
+- **本地服务反向代理**：向 `POST http://127.0.0.1:45817/__desktop/v1/mesh/services/register` 注册后，已认证的局域网手机/平板可直接通过 `/__svc/<serviceId>/*` 访问，网关自动注入内部令牌并校验 7 天 LAN 会话。
+- **实时事件总线**：通过 `/__mesh/events`（SSE + `Last-Event-ID` 断线补发）订阅或发布 `plugin.<id>.*` / `continuity.*` 事件。
+- **双向远程控制**：通过 `/__desktop/v1/mesh/commands` 与 `/commands/ack` 在 Mac 与移动端之间收发带权限分级（`read` / `control` / `privileged`）的远程指令。
+- **跨设备共享状态**：通过 `/__desktop/v1/mesh/state` 读写带乐观锁版本号（CAS）与 TTL 的命名空间状态。
+
+完整接口与安全边界定义见 [`docs/PLATFORM_MESH_SPEC.md`](./docs/PLATFORM_MESH_SPEC.md)。

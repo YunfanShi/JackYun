@@ -282,6 +282,9 @@ function createLanHostGateway({
     };
   }
 
+  const { getDefaultPlatformMesh } = require('./platform-mesh.cjs');
+  const mesh = getDefaultPlatformMesh({ hostName, version });
+
   function registerScannerBridge(info = {}) {
     scannerBridge.active = Boolean(info.active) && Number(info.port) > 0;
     scannerBridge.port = Number(info.port) || 0;
@@ -293,6 +296,24 @@ function createLanHostGateway({
       scannerBridge.pageCount = Math.max(0, Math.round(Number(info.pageCount)));
     }
     scannerBridge.updatedAt = Date.now();
+    // Mirror into unified Platform Mesh service registry (/__svc/scanner/*)
+    try {
+      mesh.registerService({
+        serviceId: 'scanner',
+        pluginId: 'jackyun-scanner',
+        title: 'JackYun Scanner 4K',
+        active: scannerBridge.active,
+        port: scannerBridge.port,
+        token: scannerBridge.token,
+        tokenHeader: 'x-jy-token',
+        capabilities: ['ocr.coreml', 'camera.companion', 'pdf.export'],
+        exposedToLan: true,
+        meta: {
+          sessionTitle: scannerBridge.sessionTitle,
+          pageCount: scannerBridge.pageCount,
+        },
+      });
+    } catch {}
     const pub = getScannerBridgePublicState();
     broadcastSseEvent('scanner-status', pub);
     return pub;
@@ -314,6 +335,9 @@ function createLanHostGateway({
       proxyBase: '/__scan',
     };
     broadcastSseEvent('scan-request', lastScanRequest);
+    try {
+      mesh.publishEvent('continuity.camera.request', lastScanRequest, 'jackyun-scanner');
+    } catch {}
     return lastScanRequest;
   }
   const loginFailures = new Map(); // ip -> { count, lockedUntil }
@@ -920,6 +944,27 @@ function createLanHostGateway({
         }
       });
       request.pipe(proxyReq);
+      return;
+    }
+
+    // 4a-3. Unified Platform Mesh Service Reverse Proxy (/__svc/<serviceId>/*)
+    // Allows ANY registered local app/plugin sidecar to be accessed seamlessly over LAN
+    if (pathname.startsWith('/__svc/')) {
+      const rest = pathname.slice('/__svc/'.length);
+      const slashIdx = rest.indexOf('/');
+      const serviceId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+      const subPath = (slashIdx >= 0 ? rest.slice(slashIdx) : '/') + (urlObj.search || '');
+      mesh.proxyServiceRequest(serviceId, subPath, request, response, { isRemoteLan: true });
+      return;
+    }
+
+    // 4a-4. Unified Platform Mesh SSE Stream (/__mesh/events?topics=...&since=...)
+    if (pathname === '/__mesh/events' && request.method === 'GET') {
+      mesh.attachSseClient(request, response, {
+        topics: urlObj.searchParams.get('topics') || '',
+        deviceId: urlObj.searchParams.get('deviceId') || '',
+        lastEventId: urlObj.searchParams.get('since') || '',
+      });
       return;
     }
 
