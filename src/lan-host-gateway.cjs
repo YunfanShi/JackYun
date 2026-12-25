@@ -83,6 +83,11 @@ function renderLanLoginPage({ hostName, errorMsg = '' }) {
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="theme-color" content="#09090d"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="JackYun"/>
+<link rel="manifest" href="/__lan_manifest.webmanifest"/>
 <title>JackYun 局域网主机 · ${escapeHtml(hostName)}</title>
 <style>
   * { box-sizing: border-box; }
@@ -173,9 +178,60 @@ function createLanHostGateway({
   let bonjourProc = null;
   let bonjourActive = false;
   const sessions = new Map(); // sessionId -> { id, ip, ua, createdAt, lastSeenAt }
+  const recentActivities = []; // Ring buffer (max 16) of live LAN mobile/tablet actions
   const loginFailures = new Map(); // ip -> { count, lockedUntil }
   const MAX_PIN_FAILURES = 5;
   const PIN_LOCKOUT_MS = 60_000;
+
+  function recordLanActivity({ device = '移动端', ip = '', action = '', detail = '' }) {
+    const cleanAction = String(action || '').trim().slice(0, 80);
+    if (!cleanAction) return;
+    const cleanDetail = String(detail || '').trim().slice(0, 120);
+    const now = Date.now();
+    // Deduplicate identical consecutive action from same IP within 1.5s
+    const head = recentActivities[0];
+    if (head && head.ip === ip && head.action === cleanAction && head.detail === cleanDetail && now - head.ts < 1500) {
+      head.ts = now;
+      return;
+    }
+    recentActivities.unshift({
+      id: `act-${now.toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      ts: now,
+      device: String(device || '移动端').slice(0, 32),
+      ip: String(ip || '').slice(0, 48),
+      action: cleanAction,
+      detail: cleanDetail,
+    });
+    if (recentActivities.length > 16) recentActivities.length = 16;
+  }
+
+  function describeProxiedAction(method, pathname) {
+    const m = String(method || 'GET').toUpperCase();
+    if (pathname.startsWith('/_next/') || pathname.startsWith('/__lan_') || pathname.includes('.')) return null;
+    if (m === 'POST' && pathname === '/__desktop/v1/companion/capture') return { action: '拍照上传错题 / 素材', detail: '已推送至收集箱' };
+    if (m === 'POST' && pathname === '/__desktop/v1/sql') return { action: '读写任务 / CUE 数据', detail: '实时同步 SQLite' };
+    if (m === 'POST' && pathname.startsWith('/__desktop/v1/ai')) return { action: '调用本机 AI 问答', detail: pathname.replace('/__desktop/v1/', '') };
+    if (m === 'POST' && pathname.startsWith('/__desktop/v1/notes')) return { action: '编辑学习笔记', detail: '' };
+    if (m === 'POST' && pathname.startsWith('/__desktop/v1/focus')) return { action: '操作专注守护', detail: '' };
+    if (m === 'GET') {
+      const pageMap = {
+        '/dashboard': '查看首页工作台',
+        '/study/tasks': '查看任务工作台',
+        '/review': '复习 CUE 错题本',
+        '/schedule': '查看课程表',
+        '/ai': '打开 AI 助手',
+        '/music': '打开音乐工作室',
+        '/focus': '查看专注守护',
+        '/notes': '查看学习笔记',
+        '/pomodoro': '使用番茄钟',
+        '/quiz': '模考刷题',
+        '/study/inbox': '查看收集箱',
+        '/settings': '查看系统设置',
+      };
+      if (pageMap[pathname]) return { action: pageMap[pathname], detail: pathname };
+    }
+    return null;
+  }
 
   function getSessionsFilePath() {
     const baseDir = String(process.env.JACKYUN_DATA_DIR || '').trim()
@@ -311,6 +367,8 @@ function createLanHostGateway({
       qrTokenExpiresAt: running ? qrTokenExpiresAt : 0,
       clientCount: clients.length,
       clients,
+      lastActivity: recentActivities[0] || null,
+      recentActivities: recentActivities.slice(0, 10),
     };
   }
 
@@ -454,6 +512,28 @@ function createLanHostGateway({
       return;
     }
 
+    // 1b. Public PWA Web App Manifest for iPhone / iPad / Android "Add to Home Screen"
+    if (pathname === '/__lan_manifest.webmanifest' && request.method === 'GET') {
+      response.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      response.end(
+        JSON.stringify({
+          name: `JackYun · ${hostName}`,
+          short_name: 'JackYun',
+          description: 'JackYun Mac 局域网全功能学习工作台',
+          start_url: '/dashboard',
+          scope: '/',
+          display: 'standalone',
+          orientation: 'any',
+          background_color: '#09090d',
+          theme_color: '#09090d',
+        }),
+      );
+      return;
+    }
+
     // 2. QR / One-click token join (strictly one-time: consume & rotate immediately after use)
     if (pathname === '/__lan_join' && request.method === 'GET') {
       const provided = String(parsedUrl.searchParams.get('token') || '').trim();
@@ -461,6 +541,12 @@ function createLanHostGateway({
         refreshQrToken();
         issueSessionCookie(request, response);
         saveSessionsToDisk();
+        recordLanActivity({
+          device: summarizeUserAgent(request.headers['user-agent']),
+          ip: String(request.socket?.remoteAddress || '').replace(/^::ffff:/, ''),
+          action: '扫码接入 LAN 本地服务器',
+          detail: '免密认证成功',
+        });
         response.writeHead(303, { Location: '/dashboard', 'Cache-Control': 'no-store' });
         response.end();
         return;
@@ -507,6 +593,12 @@ function createLanHostGateway({
             loginFailures.delete(clientIp);
             issueSessionCookie(request, response);
             saveSessionsToDisk();
+            recordLanActivity({
+              device: summarizeUserAgent(request.headers['user-agent']),
+              ip: clientIp.replace(/^::ffff:/, ''),
+              action: '配对码接入 LAN 本地服务器',
+              detail: '认证成功',
+            });
             if (ct.includes('application/json')) {
               response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
               response.end(JSON.stringify({ ok: true, redirect: '/dashboard' }));
@@ -551,6 +643,78 @@ function createLanHostGateway({
       return;
     }
 
+    // 4b. Authenticated LAN client metadata & logout endpoints for mobile/tablet shell
+    if (pathname === '/__lan_client_info' && request.method === 'GET') {
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      response.end(
+        JSON.stringify({
+          ok: true,
+          isLanClient: true,
+          hostName,
+          version,
+          port: listenPort,
+          device: summarizeUserAgent(sess.ua),
+          ip: sess.ip,
+          clientCount: sessions.size,
+          features: {
+            tasks: true,
+            cue: true,
+            schedule: true,
+            ai: true,
+            notes: true,
+            music: true,
+            focus: true,
+            cameraCapture: true,
+            trash: true,
+          },
+        }),
+      );
+      return;
+    }
+
+    if (pathname === '/__lan_activity' && request.method === 'POST') {
+      try {
+        const raw = await readSmallBody(request, 8 * 1024);
+        const body = JSON.parse(raw || '{}');
+        recordLanActivity({
+          device: summarizeUserAgent(sess.ua),
+          ip: sess.ip,
+          action: body.action,
+          detail: body.detail,
+        });
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true }));
+      } catch {
+        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false }));
+      }
+      return;
+    }
+
+    if (pathname === '/__lan_logout' && request.method === 'POST') {
+      const cookies = parseCookies(request.headers.cookie);
+      const sid = cookies.get(SESSION_COOKIE_NAME);
+      recordLanActivity({
+        device: summarizeUserAgent(sess.ua),
+        ip: sess.ip,
+        action: '断开 LAN 连接',
+        detail: '',
+      });
+      if (sid && sessions.delete(sid)) {
+        saveSessionsToDisk();
+      }
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Set-Cookie': `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      });
+      response.end(JSON.stringify({ ok: true, loginUrl: '/__lan_login' }));
+      return;
+    }
+
     // 5. Block Mac-native-only sensitive endpoints for remote LAN clients
     if (isRemotePathBlocked(pathname)) {
       response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -558,7 +722,16 @@ function createLanHostGateway({
       return;
     }
 
-    // 6. Proxy transparently to local JackYun Desktop server
+    // 6. Record passive activity & proxy transparently to local JackYun Desktop server
+    const inferred = describeProxiedAction(request.method, pathname);
+    if (inferred) {
+      recordLanActivity({
+        device: summarizeUserAgent(sess.ua),
+        ip: sess.ip,
+        action: inferred.action,
+        detail: inferred.detail,
+      });
+    }
     proxyToUpstream(request, response, parsedUrl);
   }
 

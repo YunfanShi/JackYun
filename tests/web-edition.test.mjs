@@ -133,11 +133,12 @@ test('Web Edition enforces JACKYUN_WEB_PASSCODE and unlocks via /__web_login', (
   assert.ok(String(okLogin.headers['set-cookie'] || '').startsWith('jackyun_desktop_session='));
 });
 
-test('Android and Web Edition project scaffolds exist with aligned 0.4.5 metadata and Mac interop', () => {
+test('Android and Web Edition project scaffolds exist with aligned metadata and Mac interop', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const gradlePath = path.join(repoRoot, 'android', 'app', 'build.gradle.kts');
   assert.equal(fs.existsSync(gradlePath), true);
   const gradle = fs.readFileSync(gradlePath, 'utf8');
-  assert.ok(gradle.includes('versionName = "0.4.5"'));
+  assert.ok(gradle.includes(`versionName = "${pkg.version}"`), `Expected gradle versionName = "${pkg.version}"`);
   const mainActivityPath = path.join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'top', 'jackyun', 'android', 'MainActivity.kt');
   assert.equal(fs.existsSync(mainActivityPath), true);
   const mainActivity = fs.readFileSync(mainActivityPath, 'utf8');

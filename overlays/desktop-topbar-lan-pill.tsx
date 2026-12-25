@@ -5,6 +5,15 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { jyProgress, jyToast } from '@/components/ui/desktop-global-feedback';
 
+interface LanActivityItem {
+  id: string;
+  ts: number;
+  device: string;
+  ip: string;
+  action: string;
+  detail?: string;
+}
+
 interface LanHostStatus {
   running: boolean;
   port?: number;
@@ -13,10 +22,13 @@ interface LanHostStatus {
   urls?: string[];
   qrSvgDataUrl?: string;
   clientCount?: number;
+  lastActivity?: LanActivityItem | null;
+  recentActivities?: LanActivityItem[];
 }
 
 export default function DesktopQuickLanPill() {
   const [mounted, setMounted] = useState(false);
+  const [remoteBlocked, setRemoteBlocked] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<LanHostStatus | null>(null);
@@ -24,6 +36,10 @@ export default function DesktopQuickLanPill() {
   const fetchStatus = useCallback(async () => {
     try {
       const res = await fetch('/__desktop/v1/lan-host', { cache: 'no-store' });
+      if (res.status === 403 || res.status === 401) {
+        setRemoteBlocked(true);
+        return;
+      }
       if (!res.ok) return;
       const j = await res.json();
       if (j?.result) setStatus(j.result);
@@ -37,9 +53,9 @@ export default function DesktopQuickLanPill() {
     void fetchStatus();
     const timer = window.setInterval(() => {
       if (!document.hidden) void fetchStatus();
-    }, 15_000);
+    }, status?.running ? 3000 : 12_000);
     return () => window.clearInterval(timer);
-  }, [fetchStatus]);
+  }, [fetchStatus, status?.running]);
 
   useEffect(() => {
     if (!open) return;
@@ -105,15 +121,46 @@ export default function DesktopQuickLanPill() {
     }
   };
 
-  if (!mounted || typeof document === 'undefined' || process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') {
+  if (!mounted || remoteBlocked || typeof document === 'undefined' || process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') {
     return null;
   }
 
   const running = Boolean(status?.running);
   const clients = Number(status?.clientCount || 0);
+  const lastActivity = status?.lastActivity || null;
+  const recentActivities = Array.isArray(status?.recentActivities) ? status.recentActivities : [];
+  const isFreshActivity = Boolean(lastActivity && Date.now() - lastActivity.ts < 60_000);
 
   return createPortal(
     <>
+      {/* Top-Right Live Mobile/Tablet Activity HUD (shows real-time remote operations on Mac) */}
+      {running && (clients > 0 || isFreshActivity) && (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          title="点击查看 LAN 本地服务器实时动态与连接设备"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--card-elevated, var(--card)) 84%, transparent)',
+            backdropFilter: 'blur(36px) saturate(180%)',
+            WebkitBackdropFilter: 'blur(36px) saturate(180%)',
+          }}
+          className="fixed right-4 top-[58px] z-[210] flex max-w-[320px] items-center gap-2 rounded-full border border-[var(--card-border-hover)] px-3 py-1.5 text-left text-[11px] text-[var(--foreground)] shadow-[0_14px_38px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.14)] transition-all hover:border-emerald-400/45"
+        >
+          <span className="relative flex h-2 w-2 shrink-0">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-65" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+          </span>
+          <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
+            {lastActivity ? lastActivity.device : `LAN · ${clients}台`}
+          </span>
+          <span className="min-w-0 truncate font-medium">
+            {lastActivity
+              ? `${lastActivity.action}${lastActivity.detail ? ` · ${lastActivity.detail}` : ''}`
+              : 'LAN 本地服务器运行中'}
+          </span>
+        </button>
+      )}
+
       {open && (
         <div
           style={{
@@ -126,7 +173,7 @@ export default function DesktopQuickLanPill() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className={`h-2 w-2 rounded-full ${running ? 'bg-emerald-400' : 'bg-[var(--muted-foreground)]/40'}`} />
-              <span className="font-semibold">LAN 局域网主机</span>
+              <span className="font-semibold">LAN 本地服务器</span>
             </div>
             <button
               type="button"
@@ -190,6 +237,28 @@ export default function DesktopQuickLanPill() {
                   断开设备
                 </button>
               </div>
+              {recentActivities.length > 0 && (
+                <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.03] p-2">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[var(--muted-foreground)]">
+                    <span>移动端实时动态</span>
+                    <span>{recentActivities.length} 条</span>
+                  </div>
+                  <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                    {recentActivities.slice(0, 6).map((act) => (
+                      <div key={act.id} className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="min-w-0 truncate text-[var(--foreground)]">
+                          <span className="mr-1 text-emerald-400">{act.device}</span>
+                          {act.action}
+                          {act.detail ? ` · ${act.detail}` : ''}
+                        </span>
+                        <span className="shrink-0 font-mono text-[9.5px] text-[var(--muted-foreground)]">
+                          {new Date(act.ts).toTimeString().slice(0, 8)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <p className="mt-2.5 text-[11px] leading-5 text-[var(--muted-foreground)]">

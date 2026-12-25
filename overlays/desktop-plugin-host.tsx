@@ -8,6 +8,7 @@ import { DESKTOP_I18N } from '@/lib/desktop-i18n';
 import DesktopAiEverywhere from '@/components/ai/desktop-ai-everywhere';
 import DesktopGlobalFeedbackHost, { jyProgress } from '@/components/ui/desktop-global-feedback';
 import DesktopQuickLanPill from '@/components/layout/desktop-topbar-lan-pill';
+import DesktopLanMobileDock from '@/components/layout/desktop-lan-mobile-dock';
 
 export const PLUGINS_CHANGED_EVENT = 'jackyun-plugins-changed';
 export const OPEN_PLUGIN_LAUNCHER_EVENT = 'jackyun-open-plugin-launcher';
@@ -686,6 +687,7 @@ export default function DesktopPluginHost() {
         </div>
       )}
       <DesktopQuickLanPill />
+      <DesktopLanMobileDock />
       <DesktopGlobalFeedbackHost />
       <DesktopAiEverywhere />
     </>

@@ -376,6 +376,16 @@ html[data-jy-device="tablet"] [data-portal-main] {
   font-size: 15.5px;
 }
 
+/* Mac LAN Remote Mobile & Tablet Client Polish */
+html[data-jy-lan-client="1"] [data-portal-main]:not(:has(> .portal-legacy-frame)) {
+  padding-bottom: calc(6rem + var(--jy-safe-bottom)) !important;
+}
+
+html[data-jy-lan-client="1"] button,
+html[data-jy-lan-client="1"] a {
+  touch-action: manipulation;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .jy-portal-fluid-orb {
     filter: blur(80px);
