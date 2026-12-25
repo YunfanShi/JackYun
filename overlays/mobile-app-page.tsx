@@ -460,8 +460,13 @@ export default function JackYunMobileAppPage() {
         paddingTop: 'env(safe-area-inset-top, 0px)',
         paddingBottom: 'calc(102px + env(safe-area-inset-bottom, 0px))',
       }}
-      className="min-h-[100dvh] bg-black text-[#f5f5f7] antialiased selection:bg-blue-500/30"
+      className="relative min-h-[100dvh] overflow-x-hidden bg-[#09090d] text-[#f5f5f7] antialiased selection:bg-blue-500/30"
     >
+      {/* Unified JackYun Obsidian Glass Fluid Mesh Backdrop */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute -left-28 -top-28 h-[420px] w-[420px] rounded-full bg-indigo-600/25 blur-[110px]" />
+        <div className="absolute -bottom-32 -right-28 h-[440px] w-[440px] rounded-full bg-violet-700/20 blur-[110px]" />
+      </div>
       {/* Hidden Native Camera Input */}
       <input
         ref={cameraRef}
