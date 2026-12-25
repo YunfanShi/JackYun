@@ -46,6 +46,7 @@ jobs:
 
       - name: Verify version metadata & core tests
         run: |
+          npm run adapt:portal
           npm run version:check
           node --test \
             tests/adblock-engine.test.mjs \
