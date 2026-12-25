@@ -4,6 +4,30 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import DesktopDataTransfer from '@/components/desktop-data-transfer';
 import { useLanguage } from '@/components/language-provider';
 import { summonDesktopIsland } from '@/lib/desktop-live-activities';
+import { jyProgress } from '@/components/ui/desktop-global-feedback';
+
+interface BlocklistPackSummary {
+  id: string;
+  name: string;
+  nameEn: string;
+  source: string;
+  description: string;
+  descriptionEn: string;
+  category: string;
+  totalCount: number;
+  urlCount: number;
+  appCount: number;
+  installedCount: number;
+  enabledCount: number;
+  active: boolean;
+}
+
+interface GithubRemotePreset {
+  id: string;
+  label: string;
+  url: string;
+  category: string;
+}
 
 interface TimetableEntry {
   id: string;
@@ -143,11 +167,26 @@ export default function FocusCenterPage() {
   const [simApp, setSimApp] = useState('Steam');
   const [simResult, setSimResult] = useState<string>('');
 
+  // GitHub / VPN entertainment blocklist packs & remote importer
+  const [packs, setPacks] = useState<BlocklistPackSummary[]>([]);
+  const [remotePresets, setRemotePresets] = useState<GithubRemotePreset[]>([]);
+  const [packBusyId, setPackBusyId] = useState<string>('');
+  const [ghOpen, setGhOpen] = useState(false);
+  const [ghUrl, setGhUrl] = useState('');
+  const [ghText, setGhText] = useState('');
+  const [ghCategory, setGhCategory] = useState('entertainment');
+  const [ghImporting, setGhImporting] = useState(false);
+
   const loadAll = useCallback(async () => {
     try {
-      const [ttRes, focusRes] = await Promise.all([
+      const [ttRes, focusRes, packsRes] = await Promise.all([
         fetch('/__desktop/v1/timetable', { cache: 'no-store' }),
         fetch('/__desktop/v1/focus', { cache: 'no-store' }),
+        fetch('/__desktop/v1/focus', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'list-blocklist-packs' }),
+        }),
       ]);
       if (ttRes.ok) {
         const j = await ttRes.json();
@@ -174,10 +213,98 @@ export default function FocusCenterPage() {
         if (Array.isArray(j?.result?.rules)) setRules(j.result.rules);
         if (Array.isArray(j?.result?.logs)) setLogs(j.result.logs);
       }
+      if (packsRes.ok) {
+        const j = await packsRes.json();
+        if (Array.isArray(j?.result?.packs)) setPacks(j.result.packs);
+        if (Array.isArray(j?.result?.remotePresets)) setRemotePresets(j.result.remotePresets);
+      }
     } catch {
       // Quiet
     }
   }, []);
+
+  async function toggleBlocklistPack(pack: BlocklistPackSummary) {
+    const nextEnable = !pack.active;
+    setPackBusyId(pack.id);
+    const progId = jyProgress.start({
+      title: nextEnable
+        ? (isEn ? `Enabling ${pack.nameEn}` : `正在启用「${pack.name}」规则包`)
+        : (isEn ? `Removing ${pack.nameEn}` : `正在移除「${pack.name}」规则包`),
+      detail: `${pack.totalCount} ${isEn ? 'rules' : '条规则'}`,
+      percent: 45,
+    });
+    try {
+      const res = await fetch('/__desktop/v1/focus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'apply-blocklist-pack', packId: pack.id, enable: nextEnable }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j?.error || '操作失败');
+      if (Array.isArray(j?.result?.rules)) setRules(j.result.rules);
+      if (Array.isArray(j?.result?.packs)) setPacks(j.result.packs);
+      jyProgress.done(progId, {
+        title: nextEnable
+          ? (isEn ? `Enabled ${pack.nameEn}` : `已启用「${pack.name}」`)
+          : (isEn ? `Removed ${pack.nameEn}` : `已卸载「${pack.name}」`),
+        detail: `${j?.result?.applied || pack.totalCount} ${isEn ? 'rules updated' : '条规则已更新'}`,
+      });
+    } catch (err) {
+      jyProgress.fail(progId, {
+        title: isEn ? 'Pack update failed' : '规则包更新失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPackBusyId('');
+    }
+  }
+
+  async function runGithubImport(opts?: { url?: string; text?: string; category?: string; labelPrefix?: string }) {
+    const targetUrl = (opts?.url ?? ghUrl).trim();
+    const targetText = (opts?.text ?? ghText).trim();
+    if (!targetUrl && !targetText) return;
+    setGhImporting(true);
+    const progId = jyProgress.start({
+      title: isEn ? 'Importing GitHub Blocklist' : '正在拉取并解析 GitHub / VPN 规则清单',
+      detail: targetUrl || (isEn ? 'Parsing pasted rules…' : '正在解析粘贴的规则文本…'),
+      percent: 30,
+    });
+    try {
+      const res = await fetch('/__desktop/v1/focus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'import-github-blocklist',
+          url: targetUrl,
+          text: targetText,
+          category: opts?.category || ghCategory,
+          labelPrefix: opts?.labelPrefix || undefined,
+          maxRules: 200,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j?.error || '导入失败');
+      if (Array.isArray(j?.result?.rules)) setRules(j.result.rules);
+      if (Array.isArray(j?.result?.packs)) setPacks(j.result.packs);
+      setGhUrl('');
+      setGhText('');
+      const imported = Number(j?.result?.imported || 0);
+      const skipped = Number(j?.result?.skippedProtected || 0);
+      jyProgress.done(progId, {
+        title: isEn ? `Imported ${imported} domain rules` : `成功导入 ${imported} 条域名屏蔽规则`,
+        detail: skipped > 0
+          ? (isEn ? `Auto-protected ${skipped} study/system domains` : `已自动保护 ${skipped} 个学习/系统白名单域名`)
+          : (isEn ? 'Active immediately in Focus Guard' : '已实时生效于专注管控'),
+      });
+    } catch (err) {
+      jyProgress.fail(progId, {
+        title: isEn ? 'GitHub import failed' : 'GitHub 规则导入失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setGhImporting(false);
+    }
+  }
 
   useEffect(() => {
     void loadAll();
@@ -918,6 +1045,150 @@ export default function FocusCenterPage() {
       {/* Tab 2: App & URL Rules */}
       {tab === 'rules' && (
         <div className="space-y-5">
+          {/* Curated GitHub / VPN Entertainment & App Blocklist Packs */}
+          <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--foreground)]">
+                  {isEn ? 'GitHub / VPN Entertainment Blocklist Packs' : 'GitHub / VPN 社区娱乐与软件屏蔽库'}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                  {isEn
+                    ? 'Curated from v2fly/domain-list-community, blackmatrix7/ios_rule_script & StevenBlack/hosts. Study sites are always protected.'
+                    : '整合自 v2fly/domain-list-community、blackmatrix7（GlobalMedia / ChinaMedia / Game）与 StevenBlack/hosts，一键按类别启用，且自动保护学习与 AI 站点。'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGhOpen((v) => !v)}
+                className="rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.05] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.1]"
+              >
+                {ghOpen
+                  ? (isEn ? 'Hide Remote Import' : '收起远程导入')
+                  : (isEn ? '+ Import GitHub / Clash / v2fly List' : '+ 导入 GitHub / Clash / v2fly 规则')}
+              </button>
+            </div>
+
+            {packs.length > 0 && (
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {packs.map((pack) => (
+                  <div
+                    key={pack.id}
+                    className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 transition-colors ${
+                      pack.active
+                        ? 'border-[var(--foreground)]/30 bg-[var(--foreground)]/[0.05]'
+                        : 'border-[var(--card-border)] bg-[var(--background)]/60'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-xs font-semibold text-[var(--foreground)]">
+                          {isEn ? pack.nameEn : pack.name}
+                        </div>
+                        <span className="shrink-0 rounded-full bg-[var(--foreground)]/[0.07] px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]">
+                          {pack.urlCount > 0 ? `${pack.urlCount} 域名` : ''}
+                          {pack.urlCount > 0 && pack.appCount > 0 ? ' · ' : ''}
+                          {pack.appCount > 0 ? `${pack.appCount} 软件` : ''}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10.5px] font-mono text-[var(--muted-foreground)]/80">
+                        {pack.source}
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+                        {isEn ? pack.descriptionEn : pack.description}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[10.5px] text-[var(--muted-foreground)]">
+                        {pack.active
+                          ? (isEn ? `Active (${pack.enabledCount}/${pack.totalCount})` : `已启用 (${pack.enabledCount}/${pack.totalCount})`)
+                          : (isEn ? 'Not enabled' : '未启用')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={packBusyId === pack.id}
+                        onClick={() => void toggleBlocklistPack(pack)}
+                        className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-all disabled:opacity-45 ${
+                          pack.active
+                            ? 'border border-[var(--card-border)] bg-transparent text-[var(--muted-foreground)] hover:text-rose-400'
+                            : 'bg-[var(--foreground)] text-[var(--background)] hover:opacity-90'
+                        }`}
+                      >
+                        {packBusyId === pack.id
+                          ? '…'
+                          : pack.active
+                            ? (isEn ? 'Remove' : '移除规则包')
+                            : (isEn ? 'Enable Pack' : '一键启用')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {ghOpen && (
+              <div className="space-y-3 rounded-2xl border border-[var(--card-border)] bg-[var(--background)]/75 p-4">
+                <div className="text-xs font-semibold text-[var(--foreground)]">
+                  {isEn ? 'One-Click GitHub VPN Rule Subscriptions (Clash / Surge / v2fly / Hosts)' : '一键拉取 GitHub VPN / 代理规则清单（自动兼容 Clash / Surge / v2fly / AdGuard / Hosts）'}
+                </div>
+                {remotePresets.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {remotePresets.map((rp) => (
+                      <button
+                        key={rp.id}
+                        type="button"
+                        disabled={ghImporting}
+                        onClick={() => void runGithubImport({ url: rp.url, category: rp.category, labelPrefix: rp.id })}
+                        className="rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.04] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.1] disabled:opacity-45"
+                      >
+                        {rp.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="url"
+                    value={ghUrl}
+                    onChange={(e) => setGhUrl(e.target.value)}
+                    placeholder="https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/GlobalMedia/GlobalMedia.list"
+                    className="min-w-[260px] flex-1 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={ghCategory}
+                    onChange={(e) => setGhCategory(e.target.value)}
+                    className="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-xs"
+                  >
+                    <option value="video">{isEn ? 'Video' : '视频/直播'}</option>
+                    <option value="games">{isEn ? 'Games' : '游戏'}</option>
+                    <option value="social">{isEn ? 'Social' : '社交'}</option>
+                    <option value="entertainment">{isEn ? 'Entertainment' : '综合娱乐'}</option>
+                    <option value="shopping">{isEn ? 'Shopping' : '购物'}</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={ghImporting || (!ghUrl.trim() && !ghText.trim())}
+                    onClick={() => void runGithubImport()}
+                    className="rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
+                  >
+                    {ghImporting ? (isEn ? 'Importing…' : '导入中…') : (isEn ? 'Import Rules' : '拉取并导入')}
+                  </button>
+                </div>
+                <textarea
+                  value={ghText}
+                  onChange={(e) => setGhText(e.target.value)}
+                  rows={3}
+                  placeholder={
+                    isEn
+                      ? 'Or paste Clash / v2fly / hosts lines directly (e.g. DOMAIN-SUFFIX,tiktok.com / 0.0.0.0 reddit.com)…'
+                      : '或直接粘贴任意 Clash / Surge / v2fly / Hosts 规则文本（如 DOMAIN-SUFFIX,tiktok.com 或 0.0.0.0 reddit.com）…'
+                  }
+                  className="w-full rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 font-mono text-[11px]"
+                />
+              </div>
+            )}
+          </section>
+
           {/* Add Rule + Live Simulator */}
           <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 space-y-4">
             <h2 className="text-sm font-semibold text-[var(--foreground)]">

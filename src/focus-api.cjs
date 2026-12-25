@@ -5,6 +5,12 @@ const { openLearningDb } = require('./learning-db.cjs');
 const { defaultFocusEngine, evaluateAppBlock, evaluateUrlBlock } = require('./focus-engine.cjs');
 const { defaultPowerController } = require('./power-api.cjs');
 const {
+  GITHUB_REMOTE_PRESETS,
+  summarizeBlocklistPacks,
+  getBlocklistPackById,
+  parseExternalBlocklistText,
+} = require('./focus-blocklist-packs.cjs');
+const {
   getPrimaryTimetableMeta,
   setPrimaryTimetable,
   confirmLessonAsBaseline,
@@ -336,6 +342,105 @@ function handleFocusApi(request, response) {
       }
       if (action === 'logs') {
         return sendJson(response, 200, { result: { logs: db.listLogs(Number(body.limit) || 60) } });
+      }
+      if (action === 'list-blocklist-packs') {
+        const rules = db.listRules();
+        return sendJson(response, 200, {
+          result: {
+            packs: summarizeBlocklistPacks(rules),
+            remotePresets: GITHUB_REMOTE_PRESETS,
+          },
+        });
+      }
+      if (action === 'apply-blocklist-pack') {
+        const pack = getBlocklistPackById(String(body.packId || ''));
+        if (!pack) return sendJson(response, 404, { error: '未找到对应的屏蔽规则包' });
+        const enable = body.enable !== false;
+        let applied = 0;
+        if (enable) {
+          for (const r of pack.rules) {
+            db.upsertRule({ ...r, enabled: 1 });
+            applied += 1;
+          }
+        } else {
+          for (const r of pack.rules) {
+            db.deleteRule(r.id);
+            applied += 1;
+          }
+        }
+        const rules = db.listRules();
+        return sendJson(response, 200, {
+          result: {
+            packId: pack.id,
+            enabled: enable,
+            applied,
+            rules,
+            packs: summarizeBlocklistPacks(rules),
+          },
+        });
+      }
+      if (action === 'import-github-blocklist') {
+        const rawUrl = String(body.url || '').trim();
+        let rawText = String(body.text || '');
+        let labelPrefix = String(body.labelPrefix || 'GitHub').trim().slice(0, 24) || 'GitHub';
+        const category = String(body.category || 'entertainment').trim().slice(0, 24) || 'entertainment';
+        const maxRules = Math.max(10, Math.min(500, Number(body.maxRules) || 200));
+
+        if (rawUrl) {
+          let parsedUrl;
+          try {
+            parsedUrl = new URL(rawUrl);
+          } catch {
+            return sendJson(response, 400, { error: '无效的规则链接 URL' });
+          }
+          if (!/^https?:$/i.test(parsedUrl.protocol)) {
+            return sendJson(response, 400, { error: '仅支持 http/https 规则链接' });
+          }
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const res = await fetch(parsedUrl.toString(), {
+              headers: { 'User-Agent': 'JackYun-Desktop/0.4.6' },
+              signal: controller.signal,
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            rawText = await res.text();
+            if (!body.labelPrefix) {
+              const seg = parsedUrl.pathname.split('/').filter(Boolean).pop() || 'GitHub';
+              labelPrefix = seg.replace(/\.(?:list|yaml|yml|txt|conf)$/i, '').slice(0, 20) || 'GitHub';
+            }
+          } catch (err) {
+            return sendJson(response, 502, {
+              error: `拉取 GitHub 规则失败：${err instanceof Error ? err.message : '网络超时'}（可尝试直接粘贴规则文本）`,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        if (!rawText.trim()) {
+          return sendJson(response, 400, { error: '规则内容为空，请提供链接或粘贴规则文本' });
+        }
+        const { rules: parsedRules, skippedProtected } = parseExternalBlocklistText(rawText, {
+          category,
+          labelPrefix,
+          maxRules,
+        });
+        if (parsedRules.length === 0) {
+          return sendJson(response, 400, { error: '未解析到有效域名规则（支持 Clash / Surge / v2fly / AdGuard / Hosts 格式）' });
+        }
+        for (const r of parsedRules) {
+          db.upsertRule(r);
+        }
+        const rules = db.listRules();
+        return sendJson(response, 200, {
+          result: {
+            imported: parsedRules.length,
+            skippedProtected,
+            rules,
+            packs: summarizeBlocklistPacks(rules),
+          },
+        });
       }
       return sendJson(response, 400, { error: `不支持的 Focus 操作：${action}` });
     } catch (error) {
