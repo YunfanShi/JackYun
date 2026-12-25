@@ -2792,6 +2792,144 @@ function openLearningDb(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_trash_items_expires ON trash_items(expires_at ASC, deleted_at DESC);
   `);
 
+  // SQLite FTS5 trigram index for millisecond Chinese + English full-text search with BM25 ranking
+  let fts5Ready = false;
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS cues_fts USING fts5(
+        cue_id UNINDEXED,
+        subject_name,
+        unit,
+        prompt,
+        answer,
+        tokenize='trigram'
+      );
+      CREATE TRIGGER IF NOT EXISTS trg_cues_fts_ai AFTER INSERT ON cues BEGIN
+        DELETE FROM cues_fts WHERE cue_id = new.id;
+        INSERT INTO cues_fts(cue_id, subject_name, unit, prompt, answer)
+        VALUES (new.id, COALESCE(new.subject_name,''), COALESCE(new.unit,''), COALESCE(new.prompt,''), COALESCE(new.answer,''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_cues_fts_au AFTER UPDATE ON cues BEGIN
+        DELETE FROM cues_fts WHERE cue_id = old.id;
+        INSERT INTO cues_fts(cue_id, subject_name, unit, prompt, answer)
+        VALUES (new.id, COALESCE(new.subject_name,''), COALESCE(new.unit,''), COALESCE(new.prompt,''), COALESCE(new.answer,''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_cues_fts_ad AFTER DELETE ON cues BEGIN
+        DELETE FROM cues_fts WHERE cue_id = old.id;
+      END;
+    `);
+    const cuesCount = Number(db.prepare('SELECT COUNT(*) AS n FROM cues').get()?.n || 0);
+    const ftsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM cues_fts').get()?.n || 0);
+    if (cuesCount > 0 && ftsCount === 0) {
+      db.exec(`
+        INSERT INTO cues_fts(cue_id, subject_name, unit, prompt, answer)
+        SELECT id, COALESCE(subject_name,''), COALESCE(unit,''), COALESCE(prompt,''), COALESCE(answer,'') FROM cues;
+      `);
+    }
+    fts5Ready = true;
+  } catch {
+    fts5Ready = false;
+  }
+
+  function searchCuesFts(rawQuery, options = {}) {
+    const q = String(rawQuery || '').trim();
+    const limit = Math.max(1, Math.min(100, Number(options.limit) || 25));
+    const subjectFilter = String(options.subject || '').trim().toLowerCase();
+    if (!q) return { items: [], engine: fts5Ready ? 'fts5' : 'like', total: 0 };
+
+    if (fts5Ready && q.length >= 3) {
+      // Escape double quotes for FTS5 phrase matching
+      const safePhrase = `"${q.replace(/"/g, '""')}"`;
+      try {
+        const rows = db.prepare(`
+          SELECT c.id, c.subject_name, c.unit, c.prompt, c.answer, c.status, c.payload_json, bm25(cues_fts) AS rank
+          FROM cues_fts
+          JOIN cues c ON c.id = cues_fts.cue_id
+          WHERE cues_fts MATCH ?
+          ORDER BY rank ASC
+          LIMIT ?
+        `).all(safePhrase, limit * 2);
+        const items = [];
+        for (const row of rows) {
+          if (subjectFilter && String(row.subject_name || '').trim().toLowerCase() !== subjectFilter) continue;
+          let parsed = null;
+          try { parsed = JSON.parse(row.payload_json || '{}'); } catch {}
+          items.push({
+            ...(parsed || {}),
+            id: String(row.id),
+            subjectName: String(row.subject_name || ''),
+            unit: String(row.unit || ''),
+            prompt: String(row.prompt || ''),
+            answer: String(row.answer || ''),
+            status: String(row.status || 'active'),
+            bm25: Number(row.rank || 0),
+          });
+          if (items.length >= limit) break;
+        }
+        return { items, engine: 'fts5-trigram', total: items.length };
+      } catch {
+        // Fall through to LIKE fallback on malformed FTS syntax
+      }
+    }
+
+    const like = `%${q}%`;
+    const rows = db.prepare(`
+      SELECT id, subject_name, unit, prompt, answer, status, payload_json
+      FROM cues
+      WHERE prompt LIKE ? OR answer LIKE ? OR unit LIKE ? OR subject_name LIKE ?
+      ORDER BY updated_at DESC
+      LIMIT ?
+    `).all(like, like, like, like, limit * 2);
+    const items = [];
+    for (const row of rows) {
+      if (subjectFilter && String(row.subject_name || '').trim().toLowerCase() !== subjectFilter) continue;
+      let parsed = null;
+      try { parsed = JSON.parse(row.payload_json || '{}'); } catch {}
+      items.push({
+        ...(parsed || {}),
+        id: String(row.id),
+        subjectName: String(row.subject_name || ''),
+        unit: String(row.unit || ''),
+        prompt: String(row.prompt || ''),
+        answer: String(row.answer || ''),
+        status: String(row.status || 'active'),
+      });
+      if (items.length >= limit) break;
+    }
+    return { items, engine: 'like-fallback', total: items.length };
+  }
+
+  function getIncrementalChanges(sinceIso = '') {
+    const cursor = new Date().toISOString();
+    const since = typeof sinceIso === 'string' && sinceIso.trim() ? sinceIso.trim() : '';
+    const cueRows = since
+      ? db.prepare('SELECT id, payload_json, updated_at FROM cues WHERE updated_at > ? ORDER BY updated_at ASC LIMIT 500').all(since)
+      : db.prepare('SELECT id, payload_json, updated_at FROM cues ORDER BY updated_at ASC LIMIT 500').all();
+    const taskRows = since
+      ? db.prepare('SELECT id, payload_json, updated_at FROM tasks WHERE updated_at > ? ORDER BY updated_at ASC LIMIT 500').all(since)
+      : db.prepare('SELECT id, payload_json, updated_at FROM tasks ORDER BY updated_at ASC LIMIT 500').all();
+    const tombRows = since
+      ? db.prepare("SELECT id, item_type, original_id, deleted_at FROM trash_items WHERE item_type != 'merge_snapshot' AND deleted_at > ? ORDER BY deleted_at ASC LIMIT 200").all(since)
+      : db.prepare("SELECT id, item_type, original_id, deleted_at FROM trash_items WHERE item_type != 'merge_snapshot' ORDER BY deleted_at ASC LIMIT 200").all();
+
+    return {
+      cursor,
+      since,
+      cues: cueRows.map((r) => {
+        try { return JSON.parse(r.payload_json); } catch { return { id: r.id, updatedAt: r.updated_at }; }
+      }),
+      tasks: taskRows.map((r) => {
+        try { return JSON.parse(r.payload_json); } catch { return { id: r.id, updatedAt: r.updated_at }; }
+      }),
+      tombstones: tombRows.map((r) => ({
+        trashId: String(r.id),
+        itemType: String(r.item_type),
+        originalId: String(r.original_id),
+        deletedAt: String(r.deleted_at),
+      })),
+    };
+  }
+
   const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
   function purgeExpiredTrash() {
@@ -3564,6 +3702,8 @@ function openLearningDb(dataDir) {
     restoreTrashItem,
     emptyTrash,
     findSimilarCues,
+    searchCuesFts,
+    getIncrementalChanges,
     recordAudit,
     close,
   };

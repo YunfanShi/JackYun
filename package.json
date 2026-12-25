@@ -24,6 +24,7 @@
     "release:all": "bash scripts/release-all.sh",
     "release:mac": "bash scripts/release-all.sh --install-mac",
     "test": "node --test tests/*.test.mjs",
+    "test:ci": "node --test tests/sqlite-engine-upgrade.test.mjs tests/task-workbench.test.mjs tests/lan-host-gateway.test.mjs tests/web-edition.test.mjs tests/plugin-registry.test.mjs tests/cue-retry-regression.test.mts",
     "test:e2e": "node scripts/run-e2e.mjs",
     "test:cue-images-ui": "node tests/cue-images.browser.cjs",
     "test:tasks-ui": "node tests/task-workbench.browser.cjs",

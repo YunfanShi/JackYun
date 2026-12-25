@@ -151,6 +151,12 @@ function handleSqlApi(request, response) {
         case 'cue-find-similar':
           result = db.findSimilarCues(body.prompt, body.subjectName, body.excludeId, body.threshold, body.limit);
           break;
+        case 'cue-fts-search':
+          result = db.searchCuesFts(body.query, { subject: body.subject, limit: body.limit });
+          break;
+        case 'incremental-changes':
+          result = db.getIncrementalChanges(body.since);
+          break;
         case 'task-smart-parse':
           result = db.smartParseTask(body.text, body.date);
           break;

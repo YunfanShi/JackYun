@@ -81,7 +81,62 @@ function normalizeModelRecords(rawModels) {
 function createAbortError(message = '请求已取消') {
   const err = new Error(message);
   err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
   return err;
+}
+
+function formatLocalAiDiagnostic(err, port) {
+  if (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR')) return err;
+  const raw = String(err?.message || err || '');
+  if (/ECONNREFUSED|EHOSTUNREACH/i.test(raw)) {
+    return new Error(`本地模型服务未启动或端口 ${port} 未监听（请检查 LM Studio / Ollama）`);
+  }
+  if (/no models loaded|model.*not found|not loaded/i.test(raw)) {
+    return new Error(`本地模型服务已在线（:${port}），但尚未加载目标模型，请在 LM Studio / Ollama 中先加载模型`);
+  }
+  if (/timeout|超时/i.test(raw)) {
+    return new Error(`本地模型（:${port}）响应超时，请缩短提问或切换更轻量的模型`);
+  }
+  return err instanceof Error ? err : new Error(raw || '本地模型调用失败');
+}
+
+async function withTransientRetry(fn, { signal = null, port = 1234, retries = 1 } = {}) {
+  let attempt = 0;
+  while (true) {
+    if (signal?.aborted) throw createAbortError();
+    try {
+      return await fn();
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR') {
+        throw createAbortError();
+      }
+      const msg = String(err?.message || '');
+      const transient = /ECONNRESET|socket hang up|HTTP 502|HTTP 503|HTTP 429|temporarily unavailable/i.test(msg);
+      if (attempt < retries && transient) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 600 * attempt));
+        continue;
+      }
+      throw formatLocalAiDiagnostic(err, port);
+    }
+  }
+}
+
+function trimMessagesToBudget(messages, maxChars = 48_000) {
+  if (!Array.isArray(messages) || messages.length <= 2) return messages;
+  const total = messages.reduce((s, m) => s + String(m?.content || '').length, 0);
+  if (total <= maxChars) return messages;
+  const sys = messages.filter((m) => m?.role === 'system');
+  const rest = messages.filter((m) => m?.role !== 'system');
+  const kept = [];
+  let budget = Math.max(8000, maxChars - sys.reduce((s, m) => s + String(m?.content || '').length, 0));
+  for (let i = rest.length - 1; i >= 0; i -= 1) {
+    const len = String(rest[i]?.content || '').length;
+    if (kept.length >= 2 && len > budget) break;
+    kept.unshift(rest[i]);
+    budget -= len;
+  }
+  return [...sys, ...kept];
 }
 
 function httpJson({ host = '127.0.0.1', port, path, method = 'GET', body = null, timeoutMs = 1600, signal = null }) {
@@ -513,9 +568,15 @@ async function chatLocalAi({ port, protocol = 'openai', model, messages, tools =
       },
     };
     if (wantStream) {
-      return streamHttpChat({ port: p, path: '/api/chat', body, protocol: 'ollama', modelId, timeoutMs: 120_000, signal, onDelta });
+      return withTransientRetry(
+        () => streamHttpChat({ port: p, path: '/api/chat', body: { ...body, messages: trimMessagesToBudget(wireMessages) }, protocol: 'ollama', modelId, timeoutMs: 120_000, signal, onDelta }),
+        { signal, port: p, retries: 1 },
+      );
     }
-    const res = await httpJsonLoopback({ port: p, path: '/api/chat', method: 'POST', body, timeoutMs: 120_000, signal });
+    const res = await withTransientRetry(
+      () => httpJsonLoopback({ port: p, path: '/api/chat', method: 'POST', body: { ...body, messages: trimMessagesToBudget(wireMessages) }, timeoutMs: 120_000, signal }),
+      { signal, port: p, retries: 1 },
+    );
     if (res.status < 200 || res.status >= 300) {
       throw new Error(res.json?.error || `Ollama 返回 HTTP ${res.status}`);
     }
@@ -553,9 +614,15 @@ async function chatLocalAi({ port, protocol = 'openai', model, messages, tools =
     ...(validTools ? { tools: validTools, tool_choice: 'auto' } : {}),
   };
   if (wantStream) {
-    return streamHttpChat({ port: p, path: '/v1/chat/completions', body, protocol: 'openai', modelId, timeoutMs: 120_000, signal, onDelta });
+    return withTransientRetry(
+      () => streamHttpChat({ port: p, path: '/v1/chat/completions', body: { ...body, messages: trimMessagesToBudget(wireMessages) }, protocol: 'openai', modelId, timeoutMs: 120_000, signal, onDelta }),
+      { signal, port: p, retries: 1 },
+    );
   }
-  const res = await httpJsonLoopback({ port: p, path: '/v1/chat/completions', method: 'POST', body, timeoutMs: 120_000, signal });
+  const res = await withTransientRetry(
+    () => httpJsonLoopback({ port: p, path: '/v1/chat/completions', method: 'POST', body: { ...body, messages: trimMessagesToBudget(wireMessages) }, timeoutMs: 120_000, signal }),
+    { signal, port: p, retries: 1 },
+  );
   if (res.status < 200 || res.status >= 300) {
     throw new Error(res.json?.error?.message || res.json?.error || `本地模型返回 HTTP ${res.status}`);
   }
