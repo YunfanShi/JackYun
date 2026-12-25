@@ -208,6 +208,7 @@ export function useDesktopScheduleSqlBridge({
 }: BridgeParams) {
   const windowIdRef = useRef(`win-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const isSqlitePrimaryRef = useRef(false);
+  const isShadowMirrorRef = useRef(false);
   const hydratedFromSqliteRef = useRef(false);
   const lastSyncedJsonRef = useRef('');
   const lastSourceHashRef = useRef('');
@@ -287,17 +288,72 @@ export function useDesktopScheduleSqlBridge({
       const parsed = normalizeSqlScheduleState(snap.raw);
       if (!parsed) return;
 
-      // If SQLite snapshot has no timetable courses, pull live timetable from Mac desktop (/timetable)
+      // If SQLite snapshot has no timetable courses, convert Mac's live /__desktop/v1/timetable entries into Schedule timetable format
       if (!parsed.timetable || !Array.isArray(parsed.timetable.courses) || parsed.timetable.courses.length === 0) {
         try {
           const ttRes = await fetch('/__desktop/v1/timetable', { cache: 'no-store' });
           if (ttRes.ok) {
             const ttJson = (await ttRes.json()) as {
-              result?: { courses?: unknown[]; schedule?: { courses?: unknown[] }; timetable?: ScheduleControlState['timetable'] };
+              result?: {
+                entries?: Array<{
+                  id?: string;
+                  dayOfWeek?: number;
+                  courseName?: string;
+                  teacher?: string;
+                  room?: string;
+                  startTime?: string;
+                  endTime?: string;
+                  color?: string;
+                }>;
+                timetable?: ScheduleControlState['timetable'];
+              };
             };
             const liveTt = ttJson?.result?.timetable;
             if (liveTt && Array.isArray(liveTt.courses) && liveTt.courses.length > 0) {
               parsed.timetable = liveTt;
+            } else if (Array.isArray(ttJson?.result?.entries) && ttJson.result.entries.length > 0) {
+              const byCourse = new Map<string, {
+                id: string;
+                name: string;
+                shortName: string;
+                color: string;
+                teacher: string;
+                room: string;
+                sessions: Array<{ id: string; dayOfWeek: number; startTime: string; endTime: string; room: string; teacher: string }>;
+              }>();
+              for (const e of ttJson.result.entries) {
+                const name = String(e.courseName || '').trim();
+                if (!name) continue;
+                const key = name.toLowerCase();
+                if (!byCourse.has(key)) {
+                  byCourse.set(key, {
+                    id: `lan-course-${byCourse.size + 1}`,
+                    name,
+                    shortName: name.slice(0, 14),
+                    color: String(e.color || '#3b82f6'),
+                    teacher: String(e.teacher || ''),
+                    room: String(e.room || ''),
+                    sessions: [],
+                  });
+                }
+                const course = byCourse.get(key)!;
+                course.sessions.push({
+                  id: String(e.id || `s-${course.sessions.length + 1}`),
+                  dayOfWeek: Number(e.dayOfWeek || 1),
+                  startTime: String(e.startTime || '08:00'),
+                  endTime: String(e.endTime || '08:45'),
+                  room: String(e.room || ''),
+                  teacher: String(e.teacher || ''),
+                });
+              }
+              if (byCourse.size > 0) {
+                parsed.timetable = {
+                  version: 1,
+                  name: parsed.timetable?.name || 'JackYun 课表',
+                  ...(parsed.timetable || {}),
+                  courses: Array.from(byCourse.values()) as unknown as NonNullable<ScheduleControlState['timetable']>['courses'],
+                };
+              }
             }
           }
         } catch {
@@ -570,12 +626,16 @@ export function useDesktopScheduleSqlBridge({
         if (!statusRes.ok) return;
         const statusData = (await statusRes.json()) as { result?: { mode?: string } };
         if (cancelled) return;
-        // Always hydrate & sync via Mac SQLite on remote LAN browsers (whose localStorage starts empty),
-        // and on localhost whenever SQLite is primary.
+        // Case 1: Remote LAN client (phone / tablet / LAN PC) -> always hydrate & sync via Mac SQLite
+        // Case 2: Mac localhost in sqlite-primary mode -> hydrate & sync via Mac SQLite
+        // Case 3: Mac localhost in browser compatible mode -> shadow-mirror non-empty local data into SQLite so LAN clients always see complete data
         if (statusData.result?.mode !== 'sqlite-primary' && !isRemoteLanOrigin) {
           isSqlitePrimaryRef.current = false;
+          isShadowMirrorRef.current = true;
+          hydratedFromSqliteRef.current = true;
           return;
         }
+        isShadowMirrorRef.current = false;
         isSqlitePrimaryRef.current = true;
         await reloadFromSqlite.current('init');
       } catch (err) {
@@ -668,12 +728,16 @@ export function useDesktopScheduleSqlBridge({
     if (
       process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1' ||
       !ready ||
-      !isSqlitePrimaryRef.current ||
+      (!isSqlitePrimaryRef.current && !isShadowMirrorRef.current) ||
       !hydratedFromSqliteRef.current
     ) {
       return undefined;
     }
     if (!Array.isArray(state.cues)) return undefined;
+    // In shadow-mirror mode (Mac localhost in browser mode), never overwrite SQLite with an empty state
+    if (isShadowMirrorRef.current && state.cues.length === 0 && (!state.timetable?.courses || state.timetable.courses.length === 0)) {
+      return undefined;
+    }
     if (latestStateRef.current === state) return undefined;
     latestStateRef.current = state;
     dirtyRef.current = true;
