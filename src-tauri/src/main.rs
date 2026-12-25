@@ -13,6 +13,7 @@ use std::{
 };
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
+    tray::TrayIconBuilder,
     Manager, TitleBarStyle, WebviewUrl, WebviewWindowBuilder,
 };
 
@@ -1466,6 +1467,36 @@ fn main() {
                 .build()?;
             app.set_menu(menu)?;
 
+            // Native macOS Menu Bar Tray Quick Controls
+            let tray_show = MenuItemBuilder::with_id("show_main", "显示 JackYun 主窗口").build(app)?;
+            let tray_tasks = MenuItemBuilder::with_id("nav_tasks", "打开任务工作台").build(app)?;
+            let tray_island = MenuItemBuilder::with_id("float_timetable", "显示 / 隐藏课表灵动岛").build(app)?;
+            let tray_ai = MenuItemBuilder::with_id("float_ai_quick", "AI 悬浮快问").build(app)?;
+            let tray_pomo = MenuItemBuilder::with_id("float_pomo", "悬浮番茄钟 (25m)").build(app)?;
+            let tray_guard = MenuItemBuilder::with_id("float_guard", "专注守护模式").build(app)?;
+            let tray_quit = MenuItemBuilder::with_id("tray_quit", "退出 JackYun Desktop").build(app)?;
+            if let Ok(tray_menu) = MenuBuilder::new(app)
+                .item(&tray_show)
+                .item(&tray_tasks)
+                .separator()
+                .item(&tray_island)
+                .item(&tray_ai)
+                .item(&tray_pomo)
+                .item(&tray_guard)
+                .separator()
+                .item(&tray_quit)
+                .build()
+            {
+                let mut tray_builder = TrayIconBuilder::with_id("jackyun-menubar")
+                    .menu(&tray_menu)
+                    .title("JY")
+                    .tooltip("JackYun Desktop");
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone()).icon_as_template(true);
+                }
+                let _ = tray_builder.build(app);
+            }
+
             let menu_addr = address.clone();
             let menu_sec = secret.clone();
             let menu_ddir = data_dir.clone();
@@ -1535,6 +1566,9 @@ fn main() {
                         let _ = Command::new("open")
                             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                             .spawn();
+                    }
+                    "tray_quit" => {
+                        handle.exit(0);
                     }
                     _ => {}
                 }

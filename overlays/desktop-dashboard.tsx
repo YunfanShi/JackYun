@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import CueDashboard from '@/components/modules/schedule/cue-dashboard';
 import DesktopExamRiskRadar from '@/components/modules/dashboard/desktop-exam-risk-radar';
+import DesktopDailyBrief from '@/components/modules/dashboard/desktop-daily-brief';
 import { OPEN_GUIDE_FLOAT_EVENT, OPEN_PLUGIN_LAUNCHER_EVENT, PLUGINS_CHANGED_EVENT } from '@/components/layout/desktop-plugin-host';
 import type { DesktopPluginRecord } from '@/components/layout/desktop-plugin-sdk-frame';
 import { useLanguage } from '@/components/language-provider';
@@ -406,6 +407,7 @@ export default function DesktopDashboardPage() {
 
   return (
     <div className="page-enter mx-auto max-w-[1440px] space-y-6 pb-12">
+      <DesktopDailyBrief />
       {/* Today's Study Workbench Hero */}
       <section className="flex flex-wrap items-end justify-between gap-6 border-b border-[var(--card-border)] pb-6">
         <div className="min-w-0">

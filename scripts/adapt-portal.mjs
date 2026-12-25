@@ -98,6 +98,7 @@ for (const [overlayFile, target] of [
   ['desktop-language-switcher.tsx', 'src/components/settings/language-switcher.tsx'],
   ['desktop-dashboard.tsx', 'src/app/(portal)/dashboard/page.tsx'],
   ['desktop-exam-risk-radar.tsx', 'src/components/modules/dashboard/desktop-exam-risk-radar.tsx'],
+  ['desktop-daily-brief.tsx', 'src/components/modules/dashboard/desktop-daily-brief.tsx'],
   ['desktop-ai-workspace.tsx', 'src/components/ai/desktop-ai-workspace.tsx'],
   ['desktop-ai-workspace-utils.tsx', 'src/components/ai/desktop-ai-workspace-utils.tsx'],
   ['desktop-mcp-hub.tsx', 'src/components/ai/desktop-mcp-hub.tsx'],

@@ -1943,11 +1943,45 @@
     });
   }
 
+  function prettifySyncTagsInChatGpt() {
+    if (host !== 'chatgpt.com') return;
+    const nodes = document.querySelectorAll('[data-message-author-role="assistant"] p, [data-message-author-role="assistant"] li');
+    for (const el of nodes) {
+      if (el.dataset.jySyncBeautified === '1') continue;
+      const txt = el.textContent || '';
+      if (!/\[\[\s*JY\s*:[^\]]+\]\]/i.test(txt)) continue;
+      el.dataset.jySyncBeautified = '1';
+      el.dataset.jyRawSyncText = txt;
+      const cleaned = txt.replace(/\[\[\s*JY\s*:[^\]]+\]\]/gi, '').trim();
+      el.textContent = '';
+      if (cleaned) {
+        const span = document.createElement('span');
+        span.textContent = cleaned + ' ';
+        el.appendChild(span);
+      }
+      const badge = document.createElement('span');
+      badge.setAttribute('data-jy-sync-pill', '1');
+      badge.title = 'JackYun 评分与得分点同步标记（点击查看原始记录）';
+      badge.style.cssText =
+        'display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:500;' +
+        'border:1px solid rgba(16,185,129,0.28);background:rgba(16,185,129,0.10);color:#059669;cursor:pointer;vertical-align:middle;';
+      badge.textContent = '✓ 已同步 JackYun';
+      badge.addEventListener('click', () => {
+        badge.textContent = badge.textContent === '✓ 已同步 JackYun' ? (el.dataset.jyRawSyncText || '✓ 已同步 JackYun') : '✓ 已同步 JackYun';
+      });
+      el.appendChild(badge);
+    }
+  }
+
   function latestChatGptAssistantTexts() {
     // Query [data-message-author-role="assistant"] directly so split DOM blocks never hide [[JY: ...]]
     const direct = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
     const pool = direct.length ? direct : assistantResponses();
-    return pool.slice(-2).map((el) => cleanElementText(el)).filter(Boolean);
+    return pool.slice(-2).map((el) => {
+      const base = cleanElementText(el);
+      const rawTags = [...el.querySelectorAll('[data-jy-raw-sync-text]')].map((n) => n.getAttribute('data-jy-raw-sync-text') || '').join('\n');
+      return rawTags ? `${base}\n${rawTags}` : base;
+    }).filter(Boolean);
   }
 
   function scanChatGptCueFeedback(force = false) {
@@ -1955,6 +1989,7 @@
     const texts = latestChatGptAssistantTexts();
     const text = texts.at(-1) || '';
     if (!text) return false;
+    prettifySyncTagsInChatGpt();
     if (!force && text === cueHudLastScannedReply) return false;
     cueHudLastScannedReply = text;
 

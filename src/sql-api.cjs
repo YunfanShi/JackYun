@@ -139,6 +139,18 @@ function handleSqlApi(request, response) {
         case 'task-merge-similar':
           result = db.mergeSimilarTasks(body.date);
           break;
+        case 'trash-list':
+          result = db.listTrash({ includeSnapshots: Boolean(body.includeSnapshots) });
+          break;
+        case 'trash-restore':
+          result = db.restoreTrashItem(body.id);
+          break;
+        case 'trash-empty':
+          result = db.emptyTrash();
+          break;
+        case 'cue-find-similar':
+          result = db.findSimilarCues(body.prompt, body.subjectName, body.excludeId, body.threshold, body.limit);
+          break;
         case 'task-smart-parse':
           result = db.smartParseTask(body.text, body.date);
           break;

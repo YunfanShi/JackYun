@@ -280,6 +280,8 @@ export default function DesktopMusicStudio({
   });
 
   const localAudioRef = useRef<HTMLAudioElement | null>(null);
+  const crossfadeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const crossfadeRafRef = useRef<number | null>(null);
   const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioAnalyserRef = useRef<AnalyserNode | null>(null);
@@ -1263,20 +1265,69 @@ export default function DesktopMusicStudio({
   }, [view, localPlaying, eqGains, loudnessNorm, vocalRemover, reverbPreset, spatial8D, visualizerMode]);
 
   const selectLocalTrack = useCallback((nextId: string) => {
-    if (crossfadeSec > 0 && masterGainRef.current && audioCtxRef.current && localPlaying && nextId !== activeLocalId) {
+    const primaryEl = localAudioRef.current;
+    const deckB = crossfadeAudioRef.current;
+    if (crossfadeRafRef.current !== null) {
+      window.cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+
+    if (crossfadeSec > 0 && primaryEl && deckB && localPlaying && nextId !== activeLocalId && primaryEl.src) {
+      // True dual-deck overlapping crossfade:
+      // Deck B continues outgoing track from exact currentTime and fades 1 -> 0 while primary deck fades 0.04 -> 1
+      const durMs = Math.max(400, Math.min(crossfadeSec, 6) * 1000);
+      try {
+        deckB.pause();
+        deckB.src = primaryEl.src;
+        deckB.currentTime = primaryEl.currentTime;
+        deckB.playbackRate = primaryEl.playbackRate || 1;
+        deckB.volume = Math.max(0.05, Math.min(1, primaryEl.volume || 1));
+        void deckB.play().catch(() => {});
+      } catch {}
+
+      setActiveLocalId(nextId);
+
+      const startAt = performance.now();
       const ctx = audioCtxRef.current;
-      const gain = masterGainRef.current.gain;
-      const fadeOut = Math.min(0.6, crossfadeSec * 0.25);
-      gain.cancelScheduledValues(ctx.currentTime);
-      gain.setValueAtTime(gain.value, ctx.currentTime);
-      gain.linearRampToValueAtTime(0.02, ctx.currentTime + fadeOut);
-      window.setTimeout(() => {
-        setActiveLocalId(nextId);
+      const gain = masterGainRef.current?.gain;
+      if (ctx && gain) {
         gain.cancelScheduledValues(ctx.currentTime);
-        gain.setValueAtTime(0.02, ctx.currentTime);
-        gain.linearRampToValueAtTime(1, ctx.currentTime + Math.min(crossfadeSec, 4));
-      }, Math.round(fadeOut * 1000));
+        gain.setValueAtTime(0.04, ctx.currentTime);
+        gain.linearRampToValueAtTime(1, ctx.currentTime + durMs / 1000);
+      } else {
+        primaryEl.volume = 0.04;
+      }
+
+      const stepFade = (now: number) => {
+        const t = Math.min(1, (now - startAt) / durMs);
+        // Equal-power crossfade curve (cos / sin) for smooth perceived loudness
+        const outVol = Math.cos(t * Math.PI * 0.5);
+        const inVol = Math.sin(t * Math.PI * 0.5);
+        try {
+          deckB.volume = Math.max(0, Math.min(1, outVol));
+          if (!ctx || !gain) {
+            primaryEl.volume = Math.max(0.04, Math.min(1, inVol));
+          }
+        } catch {}
+        if (t < 1) {
+          crossfadeRafRef.current = window.requestAnimationFrame(stepFade);
+        } else {
+          crossfadeRafRef.current = null;
+          try {
+            deckB.pause();
+            deckB.removeAttribute('src');
+            deckB.load();
+          } catch {}
+        }
+      };
+      crossfadeRafRef.current = window.requestAnimationFrame(stepFade);
     } else {
+      try {
+        if (deckB) {
+          deckB.pause();
+          deckB.removeAttribute('src');
+        }
+      } catch {}
       setActiveLocalId(nextId);
     }
     setLocalTracks((prev) => {
@@ -2190,6 +2241,39 @@ export default function DesktopMusicStudio({
     void handleSeek(sec);
   }, [usingLocalInDock, handleSeek]);
 
+  // macOS Hardware Media Keys (F7/F8/F9) & Control Center via Media Session API
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        const artworkUrl = activeLocalTrack?.coverUrl || '';
+        ms.metadata = new MediaMetadata({
+          title: dockTitle || 'JackYun Music Studio',
+          artist: dockArtist || 'JackYun Desktop',
+          album: activeLocalTrack?.album || snapshot?.track?.album || '',
+          ...(artworkUrl ? { artwork: [{ src: artworkUrl, sizes: '512x512', type: 'image/png' }] } : {}),
+        });
+      }
+      ms.playbackState = dockPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => {
+        if (!dockPlaying) handleDockPlayPause();
+      });
+      ms.setActionHandler('pause', () => {
+        if (dockPlaying) handleDockPlayPause();
+      });
+      ms.setActionHandler('previoustrack', () => handleDockSkip('prev'));
+      ms.setActionHandler('nexttrack', () => handleDockSkip('next'));
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+          handleDockSeek(details.seekTime);
+        }
+      });
+    } catch {
+      // Ignore unsupported MediaSession handlers in older WebViews
+    }
+  }, [dockTitle, dockArtist, dockPlaying, activeLocalTrack?.coverUrl, activeLocalTrack?.album, snapshot?.track?.album, handleDockPlayPause, handleDockSkip, handleDockSeek]);
+
   const playerLabel =
     snapshot?.player === 'kugou'
       ? (isEn ? 'Kugou Music' : '酷狗音乐')
@@ -2265,6 +2349,8 @@ export default function DesktopMusicStudio({
         <div className="absolute inset-0 bg-gradient-to-b from-black/28 via-black/38 to-black/72" />
       </div>
 
+      {/* Secondary Crossfade Deck (plays outgoing track while primary fades in) */}
+      <audio ref={crossfadeAudioRef} className="hidden" aria-hidden="true" />
       {/* Persistent Root Local Audio Engine (never stops when switching tabs; supports A-B loop & pitch-preserved speed) */}
       <audio
         ref={localAudioRef}

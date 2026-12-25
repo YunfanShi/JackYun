@@ -1041,6 +1041,8 @@ function openLearningDb(dataDir) {
       updatedAt: now,
     };
 
+    const similarCues = findSimilarCues(prompt, subjectName, id, 0.52, 3);
+
     db.exec('BEGIN');
     try {
       upsertCueStmt.run(id, subjectName, unit, prompt, answer, cueObj.status || 'active', JSON.stringify(cueObj), now);
@@ -1052,7 +1054,7 @@ function openLearningDb(dataDir) {
       db.exec('ROLLBACK');
       throw error;
     }
-    return cueObj;
+    return similarCues.length > 0 ? { ...cueObj, similarCues } : cueObj;
   }
 
   function updateCue(id, patch) {
@@ -2205,14 +2207,22 @@ function openLearningDb(dataDir) {
     if (!taskId) throw new Error('缺少有效的任务 ID');
     db.exec('BEGIN');
     try {
-      const existing = db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId);
+      const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
       if (!existing) throw new Error(`未找到任务 (${taskId})`);
+      const existingSubs = db.prepare('SELECT * FROM task_subtasks WHERE task_id = ? ORDER BY seq ASC').all(taskId);
+      const trashId = saveToTrash(
+        'task',
+        taskId,
+        String(existing.title || '未命名任务'),
+        [existing.course_name || existing.subject, existing.date].filter(Boolean).join(' · '),
+        { taskRow: existing, subtaskRows: existingSubs },
+      );
       db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(taskId);
       db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
       rebuildRawStateFromSql();
-      recordAudit('manual_task_delete', `Deleted task ${taskId}`);
+      recordAudit('manual_task_delete', `Deleted task ${taskId} (trash ${trashId})`);
       db.exec('COMMIT');
-      return { deleted: true, id: taskId };
+      return { deleted: true, id: taskId, trashId };
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -2612,6 +2622,24 @@ function openLearningDb(dataDir) {
     let removedCount = 0;
     const nowIso = new Date().toISOString();
 
+    // Capture pre-merge snapshot of affected tasks & subtasks so user can undo cleanly
+    const affectedIds = new Set();
+    for (const [key, list] of groups.entries()) {
+      const isPerSubjectMerge = key === 'merge::cue-review' || key === 'merge::note-cue';
+      if (list.length < 2 && !isPerSubjectMerge) continue;
+      for (const item of list) affectedIds.add(item.id);
+    }
+    const preMergeTaskRows = [];
+    const preMergeSubtaskRows = [];
+    for (const tid of affectedIds) {
+      const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(tid);
+      if (row) {
+        preMergeTaskRows.push(row);
+        const subs = db.prepare('SELECT * FROM task_subtasks WHERE task_id = ? ORDER BY seq ASC').all(tid);
+        for (const s of subs) preMergeSubtaskRows.push(s);
+      }
+    }
+
     const splitMergeSubjects = (...rawVals) => {
       const out = [];
       const seen = new Set();
@@ -2709,7 +2737,20 @@ function openLearningDb(dataDir) {
         AND (deadline IS NULL OR deadline = '')
     `).run(nowIso);
 
-    return { mergedGroups, removedCount };
+    let mergeSnapshotId = '';
+    if ((mergedGroups > 0 || removedCount > 0) && preMergeTaskRows.length > 0) {
+      mergeSnapshotId = saveToTrash(
+        'merge_snapshot',
+        `merge-${Date.now()}`,
+        `智能合并快照（${mergedGroups} 组 / -${removedCount} 条）`,
+        targetDate || localDateKey(),
+        { taskRows: preMergeTaskRows, subtaskRows: preMergeSubtaskRows },
+      );
+      rebuildRawStateFromSql();
+      recordAudit('task_merge_similar', `Merged ${mergedGroups} groups (-${removedCount}), snapshot ${mergeSnapshotId}`);
+    }
+
+    return { mergedGroups, removedCount, mergeSnapshotId };
   }
 
   function smartParseTask(rawText, dateYmd) {
@@ -2718,7 +2759,7 @@ function openLearningDb(dataDir) {
     return parseSmartTaskInput(rawText, { baseDate: targetDate, courses: ttCtx.courses });
   }
 
-  // Always ensure exam_tracks table exists even on already-migrated databases
+  // Always ensure exam_tracks and trash_items tables exist even on already-migrated databases
   db.exec(`
     CREATE TABLE IF NOT EXISTS exam_tracks (
       id TEXT PRIMARY KEY,
@@ -2737,7 +2778,206 @@ function openLearningDb(dataDir) {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_exam_tracks_date ON exam_tracks(archived, exam_date ASC, exam_time ASC);
+
+    CREATE TABLE IF NOT EXISTS trash_items (
+      id TEXT PRIMARY KEY,
+      item_type TEXT NOT NULL,
+      original_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      meta TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL,
+      deleted_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_trash_items_expires ON trash_items(expires_at ASC, deleted_at DESC);
   `);
+
+  const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+  function purgeExpiredTrash() {
+    const nowIso = new Date().toISOString();
+    const res = db.prepare('DELETE FROM trash_items WHERE expires_at <= ?').run(nowIso);
+    return Number(res.changes || 0);
+  }
+
+  function saveToTrash(itemType, originalId, title, meta, payload) {
+    const now = Date.now();
+    const id = `trash-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const deletedAt = new Date(now).toISOString();
+    const expiresAt = new Date(now + TRASH_RETENTION_MS).toISOString();
+    db.prepare(`
+      INSERT INTO trash_items (id, item_type, original_id, title, meta, payload_json, deleted_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, String(itemType), String(originalId || ''), String(title || '').slice(0, 180), String(meta || '').slice(0, 180), JSON.stringify(payload || {}), deletedAt, expiresAt);
+    return id;
+  }
+
+  function restoreTaskRowRaw(row) {
+    if (!row || !row.id) return;
+    db.prepare(`
+      INSERT OR REPLACE INTO tasks (
+        id, title, date, scope_bucket, priority_tier, is_urgent, category, status,
+        pinned, sort_order, duration_minutes, actual_minutes, pomodoro_count,
+        start_time, end_time, deadline, course_id, course_name, course_color,
+        linked_session, subject, unit, tags_json, recurrence_rule, recurrence_label,
+        note, postpone_count, parent_task_id, payload_json, completed_at, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?
+      )
+    `).run(
+      row.id, row.title || '', row.date || localDateKey(), row.scope_bucket || 'today',
+      row.priority_tier || 'should', Number(row.is_urgent) || 0, row.category || 'homework', row.status || 'todo',
+      Number(row.pinned) || 0, Number(row.sort_order) || 0, Number(row.duration_minutes) || 25,
+      Number(row.actual_minutes) || 0, Number(row.pomodoro_count) || 0,
+      row.start_time || '', row.end_time || '', row.deadline || '',
+      row.course_id || '', row.course_name || '', row.course_color || '',
+      row.linked_session || '', row.subject || '', row.unit || '',
+      row.tags_json || '[]', row.recurrence_rule || '', row.recurrence_label || '',
+      row.note || '', Number(row.postpone_count) || 0, row.parent_task_id || '',
+      row.payload_json || '{}', row.completed_at || '', row.created_at || new Date().toISOString(),
+      new Date().toISOString(),
+    );
+  }
+
+  function restoreSubtaskRowRaw(s) {
+    if (!s || !s.id || !s.task_id) return;
+    db.prepare(`
+      INSERT OR REPLACE INTO task_subtasks (
+        id, task_id, seq, title, done, duration_minutes, completed_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      s.id, s.task_id, Number(s.seq) || 0, s.title || '',
+      Number(s.done) || 0, Number(s.duration_minutes) || 0,
+      s.completed_at || '', s.created_at || new Date().toISOString(),
+    );
+  }
+
+  function listTrash(options = {}) {
+    purgeExpiredTrash();
+    const includeSnapshots = Boolean(options && options.includeSnapshots);
+    const rows = includeSnapshots
+      ? db.prepare('SELECT id, item_type, original_id, title, meta, deleted_at, expires_at FROM trash_items ORDER BY deleted_at DESC LIMIT 80').all()
+      : db.prepare("SELECT id, item_type, original_id, title, meta, deleted_at, expires_at FROM trash_items WHERE item_type != 'merge_snapshot' ORDER BY deleted_at DESC LIMIT 80").all();
+    return rows.map((r) => ({
+      id: String(r.id),
+      itemType: String(r.item_type),
+      originalId: String(r.original_id || ''),
+      title: String(r.title || ''),
+      meta: String(r.meta || ''),
+      deletedAt: String(r.deleted_at || ''),
+      expiresAt: String(r.expires_at || ''),
+    }));
+  }
+
+  function restoreTrashItem(trashId) {
+    const id = typeof trashId === 'string' ? trashId.trim() : '';
+    if (!id) throw new Error('缺少回收站项目 ID');
+    const row = db.prepare('SELECT * FROM trash_items WHERE id = ?').get(id);
+    if (!row) throw new Error('回收站项目不存在或已过期');
+    let payload = {};
+    try {
+      payload = JSON.parse(row.payload_json || '{}');
+    } catch {
+      payload = {};
+    }
+    db.exec('BEGIN');
+    try {
+      let restoredCount = 0;
+      if (row.item_type === 'task' && payload.taskRow) {
+        restoreTaskRowRaw(payload.taskRow);
+        db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(payload.taskRow.id);
+        for (const sub of Array.isArray(payload.subtaskRows) ? payload.subtaskRows : []) {
+          restoreSubtaskRowRaw(sub);
+        }
+        restoredCount = 1;
+      } else if (row.item_type === 'merge_snapshot' && Array.isArray(payload.taskRows)) {
+        for (const tRow of payload.taskRows) {
+          restoreTaskRowRaw(tRow);
+          db.prepare('DELETE FROM task_subtasks WHERE task_id = ?').run(tRow.id);
+          restoredCount += 1;
+        }
+        for (const sub of Array.isArray(payload.subtaskRows) ? payload.subtaskRows : []) {
+          restoreSubtaskRowRaw(sub);
+        }
+      } else if (row.item_type === 'cue' && payload.cueObj) {
+        const c = payload.cueObj;
+        const nowIso = new Date().toISOString();
+        upsertCueStmt.run(c.id, c.subjectName || '', c.unit || '', c.prompt || '', c.answer || '', c.status || 'active', JSON.stringify(c), nowIso);
+        refreshSubjectCounts(nowIso);
+        restoredCount = 1;
+      } else {
+        throw new Error(`不支持恢复的类型 (${row.item_type})`);
+      }
+      db.prepare('DELETE FROM trash_items WHERE id = ?').run(id);
+      rebuildRawStateFromSql();
+      recordAudit('trash_restore', `Restored ${row.item_type} (${id}, count=${restoredCount})`);
+      db.exec('COMMIT');
+      return { restored: true, id, itemType: row.item_type, restoredCount };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function emptyTrash() {
+    const res = db.prepare("DELETE FROM trash_items WHERE item_type != 'merge_snapshot'").run();
+    recordAudit('trash_empty', `Emptied ${res.changes || 0} trash items`);
+    return { removed: Number(res.changes || 0) };
+  }
+
+  function buildCueNgrams(text) {
+    const normalized = String(text || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+    const compact = normalized.replace(/\s+/g, '');
+    const grams = new Set();
+    if (compact.length < 2) {
+      if (compact) grams.add(compact);
+      return grams;
+    }
+    for (let i = 0; i < compact.length - 1; i += 1) {
+      grams.add(compact.slice(i, i + 2));
+    }
+    for (const word of normalized.split(/\s+/)) {
+      if (word.length >= 3) grams.add(`w:${word}`);
+    }
+    return grams;
+  }
+
+  function findSimilarCues(prompt, subjectName = '', excludeId = '', threshold = 0.48, limit = 3) {
+    const queryGrams = buildCueNgrams(prompt);
+    if (queryGrams.size < 3) return [];
+    const subjLower = String(subjectName || '').trim().toLowerCase();
+    const rows = db.prepare("SELECT id, subject_name, unit, prompt FROM cues WHERE status != 'archived' LIMIT 1500").all();
+    const matches = [];
+    for (const row of rows) {
+      if (excludeId && row.id === excludeId) continue;
+      if (subjLower && row.subject_name && String(row.subject_name).trim().toLowerCase() !== subjLower) continue;
+      const candGrams = buildCueNgrams(row.prompt);
+      if (candGrams.size < 3) continue;
+      let intersection = 0;
+      for (const g of queryGrams) {
+        if (candGrams.has(g)) intersection += 1;
+      }
+      const union = queryGrams.size + candGrams.size - intersection;
+      const jaccard = union > 0 ? intersection / union : 0;
+      if (jaccard >= threshold) {
+        matches.push({
+          id: String(row.id),
+          subjectName: String(row.subject_name || ''),
+          unit: String(row.unit || ''),
+          prompt: String(row.prompt || '').slice(0, 120),
+          similarity: Math.round(jaccard * 100),
+        });
+      }
+    }
+    return matches.sort((a, b) => b.similarity - a.similarity).slice(0, Math.max(1, Number(limit) || 3));
+  }
 
   function mapExamTrackRow(row) {
     if (!row) return null;
@@ -3320,6 +3560,10 @@ function openLearningDb(dataDir) {
     deleteExamTrack,
     getStats,
     getStudyInsights,
+    listTrash,
+    restoreTrashItem,
+    emptyTrash,
+    findSimilarCues,
     recordAudit,
     close,
   };

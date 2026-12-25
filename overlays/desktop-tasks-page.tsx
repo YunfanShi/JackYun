@@ -12,6 +12,7 @@ import {
   type FreeTimeBlock,
 } from './desktop-tasks-modals';
 import { clearDesktopAiContext, dispatchDesktopAiContext } from '@/lib/desktop-ai-context';
+import { jyProgress } from '@/components/ui/desktop-global-feedback';
 import { DesktopTasksQuickAdd } from './desktop-tasks-quick-add';
 import DesktopExamTracksPanel from './desktop-exam-tracks-panel';
 import {
@@ -114,6 +115,23 @@ export default function DesktopTasksPage() {
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  // 7-Day Trash Drawer
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [trashItems, setTrashItems] = useState<Array<{ id: string; itemType: string; title: string; meta: string; deletedAt: string; expiresAt: string }>>([]);
+
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true);
+    try {
+      const items = await sqlCall<Array<{ id: string; itemType: string; title: string; meta: string; deletedAt: string; expiresAt: string }>>({ action: 'trash-list' });
+      setTrashItems(Array.isArray(items) ? items : []);
+    } catch {
+      setTrashItems([]);
+    } finally {
+      setTrashLoading(false);
+    }
+  }, []);
 
   // Split Modal
   const [splitTarget, setSplitTarget] = useState<PlannerTask | null>(null);
@@ -538,10 +556,25 @@ export default function DesktopTasksPage() {
   const deleteTask = async (id: string) => {
     setError('');
     try {
-      await sqlCall({ action: 'task-delete', id });
+      const res = await sqlCall<{ deleted: boolean; id: string; trashId?: string }>({ action: 'task-delete', id });
       if (selectedTaskId === id) setSelectedTaskId(null);
-      showToast('已删除任务');
       await loadState(selectedDate);
+      if (trashOpen) void loadTrash();
+      const tid = res?.trashId;
+      jyProgress.done(`task-del-${id}`, {
+        title: isEn ? 'Moved to 7-day Trash' : '已移入 7 天回收站',
+        detail: isEn ? 'You can restore it anytime within 7 days.' : '7 天内可随时从回收站恢复',
+        ...(tid
+          ? {
+              undoLabel: isEn ? 'Undo' : '撤销删除',
+              onUndo: async () => {
+                await sqlCall({ action: 'trash-restore', id: tid });
+                await loadState(selectedDate);
+                if (trashOpen) void loadTrash();
+              },
+            }
+          : {}),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除任务失败');
     }
@@ -2528,15 +2561,30 @@ export default function DesktopTasksPage() {
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ action: 'task-merge-similar', date: selectedDate }),
                     });
-                    const payload = (await httpRes.json()) as { result?: { mergedGroups: number; removedCount: number } };
+                    const payload = (await httpRes.json()) as {
+                      result?: { mergedGroups: number; removedCount: number; mergeSnapshotId?: string };
+                    };
                     const res = payload.result || { mergedGroups: 0, removedCount: 0 };
                     await loadState(selectedDate);
-                    if (res.removedCount > 0) {
-                      showToast(
-                        isEn
-                          ? `Merged ${res.mergedGroups} similar task group(s) (-${res.removedCount} duplicates).`
-                          : `已合并 ${res.mergedGroups} 组同类待办（精简 ${res.removedCount} 条重复项）`,
-                      );
+                    if (res.removedCount > 0 || res.mergedGroups > 0) {
+                      const snapId = res.mergeSnapshotId;
+                      jyProgress.done(`task-merge-${Date.now()}`, {
+                        title: isEn
+                          ? `Merged ${res.mergedGroups} similar task group(s)`
+                          : `已合并 ${res.mergedGroups} 组同类待办`,
+                        detail: isEn
+                          ? `Deduplicated ${res.removedCount} item(s).`
+                          : `精简 ${res.removedCount} 条重复项`,
+                        ...(snapId
+                          ? {
+                              undoLabel: isEn ? 'Undo Merge' : '撤销合并',
+                              onUndo: async () => {
+                                await sqlCall({ action: 'trash-restore', id: snapId });
+                                await loadState(selectedDate);
+                              },
+                            }
+                          : {}),
+                      });
                     } else {
                       showToast(isEn ? 'No duplicate or mergeable tasks found.' : '当前没有可合并的同类待办。');
                     }
@@ -2548,6 +2596,22 @@ export default function DesktopTasksPage() {
               >
                 <span className="material-icons-round text-sm">merge_type</span>
                 <span>{isEn ? 'Merge Similar' : '合并同类待办'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !trashOpen;
+                  setTrashOpen(next);
+                  if (next) void loadTrash();
+                }}
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  trashOpen
+                    ? 'border-[var(--foreground)]/40 bg-[var(--foreground)]/10 text-[var(--foreground)]'
+                    : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--foreground)] hover:border-[var(--foreground)]/30'
+                }`}
+              >
+                <span className="material-icons-round text-sm">delete_outline</span>
+                <span>{isEn ? 'Trash (7d)' : '7 天回收站'}</span>
               </button>
               {multiSelectMode && (
                 <button
@@ -2585,6 +2649,83 @@ export default function DesktopTasksPage() {
               </div>
             )}
           </div>
+          {trashOpen && (
+            <div className="mb-3 rounded-2xl border border-[var(--card-border)] bg-[var(--card)]/90 p-3.5 shadow-sm backdrop-blur-xl">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="material-icons-round text-base text-[var(--muted-foreground)]">delete_outline</span>
+                  <span className="text-xs font-semibold text-[var(--foreground)]">
+                    {isEn ? '7-Day Trash' : '7 天回收站'}
+                  </span>
+                  <span className="rounded-full bg-[var(--foreground)]/8 px-2 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]">
+                    {trashItems.length}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {trashItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await sqlCall({ action: 'trash-empty' });
+                        setTrashItems([]);
+                        showToast(isEn ? 'Trash emptied.' : '已清空回收站');
+                      }}
+                      className="rounded-lg border border-rose-500/25 px-2 py-1 text-[11px] font-medium text-rose-500 transition-colors hover:bg-rose-500/10"
+                    >
+                      {isEn ? 'Empty' : '清空'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setTrashOpen(false)}
+                    className="rounded-lg px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/8"
+                  >
+                    {isEn ? 'Close' : '收起'}
+                  </button>
+                </div>
+              </div>
+              {trashLoading ? (
+                <div className="py-4 text-center text-xs text-[var(--muted-foreground)]">
+                  {isEn ? 'Loading trash…' : '正在读取回收站…'}
+                </div>
+              ) : trashItems.length === 0 ? (
+                <div className="py-4 text-center text-xs text-[var(--muted-foreground)]">
+                  {isEn ? 'Trash is empty. Deleted tasks are kept here for 7 days.' : '回收站为空。删除的任务会在这里保留 7 天，可随时一键恢复。'}
+                </div>
+              ) : (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                  {trashItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--card-border)]/80 bg-[var(--background)]/70 px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium text-[var(--foreground)]">{item.title}</div>
+                        <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                          {[item.meta, item.deletedAt ? item.deletedAt.slice(0, 16).replace('T', ' ') : ''].filter(Boolean).join(' · ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await sqlCall({ action: 'trash-restore', id: item.id });
+                            await Promise.all([loadState(selectedDate), loadTrash()]);
+                            showToast(isEn ? 'Restored.' : '已恢复任务');
+                          } catch {
+                            showToast(isEn ? 'Restore failed.' : '恢复失败');
+                          }
+                        }}
+                        className="shrink-0 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] transition-colors hover:border-[var(--foreground)]/35"
+                      >
+                        {isEn ? 'Restore' : '恢复'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {loading && !state ? (
             <div className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] py-16 text-center text-xs text-[var(--muted-foreground)]">
               正在读取本机 SQLite 任务与课表…
