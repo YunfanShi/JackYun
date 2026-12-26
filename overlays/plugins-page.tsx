@@ -350,7 +350,7 @@ function runtimeTags(
   if (item.ui?.surface === 'widget') tags.push(lang === 'en' ? 'Floating Widget' : '悬浮胶囊');
   const perms = item.permissions || [];
   if (perms.includes('google-drive')) tags.push('Google Drive');
-  if (perms.includes('camera-device')) tags.push(lang === 'en' ? '4K Camera / OCR' : '4K 摄像头 / OCR');
+  if (perms.includes('camera-device')) tags.push(lang === 'en' ? 'Camera / OCR' : '摄像头 / OCR');
   if (perms.includes('local-llm')) tags.push(lang === 'en' ? 'Zero-CORS Local AI' : '免跨域本地模型');
   if (perms.includes('power-control')) tags.push(lang === 'en' ? 'macOS Keep Awake' : '原生防休眠');
   if (perms.includes('lan-sync')) tags.push(lang === 'en' ? 'Direct LAN Drop' : '局域网直连');

@@ -39,6 +39,51 @@ function resolveNativeTargetPath(nativeApp) {
   return candidates[0] || null;
 }
 
+async function discoverMacAppViaSpotlight(nativeApp) {
+  if (process.platform !== 'darwin' || !nativeApp || typeof nativeApp !== 'object') return null;
+  const queries = [];
+  const bundleId = typeof nativeApp.bundleId === 'string' ? nativeApp.bundleId.trim() : '';
+  if (bundleId && /^[a-zA-Z0-9._-]+$/.test(bundleId)) {
+    queries.push(`kMDItemCFBundleIdentifier == '${bundleId}'`);
+  }
+  const appName = typeof nativeApp.appPath === 'string' && nativeApp.appPath.trim()
+    ? basename(nativeApp.appPath.trim())
+    : '';
+  if (appName && appName.endsWith('.app') && !appName.includes("'")) {
+    queries.push(`kMDItemFSName == '${appName}'`);
+  }
+  for (const q of queries) {
+    try {
+      const res = await execFileAsync('/usr/bin/mdfind', [q], { timeout: 3000 });
+      const hits = res.stdout
+        .split('\n')
+        .map((s) => s.trim())
+        .filter((p) => p && p.endsWith('.app') && !p.includes('/.Trash/') && existsSync(p));
+      if (hits.length > 0) {
+        // Prefer /Applications, ~/Applications, then build/dev locations
+        hits.sort((a, b) => {
+          const score = (p) => (p.startsWith('/Applications/') ? 0 : p.includes('/Applications/') ? 1 : p.includes('/build/') ? 2 : 3);
+          return score(a) - score(b);
+        });
+        return hits[0];
+      }
+    } catch {
+      // Ignore Spotlight errors and try next query
+    }
+  }
+  return null;
+}
+
+async function resolveNativeTargetPathAsync(nativeApp) {
+  const direct = resolveNativeTargetPath(nativeApp);
+  if (direct && existsSync(direct)) return direct;
+  if ((nativeApp?.kind || 'macos-app') === 'macos-app') {
+    const found = await discoverMacAppViaSpotlight(nativeApp);
+    if (found) return found;
+  }
+  return direct;
+}
+
 function execFileAsync(file, args, options = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
     execFile(file, args, { timeout: 25000, maxBuffer: 2 * 1024 * 1024, ...options }, (err, stdout, stderr) => {
@@ -103,7 +148,7 @@ async function getNativeStatus(nativeApp) {
     return result;
   }
 
-  const resolvedPath = resolveNativeTargetPath(nativeApp);
+  const resolvedPath = await resolveNativeTargetPathAsync(nativeApp);
   const exists = Boolean(resolvedPath && existsSync(resolvedPath));
   let available = exists;
 
@@ -162,21 +207,29 @@ async function launchNativePlugin(nativeApp, extraArgs = []) {
     return { ok: true, kind, launched: true, target: urlScheme };
   }
 
-  const targetPath = resolveNativeTargetPath(nativeApp);
+  const targetPath = await resolveNativeTargetPathAsync(nativeApp);
   if (!targetPath) {
     throw new Error('未找到目标软件或可执行文件路径');
   }
 
   if (kind === 'macos-app') {
-    if (!existsSync(targetPath)) {
-      throw new Error(`未在本机找到应用包：${targetPath}`);
+    if (existsSync(targetPath)) {
+      const openArgs = ['-a', targetPath];
+      if (mergedArgs.length > 0) {
+        openArgs.push('--args', ...mergedArgs);
+      }
+      await execFileAsync('/usr/bin/open', openArgs);
+      return { ok: true, kind, launched: true, target: targetPath, args: mergedArgs };
     }
-    const openArgs = ['-a', targetPath];
-    if (mergedArgs.length > 0) {
-      openArgs.push('--args', ...mergedArgs);
+    if (typeof nativeApp.bundleId === 'string' && /^[a-zA-Z0-9._-]+$/.test(nativeApp.bundleId.trim())) {
+      const openArgs = ['-b', nativeApp.bundleId.trim()];
+      if (mergedArgs.length > 0) {
+        openArgs.push('--args', ...mergedArgs);
+      }
+      await execFileAsync('/usr/bin/open', openArgs);
+      return { ok: true, kind, launched: true, target: nativeApp.bundleId.trim(), args: mergedArgs };
     }
-    await execFileAsync('/usr/bin/open', openArgs);
-    return { ok: true, kind, launched: true, target: targetPath, args: mergedArgs };
+    throw new Error(`未在本机找到应用包：${targetPath}`);
   }
 
   if (kind === 'script') {
