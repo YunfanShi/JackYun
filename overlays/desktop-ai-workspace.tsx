@@ -1,11 +1,14 @@
 'use client';
 
+import HistorySearch from './desktop-ai-history-search';
+import { eligibleHistory, historyWindow } from './desktop-ai-history-window';
 import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
 import { buildAiHelpKnowledgeContext } from '@/lib/desktop-help-knowledge';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { mayAdvanceQueue, updateSendQueue, type PendingSend } from './desktop-ai-send-queue';
+import { memo, useReducer, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { workspaceStorage } from '@/lib/sync/repository';
-import { readAiStream } from '@/lib/ai-stream';
+import { readAiStream } from './desktop-ai-stream';
 import { formatToolFeedback } from './desktop-tool-feedback';
 import { hasRunawayRepetition } from './desktop-repetition-guard';
 import DesktopMarkdownRenderer from './desktop-markdown-renderer';
@@ -103,6 +106,7 @@ import {
   type ToolTraceItem,
   type VisionCapability,
 } from './desktop-ai-workspace-utils';
+import { answerVersions, branchFrom, finishAnswer, selectAnswer } from './desktop-ai-branches';
 
 export default function DesktopAiWorkspace({ initialPrompt = '', initialConversationId = '' }: { initialPrompt?: string; initialConversationId?: string }) {
   const { lang } = useLanguage();
@@ -199,7 +203,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   // Add/Edit Profile form
   const [pName, setPName] = useState('DeepSeek');
   const [pBaseUrl, setPBaseUrl] = useState('https://api.deepseek.com/v1');
-  const [pModel, setPModel] = useState('deepseek-chat');
+  const [pModel, setPModel] = useState('deepseek-flash');
   const [pApiKey, setPApiKey] = useState('');
   const [pVision, setPVision] = useState<VisionCapability>('unknown');
   const [pNotice, setPNotice] = useState('');
@@ -249,7 +253,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   const [personaModalOpen, setPersonaModalOpen] = useState(false);
   const [personas, setPersonas] = useState<AiPersonaItem[]>([]);
   const [activePersona, setActivePersona] = useState<AiPersonaItem | null>(null);
-  const [tempChatMode, setTempChatMode] = useState(false);
+
   const [canvasDoc, setCanvasDoc] = useState<CanvasDocument | null>(null);
   const [canvasMode, setCanvasMode] = useState(false);
   const [deepResearchMode, setDeepResearchMode] = useState(false);
@@ -298,6 +302,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     try { return localStorage.getItem('jackyun_ai_memory_inject') !== '0'; } catch { return true; }
   });
   const [compacting, setCompacting] = useState(false);
+  const [summaryBranch, setSummaryBranch] = useState<Conversation | null>(null);
   const toggleMemoryAutoInject = useCallback((next: boolean) => {
     setMemoryAutoInject(next);
     try { localStorage.setItem('jackyun_ai_memory_inject', next ? '1' : '0'); } catch {}
@@ -772,6 +777,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   // Conversations & Messaging
   const [conversations, setConversations] = useState<Conversation[]>(() => [createConversation()]);
   const [activeId, setActiveId] = useState('');
+  const tempChatMode = activeId.startsWith('temp-');
+  const [historySearchOpen, setHistorySearchOpen] = useState(false);
+  const [historyPanelOpen, setHistoryPanelOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
@@ -855,6 +863,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   })();
   const wsAiSmooth = useSmoothAiProgress(loading, wsAiStage.min, wsAiStage.max);
   const abortRef = useRef<AbortController | null>(null);
+  const requestOwnerRef = useRef('');
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importJsonRef = useRef<HTMLInputElement>(null);
@@ -1011,7 +1020,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     if (loading) return;
     const t = window.setTimeout(() => {
       try {
-        workspaceStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.slice(0, 50)));
+        workspaceStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.filter(c => !c.id.startsWith('temp-')).slice(0, 50)));
       } catch {
         // Ignore quota
       }
@@ -1196,25 +1205,18 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     } catch {}
     const nextModel = modelOptions.find((m) => m.key === nextKey);
     const curConv = conversations.find((c) => c.id === activeId);
-    if (curConv && curConv.messages.length === 0) {
-      updateConversation(curConv.id, (c) => ({ ...c, modelKey: nextKey }));
-      if (nextModel?.kind === 'companion' && nextModel.companionProvider) {
-        syncCompanionTab(nextModel.companionProvider, 'new');
-      }
-      return;
+    // Switching models keeps the current transcript and draft.
+    if (curConv) {
+      const next = { ...curConv, modelKey: nextKey };
+      updateConversation(curConv.id, c => ({ ...c, modelKey: nextKey }));
+      if (curConv.messages.length) persistSqlConversation({
+        id: next.id, title: next.title, pinned: next.pinned, archived: next.archived,
+        modelKey: nextKey, updatedAt: next.updatedAt, settings: next.settings,
+      });
     }
-    const existingForModel = conversations.find((c) => !c.archived && c.modelKey === nextKey);
-    if (existingForModel) {
-      switchConversation(existingForModel.id, true);
-    } else {
-      const fresh = { ...createConversation(), modelKey: nextKey };
-      setConversations((list) => [fresh, ...list]);
-      setActiveId(fresh.id);
-      setInput('');
-      setAttachments([]);
-      if (nextModel?.kind === 'companion' && nextModel.companionProvider) {
-        syncCompanionTab(nextModel.companionProvider, 'new');
-      }
+    if (nextModel?.kind === 'companion' && nextModel.companionProvider) {
+      const url = curConv?.settings?.companionProvider === nextModel.companionProvider ? curConv.settings.companionUrl : '';
+      syncCompanionTab(nextModel.companionProvider, url ? 'open' : 'new', url);
     }
   }
 
@@ -1279,6 +1281,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     return groups.filter((g) => g.items.length > 0);
   }, [filteredConversations]);
 
+  const nextHistory = useMemo(() => historyWindow(active?.messages ?? [], historyTurns, harnessMode), [active?.messages, historyTurns, harnessMode]);
+  const historyEstimate = useMemo(() => Math.ceil(nextHistory.reduce((sum, m) => sum +
+    (m.role === 'user' ? buildUserPayloadText(m, isEn).length : m.content.length), 0) * 0.65), [nextHistory, isEn]);
   const activeApproxTokens = useMemo(() => {
     if (!active) return 0;
     const chars = active.messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
@@ -1295,9 +1300,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     if (!active || active.messages.length < 4 || !selectedModel || compacting) return;
     setCompacting(true);
     try {
-      const keepTail = 2;
-      const older = active.messages.slice(0, -keepTail);
-      const tail = active.messages.slice(-keepTail);
+      const eligible = eligibleHistory(active.messages, harnessMode);
+      if (loading || eligible.length < 4 || selectedModel.kind === 'companion') {
+        setStatus(isEn ? 'Requires an idle API/local model and 4 messages after the last reset.' : '请使用空闲的 API 或本地模型，上次重置后至少需要 4 条有效消息。');
+        return;
+      }
+      const tail = historyWindow(eligible, 1, harnessMode);
+      const older = eligible.slice(0, eligible.length - tail.length);
+      if (!older.length) return;
       const transcript = older
         .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 1000)}`)
         .join('\n\n');
@@ -1320,8 +1330,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         }),
       });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j?.error || '上下文压缩失败');
-      const summary = String(j?.result?.content || j?.content || '').trim();
+      if (!res.ok) throw new Error(j?.error?.message || j?.error || '上下文压缩失败');
+      const summary = String(j?.choices?.[0]?.message?.content || j?.result?.content || j?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
       if (!summary) throw new Error('模型未返回有效摘要');
       const summaryMsg: Message = {
         id: `msg-compact-${Date.now()}`,
@@ -1330,20 +1340,32 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         modelName: selectedModel.displayName,
         createdAt: new Date().toISOString(),
       };
-      const nextMessages = [summaryMsg, ...tail];
-      setConversations((prev) => prev.map((c) => (c.id === active.id ? { ...c, messages: nextMessages, updatedAt: new Date().toISOString() } : c)));
-      void fetch('/__desktop/v1/ai-chats', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'replace-messages', conversationId: active.id, messages: nextMessages }),
-      }).catch(() => {});
-      setStatus(isEn ? `Compacted ${older.length} older messages.` : `已智能压缩 ${older.length} 条早期消息，释放上下文空间。`);
+      // Keep the source thread intact, even if a response arrives while summarizing.
+      const branch: Conversation = {
+        ...createConversation(),
+        id: (tempChatMode ? 'temp-' : '') + makeId(),
+        title: (isEn ? 'Summary · ' : '摘要 · ') + active.title,
+        modelKey: selectedModel.key,
+        settings: { systemPrompt, temperature, maxTokens, enableThinking, thinkingEffort, historyTurns },
+        messages: [summaryMsg, ...tail.map(m => ({ ...m, id: makeId() }))],
+      };
+      setConversations(list => [branch, ...list]);
+      persistSqlConversation({ id: branch.id, title: branch.title, settings: branch.settings });
+      for (const msg of branch.messages) persistSqlMessage(branch.id, msg);
+      const project = convProjectMap[active.id] || activeProjectId;
+      if (project && !tempChatMode) setConvProjectMap(prev => {
+        const next = { ...prev, [branch.id]: project };
+        saveConvProjectMap(next);
+        return next;
+      });
+      setSummaryBranch(branch);
+      setStatus(isEn ? 'Summary ready. Original chat preserved.' : '已新建摘要分支，原对话完整保留。');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : '上下文压缩失败');
     } finally {
       setCompacting(false);
     }
-  }, [active, selectedModel, compacting, isEn]);
+  }, [active, selectedModel, compacting, isEn, harnessMode, convProjectMap, activeProjectId, loading, tempChatMode, systemPrompt, temperature, maxTokens, enableThinking, thinkingEffort, historyTurns]);
 
   const adoptArenaWinner = useCallback((promptText: string, answerText: string, modelName: string, reasoning?: string) => {
     if (!active) return;
@@ -1365,19 +1387,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           : c,
       ),
     );
-    void fetch('/__desktop/v1/ai-chats', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'upsert-message', conversationId: active.id, message: userMsg }),
-    })
-      .then(() =>
-        fetch('/__desktop/v1/ai-chats', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'upsert-message', conversationId: active.id, message: aiMsg }),
-        }),
-      )
-      .catch(() => {});
+    persistSqlConversation({ id: active.id, title: nextTitle, pinned: active.pinned, updatedAt: nowIso });
+    persistSqlMessage(active.id, userMsg);
+    persistSqlMessage(active.id, aiMsg);
   }, [active]);
 
   const applyPersona = useCallback((persona: AiPersonaItem | null) => {
@@ -1432,6 +1444,13 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   // Global ChatGPT-grade keyboard shortcuts: ⌘⇧K Command Palette, ⌘⇧O New Chat, Esc stop streaming / close modals
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (historySearchOpen || e.isComposing || e.defaultPrevented) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(false);
+        setHistorySearchOpen(true);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
@@ -1457,7 +1476,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandPaletteOpen, labLauncherOpen, customInstructionsOpen, projectModalOpen, ragModalOpen, personaModalOpen, mcpHubOpen, memoryModalOpen, arenaModalOpen, loading]);
+  }, [historySearchOpen, tempChatMode, selectedKey, activeProjectId, commandPaletteOpen, labLauncherOpen, customInstructionsOpen, projectModalOpen, ragModalOpen, personaModalOpen, mcpHubOpen, memoryModalOpen, arenaModalOpen, loading]);
 
   const generateSmartTitle = useCallback(async (conversationId: string, firstUserText: string, firstAssistantText: string) => {
     if (tempChatMode || !selectedModel || !firstUserText.trim() || !firstAssistantText.trim()) return;
@@ -1486,7 +1505,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       });
       if (!res.ok) return;
       const j = await res.json().catch(() => null);
-      const rawTitle = String(j?.result?.content || j?.content || '')
+      const rawTitle = String(j?.choices?.[0]?.message?.content || j?.result?.content || j?.content || '')
         .replace(/<think>[\s\S]*?<\/think>/gi, '')
         .replace(/["'「」『』《》\n\r]+/g, '')
         .trim()
@@ -1519,7 +1538,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       { cmd: '/custom', desc: isEn ? 'Edit global Custom Instructions' : '编辑全局自定义指令（Custom Instructions）', badge: '个性化', run: () => { setInput(''); setCustomInstructionsOpen(true); } },
       { cmd: '/project', desc: isEn ? 'Create a new Project space with dedicated instructions' : '新建项目空间（Projects 专属上下文与指令）', badge: '项目', run: () => { setInput(''); setEditingProjectId(null); setProjectModalOpen(true); } },
       { cmd: '/voice', desc: isEn ? 'Launch ChatGPT-style Real-Time Voice Live' : '启动沉浸式语音实时对话（Voice Live）', badge: '语音', run: () => { setInput(''); toggleVoiceCallMode(); } },
-      { cmd: '/temp', desc: isEn ? 'Toggle Temporary Incognito Chat' : '切换无痕临时对话（不入库、不记记忆）', badge: '无痕', run: () => { setInput(''); setTempChatMode((v) => !v); createNewChat(); } },
+      { cmd: '/temp', desc: isEn ? 'Toggle Temporary Incognito Chat' : '切换无痕临时对话（不入库、不记记忆）', badge: '无痕', run: () => { setInput(''); toggleTemporaryChat(); } },
       { cmd: '/mcp', desc: isEn ? 'Open MCP & Local Workspaces Hub' : '打开 MCP 与本地工作区能力中心', badge: 'MCP', run: () => { setInput(''); setMcpHubOpen(true); } },
       { cmd: '/memory', desc: isEn ? 'Manage persistent cross-chat AI memories' : '管理跨对话长期记忆库', badge: '记忆', run: () => { setInput(''); setMemoryModalOpen(true); } },
       { cmd: '/arena', desc: isEn ? 'Compare 2–3 models side-by-side' : '多模型同台并发对比（Arena）', badge: '对比', run: () => { setInput(''); setArenaModalOpen(true); } },
@@ -1549,7 +1568,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     if (!q.startsWith('/')) return [];
     if (q === '/') return all;
     return all.filter((item) => item.cmd.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q.slice(1)));
-  }, [input, skillsList, isEn, systemPrompt]);
+  }, [input, skillsList, isEn, systemPrompt, compactCurrentConversation, tempChatMode]);
 
   useEffect(() => {
     if (!input.startsWith('/')) return;
@@ -1564,6 +1583,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         // Strip base64 image payloads when persisting drafts so keystrokes never serialize multi-MB strings synchronously
         const compact: Record<string, DraftEntry> = {};
         for (const [cid, entry] of Object.entries(draftsRef.current)) {
+          if (cid.startsWith('temp-')) continue;
           compact[cid] = {
             text: entry.text,
             attachments: entry.attachments.filter((a) => a.kind !== 'image'),
@@ -1578,7 +1598,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   // Cancel active generation when switching conversations or unmounting
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
+      // A new branch can already be streaming when the previous chat unmounts.
+      if (requestOwnerRef.current === activeId) abortRef.current?.abort();
     };
   }, [activeId]);
 
@@ -1605,7 +1626,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   }
 
   function persistSqlConversation(conv: { id: string; title: string; modelKey?: string; pinned?: boolean; archived?: boolean; settings?: ConversationSettings; updatedAt?: string }) {
-    if (tempChatMode) return;
+    if (conv.id.startsWith('temp-')) return;
     const payload = {
       action: 'upsert-conversation',
       conversation: {
@@ -1628,7 +1649,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   }
 
   function persistSqlMessage(conversationId: string, msg: Message) {
-    if (tempChatMode) return;
+    if (conversationId.startsWith('temp-')) return;
     const payload = { action: 'upsert-message', conversationId, message: msg };
     enqueueSqlWrite(async () => {
       const res = await fetch('/__desktop/v1/ai-chats', {
@@ -1666,7 +1687,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     e.preventDefault();
     const baseUrl = pBaseUrl.trim().replace(/\/+$/, '');
     const apiKey = pApiKey.trim();
-    const model = pModel.trim() || 'deepseek-chat';
+    const model = pModel.trim() || 'deepseek-flash';
     const name = pName.trim() || 'Custom API';
     if (!baseUrl || !apiKey) {
       setPNoticeIsError(true);
@@ -1963,19 +1984,54 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     }
   }
 
+  const [sendQueue, dispatchSendQueue] = useReducer(updateSendQueue, []);
+  const [queueEdit, setQueueEdit] = useState<{ id: string; text: string } | null>(null);
+  const pendingSends = sendQueue.filter(item => item.conversationId === active?.id);
+  const queueHead = pendingSends[0];
+  // Require explicit confirmation before sending to a different model, tool policy or context.
+  const queueRoute = useMemo(() => JSON.stringify([
+    selectedModel?.key, historyTurns, activeProjectId, studyLearnMode, deepResearchMode, canvasMode, harnessMode, sandboxMode, allowWebSearch, tempChatMode, memoryAutoInject,
+    ragEnabled, ragSelectedDocIds, injectStudyCtx, selectedStudyItems.map(item => item.id),
+    activeSkill?.id, activePersona?.id, thinkingEffort, enableThinking, systemPrompt,
+  ]), [selectedModel?.key, historyTurns, activeProjectId, studyLearnMode, deepResearchMode, canvasMode, harnessMode, sandboxMode, allowWebSearch, tempChatMode, memoryAutoInject,
+    ragEnabled, ragSelectedDocIds, injectStudyCtx, selectedStudyItems, activeSkill, activePersona,
+    thinkingEffort, enableThinking, systemPrompt]);
+  const queuePaused = queueHead?.paused || (queueHead && queueHead.route !== queueRoute);
+  const queueOwner = active?.id;
+  const composerOwnerRef = useRef(queueOwner);
+  useEffect(() => {
+    const previous = composerOwnerRef.current;
+    composerOwnerRef.current = queueOwner;
+    if (previous && previous !== queueOwner) {
+      dispatchSendQueue({ type: 'pause', conversationId: previous });
+      setQueueEdit(null);
+    }
+  }, [queueOwner]);
+
+  // Dispatch after React has committed the preceding reply. The AbortController
+  // is also a synchronous lock for duplicate effects before loading commits.
+  useEffect(() => {
+    if (!queueHead || queuePaused || queueEdit || loading || abortRef.current || approvingToolKey || compacting) return;
+    if (!selectedModel || queueOwner !== activeId) return;
+    handleSend(undefined, queueHead);
+  }, [queueHead, queuePaused, queueEdit, loading, approvingToolKey, compacting, selectedModel, queueOwner, activeId]);
+
   async function runChat(
     messages: Message[],
     conversationId: string,
     assistantId: string,
     previousVersions: MessageVersion[] = [],
     originalDraft?: { text: string; attachments: Attachment[] },
+    branch?: Conversation,
   ) {
     if (!selectedModel) return;
     setLoading(true);
     setStatus(isEn ? `Connecting to ${selectedModel.displayName}…` : `正在连接 ${selectedModel.displayName}…`);
     const controller = new AbortController();
+    requestOwnerRef.current = conversationId;
     abortRef.current = controller;
     const startedAt = performance.now();
+    let queueCanAdvance = false;
     let repetitionStopped = false;
     let latestStreamed: Message = { id: assistantId, role: 'assistant', content: '', reasoning: '', status: 'streaming', modelName: selectedModel.displayName, ...(previousVersions.length ? { versions: previousVersions, activeVersion: previousVersions.length - 1 } : {}) };
 
@@ -2057,7 +2113,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             : '\n\n[学习与引导模式（Study & Learn）已开启：请像 ChatGPT 学习模式一样，不要直接一口气抛出完整终极答案。先给出关键直觉提示并提出 1 个引导性问题帮用户自己推导，必要时嵌入 jackyun-viz 交互图，每完成一个阶段可附带 1-2 题 jackyun-quiz 交互自测检验掌握度。]')
         : '';
       const customInstructionsPart = formatCustomInstructionsPrompt(customInstructions, isEn);
-      const currentProjectObj = (activeProjectId ? aiProjects.find((p) => p.id === activeProjectId) : null) || (convProjectMap[conversationId] ? aiProjects.find((p) => p.id === convProjectMap[conversationId]) : null);
+      const projectId = activeProjectId || convProjectMap[branch ? active.id : conversationId];
+      const currentProjectObj = projectId ? aiProjects.find((p) => p.id === projectId) : null;
       const projectPart = currentProjectObj?.instructions?.trim()
         ? (isEn ? `\n\n[Active Project: ${currentProjectObj.name}]\n${currentProjectObj.instructions.trim()}` : `\n\n[当前项目空间：${currentProjectObj.name}]\n${currentProjectObj.instructions.trim()}`)
         : '';
@@ -2065,11 +2122,10 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       const helpKnowledgePart = helpKnowledgeText ? `\n\n${helpKnowledgeText}` : '';
       const effectiveSystemPrompt = `${systemPrompt}${helpKnowledgePart}${customInstructionsPart}${projectPart}${studyLearnPart}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${ctxPart}`;
       const canSendVision = selectedModel.visionCapability !== 'no';
-      const lastDividerIdx = [...messages].reverse().findIndex((m) => m.isContextDivider);
-      const afterDividerMessages = lastDividerIdx >= 0 ? messages.slice(messages.length - lastDividerIdx) : messages;
-      const trimmedHistory = afterDividerMessages
-        .filter((m) => !m.isContextDivider && (!m.failed || (harnessMode && Boolean(m.toolTrace?.length))))
-        .slice(-Math.max(2, historyTurns * 2))
+      const trimmedHistory = [
+        ...historyWindow(messages.slice(0, -1), historyTurns, harnessMode),
+        ...messages.slice(-1),
+      ]
         .map((m) => {
           const feedback = harnessMode && m.role === 'assistant' ? formatToolFeedback(m.toolTrace) : '';
           const textForModel = m.role === 'user' ? buildUserPayloadText(m, isEn) : `${m.content}${feedback ? `\n\n[实际工具状态]\n${feedback}` : ''}`;
@@ -2200,7 +2256,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         if (!receivedAgentDone) throw new Error(isEn ? 'Agent response ended before completion. No action can be assumed successful; retry and inspect the tool results.' : 'Agent 响应在完成前中断，无法确认操作是否成功。请检查工具记录后重试。');
         const split = splitThinkTags(liveContent, liveReasoning);
         if (!split.content.trim()) throw new Error(isEn ? 'The model returned no final answer. Check the tool results and retry.' : '模型没有返回最终回答。请检查工具记录后重试。');
-        const harnessMsg: Message = {
+        const harnessMsg = finishAnswer({
           ...latestStreamed,
           id: assistantId,
           role: 'assistant',
@@ -2213,13 +2269,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           modelName: `${selectedModel.displayName} · Harness`,
           ...(retrievedRagCitations ? { ragCitations: retrievedRagCitations } : {}),
           elapsedMs: Math.round(performance.now() - startedAt),
-        };
+        }, previousVersions);
         updateConversation(conversationId, (conv) => ({
           ...conv,
           updatedAt: new Date().toISOString(),
-          messages: conv.messages.map((m) => (m.id === assistantId ? { ...m, ...harnessMsg } : m)),
+          messages: conv.messages.map((m) => (m.id === assistantId ? harnessMsg : m)),
         }));
         persistSqlMessage(conversationId, harnessMsg);
+        queueCanAdvance = mayAdvanceQueue(harnessMsg, controller.signal.aborted);
         if (canvasMode && split.content.trim().length > 120) {
           setCanvasDoc(extractCanvasFromMessage(split.content, active?.title || 'AI 画布'));
         }
@@ -2276,13 +2333,13 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           }
         }
 
-        const existingCompanionConv = conversations.find((c) => c.id === conversationId);
+        const existingCompanionConv = branch ?? conversations.find((c) => c.id === conversationId);
         const boundCompanionUrl =
           existingCompanionConv?.settings?.companionProvider === providerId
             ? String(existingCompanionConv?.settings?.companionUrl || '').trim()
             : '';
 
-        if (!boundCompanionUrl && historyLines.length > 1 && (switchedModel || isFirstTurnInConv || historyLines.length <= 6)) {
+        if (!boundCompanionUrl && historyLines.length > 1) {
           relayPromptParts.push(
             isEn
               ? `[Conversation History]\n${historyLines.slice(0, -1).join('\n\n')}`
@@ -2376,7 +2433,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           }
           if (job.stage === 'complete') {
             const replyText = String(job.reply || '').trim();
-            const completedMsg: Message = {
+            const completedMsg = finishAnswer({
               ...latestStreamed,
               id: assistantId,
               role: 'assistant',
@@ -2386,7 +2443,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               modelName: relayDisplayTitle,
               ...(retrievedRagCitations ? { ragCitations: retrievedRagCitations } : {}),
               elapsedMs: Math.round(performance.now() - startedAt),
-            };
+            }, previousVersions);
             const returnedCompanionUrl = typeof job.conversationUrl === 'string' && job.conversationUrl.trim() ? job.conversationUrl.trim() : boundCompanionUrl;
             const nextConvSettings: ConversationSettings = {
               ...(existingCompanionConv?.settings || {}),
@@ -2409,6 +2466,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               updatedAt: new Date().toISOString(),
             });
             persistSqlMessage(conversationId, completedMsg);
+            queueCanAdvance = mayAdvanceQueue({ content: replyText }, controller.signal.aborted);
             if (canvasMode && replyText.length > 120) {
               setCanvasDoc(extractCanvasFromMessage(replyText, active?.title || 'AI 画布'));
             }
@@ -2507,6 +2565,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             modelName: selectedModel.displayName,
             elapsedMs,
             charsPerSec: tokPerSec,
+            finishReason: result.finishReason,
           };
 
           // Throttle React + Markdown commits to ~16fps (64ms) to eliminate streaming jank
@@ -2535,38 +2594,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       }
       flushStreamUi();
       if (repetitionStopped) throw new Error('检测到模型持续重复内容，已停止生成；已保留现有内容，可以调整问题或切换模型后重试。');
-      const completedMsg: Message = {
-        ...latestStreamed,
-        status: 'complete',
-        failed: false,
-        ...(previousVersions.length ? { versions: [...previousVersions, { content: latestStreamed.content, reasoning: latestStreamed.reasoning, modelName: latestStreamed.modelName, elapsedMs: latestStreamed.elapsedMs, charsPerSec: latestStreamed.charsPerSec }], activeVersion: previousVersions.length } : {}),
-      };
+      const completedMsg = finishAnswer({ ...latestStreamed, status: 'complete', failed: false }, previousVersions);
       updateConversation(conversationId, (conv) => ({
         ...conv,
         updatedAt: new Date().toISOString(),
-        messages: conv.messages.map((m) => {
-          if (m.id !== assistantId) return m;
-          const prevVersions = Array.isArray(m.versions) ? m.versions : [];
-          const nextVersions = prevVersions.length > 0
-            ? [
-                ...prevVersions,
-                {
-                  content: completedMsg.content,
-                  reasoning: completedMsg.reasoning,
-                  modelName: completedMsg.modelName,
-                  elapsedMs: completedMsg.elapsedMs,
-                  charsPerSec: completedMsg.charsPerSec,
-                },
-              ]
-            : undefined;
-          return {
-            ...m,
-            ...completedMsg,
-            ...(nextVersions ? { versions: nextVersions, activeVersion: nextVersions.length - 1 } : {}),
-          };
-        }),
+        messages: conv.messages.map((m) => m.id === assistantId ? completedMsg : m),
       }));
       persistSqlMessage(conversationId, completedMsg);
+      queueCanAdvance = mayAdvanceQueue(completedMsg, controller.signal.aborted);
       if (canvasMode && completedMsg.content && completedMsg.content.trim().length > 120) {
         setCanvasDoc(extractCanvasFromMessage(completedMsg.content, active?.title || 'AI 画布'));
       }
@@ -2575,29 +2610,23 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       }
       setStatus('');
     } catch (err) {
+      queueCanAdvance = false;
       const isAbort = !repetitionStopped && err instanceof DOMException && err.name === 'AbortError';
       if (isAbort) {
-        setConversations((list) =>
-          list.map((conv) => {
-            if (conv.id !== conversationId) return conv;
-            return {
-              ...conv,
-              messages: conv.messages.map((m) => {
-                if (m.id !== assistantId) return m;
-                const hasPartial = Boolean(m.content?.trim() || m.reasoning?.trim());
-                const stoppedMsg: Message = hasPartial
-                  ? { ...m, failed: false, status: 'stopped' }
-                  : { ...m, content: '已手动停止生成。', failed: true, status: 'stopped' };
-                persistSqlMessage(conversationId, stoppedMsg);
-                return stoppedMsg;
-              }),
-            };
-          }),
-        );
+        const hasPartial = Boolean(latestStreamed.content?.trim() || latestStreamed.reasoning?.trim());
+        const stoppedMsg = finishAnswer({
+          ...latestStreamed, status: 'stopped', failed: !hasPartial,
+          content: hasPartial ? latestStreamed.content : (isEn ? 'Generation stopped.' : '已手动停止生成。'),
+        }, previousVersions);
+        updateConversation(conversationId, (conv) => ({
+          ...conv,
+          messages: conv.messages.map((m) => m.id === assistantId ? stoppedMsg : m),
+        }));
+        persistSqlMessage(conversationId, stoppedMsg);
       } else {
         const msg = repetitionStopped ? (isEn ? 'Repeated output detected. Generation was stopped and the partial response was saved; retry or choose another model.' : '检测到模型持续重复内容，已停止生成；已保留现有内容，可以调整问题或切换模型后重试。') : err instanceof Error ? err.message : 'AI 请求失败，请重试。';
         const hasPartial = Boolean(latestStreamed.content?.trim() || latestStreamed.reasoning?.trim());
-        const errMsg: Message = hasPartial
+        const errMsg = finishAnswer(hasPartial
           ? {
               ...latestStreamed,
               failed: false,
@@ -2610,39 +2639,50 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               failed: true,
               status: 'error',
               errorMessage: msg,
-            };
+            }, previousVersions);
         updateConversation(conversationId, (conv) => ({
           ...conv,
-          messages: conv.messages.map((m) => (m.id === assistantId ? { ...m, ...errMsg } : m)),
+          messages: conv.messages.map((m) => (m.id === assistantId ? errMsg : m)),
         }));
         persistSqlMessage(conversationId, errMsg);
-        if (!hasPartial && originalDraft) {
-          setInput(originalDraft.text);
-          setAttachments(originalDraft.attachments);
+        if (!hasPartial && originalDraft && composerOwnerRef.current === conversationId) {
+          const currentDraft = draftsRef.current[conversationId];
+          if (!currentDraft?.text && !currentDraft?.attachments.length) {
+            setInput(originalDraft.text);
+            setAttachments(originalDraft.attachments);
+          }
         }
       }
       setStatus('');
     } finally {
+      if (!queueCanAdvance || controller.signal.aborted) {
+        dispatchSendQueue({ type: 'pause', conversationId });
+      }
       abortRef.current = null;
       setLoading(false);
     }
   }
 
   handleSendRef.current = handleSend;
-  function handleSend(overridePrompt?: string) {
-    const rawText = (overridePrompt !== undefined ? overridePrompt : input).trim();
-    if ((!rawText && attachments.length === 0) || loading || !active || !selectedModel) return;
-    if (totalAttachmentPayloadBytes > MAX_TOTAL_PAYLOAD_BYTES) {
+  function handleSend(overridePrompt?: string, queued?: PendingSend) {
+    const rawText = (queued?.text ?? overridePrompt ?? input).trim();
+    const files = queued?.attachments ?? attachments;
+    if ((!rawText && files.length === 0) || !active || !selectedModel || (!queued && parsingFiles)) return;
+    if (queued && (loading || abortRef.current || queued.conversationId !== active.id || queued.route !== queueRoute)) return;
+    const payloadBytes = queued ? files.reduce((sum, a) => sum + estimateAttachmentBytes(a), 0) : totalAttachmentPayloadBytes;
+    if (payloadBytes > MAX_TOTAL_PAYLOAD_BYTES) {
+      if (queued) dispatchSendQueue({ type: 'pause', conversationId: active.id });
       setVisionNotice(
         isEn
-          ? `Attachments total ${formatBytesMB(totalAttachmentPayloadBytes)}, exceeding the 18 MB request limit. Remove one or more files before sending.`
-          : `当前附件编码总大小 ${formatBytesMB(totalAttachmentPayloadBytes)}，已超过 18 MB 请求上限，请先移除部分附件后再发送。`,
+          ? `Attachments total ${formatBytesMB(payloadBytes)}, exceeding the 18 MB request limit. Remove one or more files before sending.`
+          : `当前附件编码总大小 ${formatBytesMB(payloadBytes)}，已超过 18 MB 请求上限，请先移除部分附件后再发送。`,
       );
       return;
     }
-    const textAttachments = attachments.filter((a) => a.kind !== 'image');
-    const imageAttachments = attachments.filter((a) => a.kind === 'image' && a.dataUrl);
+    const textAttachments = files.filter((a) => a.kind !== 'image');
+    const imageAttachments = files.filter((a) => a.kind === 'image' && a.dataUrl);
     if (imageAttachments.length > 0 && selectedModel.visionCapability === 'no') {
+      if (queued) dispatchSendQueue({ type: 'pause', conversationId: active.id });
       setVisionNotice(
         isEn
           ? `Model "${selectedModel.displayName}" does not support vision. Remove images or switch models.`
@@ -2650,6 +2690,16 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       );
       return;
     }
+    if (!queued && (loading || abortRef.current || queueHead || approvingToolKey)) {
+      dispatchSendQueue({ type: 'append', item: {
+        id: makeId(), conversationId: active.id, text: rawText, attachments: [...files],
+        route: queueRoute, paused: Boolean(queuePaused || approvingToolKey || abortRef.current?.signal.aborted),
+      } });
+      setInput('');
+      setAttachments([]);
+      return;
+    }
+    if (queued) dispatchSendQueue({ type: 'remove', id: queued.id });
     const userMsg: Message = {
       id: makeId(),
       role: 'user',
@@ -2658,8 +2708,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       images: imageAttachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl || '' })),
     };
     const assistantMsg: Message = { id: makeId(), role: 'assistant', content: '' };
-    const history = [...active.messages.filter((m) => !m.failed), userMsg];
-    const nextTitle = active.messages.length ? active.title : (rawText || attachments[0]?.name || '新对话').slice(0, 28);
+    const history = [...active.messages, userMsg];
+    const nextTitle = active.messages.length ? active.title : (rawText || files[0]?.name || '新对话').slice(0, 28);
     const nowIso = new Date().toISOString();
     updateConversation(active.id, (c) => ({
       ...c,
@@ -2669,35 +2719,56 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     }));
     persistSqlConversation({ id: active.id, title: nextTitle, pinned: active.pinned, updatedAt: nowIso });
     persistSqlMessage(active.id, userMsg);
-    const sentDraft = { text: rawText, attachments: [...attachments] };
+    const sentDraft = queued ? undefined : { text: rawText, attachments: [...files] };
     userScrolledUpRef.current = false;
-    setInput('');
-    setAttachments([]);
+    if (!queued) {
+      setInput('');
+      setAttachments([]);
+    }
     void runChat(history, active.id, assistantMsg.id, [], sentDraft);
+  }
+
+  function openBranch(history: Message[]): Conversation {
+    const forked = branchFrom({
+      ...active,
+      modelKey: selectedKey || active.modelKey,
+      settings: { systemPrompt, temperature, maxTokens, enableThinking, thinkingEffort, historyTurns },
+    }, history, makeId, isEn);
+    setConversations((list) => [forked, ...list]);
+    const projectId = convProjectMap[active.id] || activeProjectId;
+    if (projectId && !forked.id.startsWith('temp-')) {
+      setConvProjectMap((prev) => {
+        const updated = { ...prev, [forked.id]: projectId };
+        saveConvProjectMap(updated);
+        return updated;
+      });
+    }
+    switchConversation(forked.id, true, forked);
+    setEditingMsgId(null);
+    persistSqlConversation({ id: forked.id, title: forked.title, modelKey: forked.modelKey, settings: forked.settings, updatedAt: forked.updatedAt });
+    for (const message of forked.messages) persistSqlMessage(forked.id, message);
+    return forked;
+  }
+
+  function generateOnBranch(history: Message[], previous: MessageVersion[] = []) {
+    const forked = openBranch(history);
+    const reply: Message = { id: makeId(), role: 'assistant', content: '', status: 'streaming' };
+    updateConversation(forked.id, (c) => ({ ...c, messages: [...c.messages, reply] }));
+    void runChat(forked.messages, forked.id, reply.id, previous, undefined, forked);
   }
 
   function handleRegenerateFrom(assistantMsgId: string) {
     if (!active || loading || !selectedModel) return;
     const idx = active.messages.findIndex((m) => m.id === assistantMsgId);
     if (idx < 1) return;
-    const existing = active.messages[idx];
-    const archivedVersions: MessageVersion[] = Array.isArray(existing.versions) && existing.versions.length > 0
-      ? [...existing.versions]
-      : existing.content && !existing.failed
-        ? [{ content: existing.content, reasoning: existing.reasoning, modelName: existing.modelName, elapsedMs: existing.elapsedMs, charsPerSec: existing.charsPerSec }]
-        : [];
-    const history = active.messages.slice(0, idx).filter((m) => !m.failed);
-    // Reuse the same assistant message ID so retrying never creates duplicate rows in SQLite
-    const resetAssistant: Message = {
-      id: assistantMsgId,
-      role: 'assistant',
-      content: '',
-      reasoning: '',
-      failed: false,
-      status: 'streaming',
-      versions: archivedVersions,
-      activeVersion: archivedVersions.length,
-    };
+    const archivedVersions = answerVersions(active.messages[idx]);
+    const history = active.messages.slice(0, idx);
+    if (idx < active.messages.length - 1 || selectedModel.kind === 'companion') {
+      generateOnBranch(history, archivedVersions);
+      return;
+    }
+    // Only the final reply can safely reuse its SQLite row.
+    const resetAssistant: Message = { id: assistantMsgId, role: 'assistant', content: '', status: 'streaming' };
     updateConversation(active.id, (c) => ({ ...c, messages: [...history, resetAssistant] }));
     void runChat(history, active.id, assistantMsgId, archivedVersions);
   }
@@ -2705,63 +2776,40 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   function forkConversationFromMessage(msgId: string) {
     if (!active || loading) return;
     const idx = active.messages.findIndex((m) => m.id === msgId);
-    if (idx < 0) return;
-    const clonedMessages = active.messages.slice(0, idx + 1).map((m) => ({ ...m, id: makeId() }));
-    const forkedTitle = `${active.title.replace(/ \(分支\)$/, '').slice(0, 22)} (分支)`;
-    const forked: Conversation = {
-      id: makeId(),
-      title: forkedTitle,
-      modelKey: active.modelKey || selectedModel?.key || '',
-      settings: active.settings ? { ...active.settings } : undefined,
-      messages: clonedMessages,
-      updatedAt: new Date().toISOString(),
-    };
-    setConversations((list) => [forked, ...list]);
-    setActiveId(forked.id);
-    persistSqlConversation({ id: forked.id, title: forked.title, settings: forked.settings, updatedAt: forked.updatedAt });
-    for (const cm of clonedMessages) persistSqlMessage(forked.id, cm);
+    if (idx >= 0) openBranch(active.messages.slice(0, idx + 1));
   }
 
   function handleSwitchMessageVersion(msgId: string, delta: number) {
-    if (!active) return;
-    const current = active.messages.find((m) => m.id === msgId);
-    if (!current?.versions || current.versions.length < 2) return;
-    const index = ((current.activeVersion ?? current.versions.length - 1) + delta + current.versions.length) % current.versions.length;
-    const version = current.versions[index];
-    persistSqlMessage(active.id, { ...current, ...version, activeVersion: index });
+    if (!active || loading) return;
+    const idx = active.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const current = active.messages[idx];
+    const picked = selectAnswer(current, delta);
+    if (picked === current) return;
+    if (idx < active.messages.length - 1 || active.settings?.companionUrl) {
+      openBranch([...active.messages.slice(0, idx), picked]);
+      return;
+    }
+    persistSqlMessage(active.id, picked);
     updateConversation(active.id, (c) => ({
-      ...c,
-      messages: c.messages.map((m) => {
-        if (m.id !== msgId || !Array.isArray(m.versions) || m.versions.length < 2) return m;
-        const currentIdx = typeof m.activeVersion === 'number' ? m.activeVersion : m.versions.length - 1;
-        const nextIdx = (currentIdx + delta + m.versions.length) % m.versions.length;
-        const picked = m.versions[nextIdx];
-        return {
-          ...m,
-          content: picked.content,
-          reasoning: picked.reasoning,
-          modelName: picked.modelName || m.modelName,
-          elapsedMs: picked.elapsedMs,
-          charsPerSec: picked.charsPerSec,
-          activeVersion: nextIdx,
-        };
-      }),
+      ...c, messages: c.messages.map((m) => m.id === msgId ? picked : m),
     }));
   }
 
   function handleContinueFrom(assistantMsgId: string) {
     if (!active || loading || !selectedModel) return;
     const idx = active.messages.findIndex((m) => m.id === assistantMsgId);
-    if (idx < 1) return;
-    const target = active.messages[idx];
-    const prevHistory = active.messages.slice(0, idx).filter((m) => !m.failed);
+    if (idx < 1 || active.messages[idx].failed) return;
     const continueUser: Message = {
-      id: makeId(),
-      role: 'user',
-      content: '请紧接上一条未完成的回答继续写完，不要重复已输出的部分。',
+      id: makeId(), role: 'user',
+      content: isEn ? 'Continue the unfinished answer without repeating any earlier text.' : '请紧接上一条未完成的回答继续写完，不要重复已输出的部分。',
     };
+    const history = [...active.messages.slice(0, idx + 1), continueUser];
+    if (idx < active.messages.length - 1) {
+      generateOnBranch(history);
+      return;
+    }
     const nextAssistant: Message = { id: makeId(), role: 'assistant', content: '', status: 'streaming' };
-    const history = [...prevHistory, { ...target, failed: false, status: 'complete' as const }, continueUser];
     updateConversation(active.id, (c) => ({ ...c, messages: [...history, nextAssistant] }));
     persistSqlMessage(active.id, continueUser);
     void runChat(history, active.id, nextAssistant.id);
@@ -2772,12 +2820,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     const idx = active.messages.findIndex((m) => m.id === msgId);
     if (idx < 0) return;
     const updatedUser: Message = { ...active.messages[idx], content: editingText.trim() };
-    const history = [...active.messages.slice(0, idx), updatedUser];
-    const freshAssistant: Message = { id: makeId(), role: 'assistant', content: '' };
-    updateConversation(active.id, (c) => ({ ...c, messages: [...history, freshAssistant] }));
-    setEditingMsgId(null);
+    generateOnBranch([...active.messages.slice(0, idx), updatedUser]);
     setEditingText('');
-    void runChat(history, active.id, freshAssistant.id);
   }
 
   function copyMessage(msg: Message) {
@@ -2847,17 +2891,25 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     }
   }
 
-  function createNewChat() {
+  function toggleTemporaryChat() {
+    createNewChat(!tempChatMode);
+  }
+
+  function createNewChat(temporary = tempChatMode) {
     const activeKey = selectedModel?.key || selectedKey || '';
     const next = { ...createConversation(), modelKey: activeKey };
+    if (temporary) next.id = 'temp-' + next.id;
     setConversations((list) => [next, ...list]);
-    if (activeProjectId) {
+    if (activeProjectId && !temporary) {
       setConvProjectMap((prev) => {
         const updated = { ...prev, [next.id]: activeProjectId };
         saveConvProjectMap(updated);
         return updated;
       });
     }
+    setInChatSearch('');
+    setInChatSearchOpen(false);
+    userScrolledUpRef.current = false;
     setActiveId(next.id);
     setInput('');
     setAttachments([]);
@@ -2866,7 +2918,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     }
   }
 
-  function switchConversation(nextId: string, skipModelSwitch = false) {
+  function switchConversation(nextId: string, skipModelSwitch = false, loaded?: Conversation) {
     if (activeId) {
       draftsRef.current[activeId] = { text: input, attachments };
       const curSettings: ConversationSettings = { systemPrompt, temperature, maxTokens, enableThinking, thinkingEffort, historyTurns };
@@ -2876,12 +2928,15 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         settings: { ...(c.settings || {}), ...curSettings },
       }));
     }
+    setInChatSearch('');
+    setInChatSearchOpen(false);
+    userScrolledUpRef.current = false;
     setActiveId(nextId);
     const nextDraft = draftsRef.current[nextId];
     setInput(nextDraft?.text || '');
     setAttachments(Array.isArray(nextDraft?.attachments) ? nextDraft.attachments : []);
     setAttachmentReport([]);
-    const target = conversations.find((c) => c.id === nextId);
+    const target = loaded ?? conversations.find((c) => c.id === nextId);
     if (target?.settings) {
       if (typeof target.settings.systemPrompt === 'string') setSystemPrompt(target.settings.systemPrompt);
       if (typeof target.settings.temperature === 'number') setTemperature(target.settings.temperature);
@@ -3039,6 +3094,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   }
 
   function deleteChat(id: string) {
+    dispatchSendQueue({ type: 'discard', conversationId: id });
     const removed = conversations.find((c) => c.id === id) || null;
     if (removed) {
       setDeletedUndo(removed);
@@ -3144,6 +3200,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       isContextDivider: true,
       createdAt: new Date().toISOString(),
     };
+    persistSqlMessage(active.id, dividerMsg);
     updateConversation(active.id, (c) => ({
       ...c,
       messages: [...c.messages, dividerMsg],
@@ -3153,6 +3210,13 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
   function removeContextDivider(msgId: string) {
     if (!active || loading) return;
+    if (!tempChatMode) enqueueSqlWrite(async () => {
+      const res = await fetch('/__desktop/v1/ai-chats', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'remove-divider', conversationId: active.id, messageId: msgId }),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+    });
     updateConversation(active.id, (c) => ({
       ...c,
       messages: c.messages.filter((m) => m.id !== msgId),
@@ -3335,23 +3399,38 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       }
       const cleanUserText = m.role === 'user' ? stripLegacyAttachmentDump(m.content) : '';
       return (
-        <div key={m.id} className={`jy-msg-in ${m.role === 'user' ? 'flex flex-col items-end gap-1' : 'group flex gap-3'}`}>
+        <div key={m.id} data-history-message={m.id} className={`jy-msg-in ${m.role === 'user' ? 'flex flex-col items-end gap-1' : 'group flex gap-3'}`}>
           {m.role === 'user' ? (
             <div className="group flex max-w-[86%] flex-col items-end gap-1">
               {editingMsgId === m.id ? (
                 <div className="w-full min-w-[320px] space-y-2 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-3">
                   <textarea
                     rows={3}
+                    autoFocus
                     value={editingText}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setEditingMsgId(null);
+                      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        uiActionsRef.current.handleSaveEditedUserMsg(m.id);
+                      }
+                    }}
                     onChange={(e) => setEditingText(e.target.value)}
                     className="w-full resize-none rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-2 text-xs text-[var(--foreground)] outline-none"
                   />
+                  <p className="text-[11px] text-[var(--muted-foreground)]">
+                    {isEn ? 'The original conversation stays intact. ⌘/Ctrl + Enter to send.' : '原对话和后续消息会保留。⌘/Ctrl + Enter 发送。'}
+                  </p>
                   <div className="flex justify-end gap-1.5">
                     <button type="button" onClick={() => setEditingMsgId(null)} className="rounded-lg px-2.5 py-1 text-xs text-[var(--muted-foreground)]">
                       {isEn ? 'Cancel' : '取消'}
                     </button>
-                    <button type="button" onClick={() => uiActionsRef.current.handleSaveEditedUserMsg(m.id)} className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-zinc-950 shadow-sm hover:bg-white/90">
-                      {isEn ? 'Save & Regenerate' : '保存并重新生成'}
+                    <button type="button" disabled={loading || !editingText.trim() || !selectedModel} onClick={() => uiActionsRef.current.handleSaveEditedUserMsg(m.id)} className="rounded-full bg-[var(--foreground)] px-3.5 py-1 text-xs font-semibold text-[var(--background)] shadow-sm disabled:opacity-40">
+                      {isEn ? 'Send in new branch' : '在新分支发送'}
                     </button>
                   </div>
                 </div>
@@ -3410,6 +3489,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={() => {
                     setEditingMsgId(m.id);
                     setEditingText(m.content);
@@ -3760,7 +3840,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       </button>
                     </>
                   )}
-                  {(m.status === 'stopped' || m.status === 'interrupted') && m.content && (
+                  {!m.failed && (m.status === 'stopped' || m.status === 'interrupted') && m.content && (
                     <button type="button" disabled={loading} onClick={() => uiActionsRef.current.handleContinueFrom(m.id)} className="rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/25 disabled:opacity-40">
                       {isEn ? 'Continue' : '继续生成'}
                     </button>
@@ -3769,16 +3849,16 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     type="button"
                     disabled={loading}
                     onClick={() => uiActionsRef.current.handleRegenerateFrom(m.id)}
-                    title={isEn ? 'Regenerate' : '重新生成'}
+                    title={active.messages.at(-1)?.id !== m.id || selectedModel?.kind === 'companion' ? (isEn ? 'Regenerate in new branch' : '在新分支中重新生成') : (isEn ? 'Regenerate' : '重新生成')}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] disabled:opacity-40"
                   >
                     <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>
                   </button>
-                  {Array.isArray(m.versions) && m.versions.length > 1 && (
+                  {m.status !== 'streaming' && Array.isArray(m.versions) && m.versions.length > 1 && (
                     <span className="jy-tabular inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--foreground)]/[0.06] px-2 text-[11px] font-medium text-[var(--foreground)]">
-                      <button type="button" onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, -1)} className="px-0.5 hover:text-indigo-400" aria-label="Previous version">‹</button>
+                      <button type="button" disabled={loading} title={active.messages.at(-1)?.id !== m.id || active.settings?.companionUrl ? (isEn ? 'Open this version in a new branch' : '在新分支打开此版本') : undefined} onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, -1)} className="h-6 w-5 hover:text-indigo-400 disabled:opacity-40" aria-label={isEn ? 'Previous version' : '上一版'}>‹</button>
                       <span>{(typeof m.activeVersion === 'number' ? m.activeVersion : m.versions.length - 1) + 1}/{m.versions.length}</span>
-                      <button type="button" onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, 1)} className="px-0.5 hover:text-indigo-400" aria-label="Next version">›</button>
+                      <button type="button" disabled={loading} title={active.messages.at(-1)?.id !== m.id || active.settings?.companionUrl ? (isEn ? 'Open this version in a new branch' : '在新分支打开此版本') : undefined} onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, 1)} className="h-6 w-5 hover:text-indigo-400 disabled:opacity-40" aria-label={isEn ? 'Next version' : '下一版'}>›</button>
                     </span>
                   )}
                   {!m.failed && m.content && (
@@ -3873,7 +3953,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         </div>
       );
     });
-  }, [active?.messages, active?.title, inChatSearch, editingMsgId, editingText, isEn, copiedId, selectedModel?.displayName, approvingToolKey, loading, maxTokens, selectedStudyItems, speakingMsgId, toggleReadAloud]);
+  }, [active?.messages, active?.title, inChatSearch, editingMsgId, editingText, isEn, copiedId, active?.settings?.companionUrl, selectedModel?.kind, selectedModel?.displayName, approvingToolKey, loading, maxTokens, selectedStudyItems, speakingMsgId, toggleReadAloud]);
 
   return (
     <div
@@ -4190,9 +4270,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           <button
             type="button"
             onClick={() => {
-              const next = !tempChatMode;
-              setTempChatMode(next);
-              createNewChat();
+              toggleTemporaryChat();
             }}
             title={isEn ? 'Temporary Chat (/temp)' : '临时无痕对话：不入库、不记记忆（/temp）'}
             className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium backdrop-blur-xl transition-all ${
@@ -4461,7 +4539,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               type="text"
               value={pModel}
               onChange={(e) => setPModel(e.target.value)}
-              placeholder={isEn ? 'Model ID (e.g. deepseek-chat)' : '模型名（如 deepseek-chat）'}
+              placeholder={isEn ? 'Model ID (e.g. deepseek-flash)' : '模型名（如 deepseek-flash）'}
               className="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] outline-none"
               required
             />
@@ -4959,7 +5037,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               {/* Primary White Pill New Chat CTA */}
               <button
                 type="button"
-                onClick={createNewChat}
+                onClick={() => createNewChat()}
                 className="mb-3 flex h-9 w-full items-center justify-between rounded-full bg-white px-3.5 text-xs font-semibold text-black shadow-md transition-all hover:opacity-90 active:scale-[0.98]"
               >
                 <span className="flex items-center gap-2">
@@ -5022,7 +5100,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
               </div>
 
-              {/* Frosted Search Pill + Filter */}
+              <button type="button" onClick={() => setHistorySearchOpen(true)}
+                className="mb-2 flex h-9 w-full items-center gap-2 rounded-xl bg-white/[0.07] px-3 text-xs text-white/85 hover:bg-white/15">
+                <span className="material-icons-round text-[16px]">manage_search</span>
+                {isEn ? 'Search all messages' : '全局搜索消息'}
+                <kbd className="ml-auto text-white/50">⌘ K</kbd>
+              </button>
               <div className="mb-2 flex items-center gap-1.5">
                 <div className="relative flex-1">
                   <span className="material-icons-round pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-white/40">search</span>
@@ -5031,7 +5114,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     data-no-focus-ring="true"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={isEn ? 'Search chats…' : '搜索对话…'}
+                    placeholder={isEn ? 'Filter list…' : '筛选当前列表…'}
                     className="h-8 w-full rounded-full bg-black/30 pl-8 pr-3 text-xs text-white placeholder:text-white/35 outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
                   />
                 </div>
@@ -5263,7 +5346,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       : '当前为临时无痕对话（Temporary Chat）：本次对话不会写入本地 SQLite 历史记录，也不会注入长期记忆。'}
                   </span>
                 </span>
-                <button type="button" onClick={() => setTempChatMode(false)} className="shrink-0 rounded-md border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold hover:bg-amber-500/15">
+                <button type="button" onClick={() => toggleTemporaryChat()} className="shrink-0 rounded-md border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold hover:bg-amber-500/15">
                   {isEn ? 'Exit' : '退出无痕'}
                 </button>
               </div>
@@ -5605,6 +5688,58 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     detail={`${selectedModel?.displayName || 'Local AI'} · ${wsAiSmooth.elapsedSec.toFixed(1)}s`}
                     compact
                   />
+                )}
+                {queueHead && (
+                  <section aria-label={isEn ? 'Message queue' : '待发消息'} className="mb-2 rounded-2xl border border-[var(--border)] bg-[var(--foreground)]/[0.035] px-3 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span aria-live="polite" className="min-w-0 truncate">
+                        {queuePaused ? (isEn ? 'Paused' : '已暂停') : (isEn ? 'Queued' : '排队中')} · {pendingSends.length}
+                        {queueHead.route !== queueRoute && (isEn ? ' · Settings changed' : ' · 模型或设置已变化')}
+                      </span>
+                      <button type="button" className="shrink-0 font-medium text-sky-500 hover:underline disabled:opacity-40"
+                        disabled={Boolean(queueEdit || (queuePaused && (!selectedModel || approvingToolKey)))}
+                        onClick={() => dispatchSendQueue(queuePaused
+                          ? { type: 'resume', conversationId: queueHead.conversationId, route: queueRoute }
+                          : { type: 'pause', conversationId: queueHead.conversationId })}>
+                        {queuePaused ? (isEn ? 'Resume with current settings' : '按当前设置继续') : (isEn ? 'Pause' : '暂停')}
+                      </button>
+                    </div>
+                    <div className="mt-1 max-h-32 overflow-y-auto">
+                      {pendingSends.map((item, index) => (
+                        <div key={item.id} className="flex items-center gap-2 py-1 text-[var(--muted-foreground)]">
+                          <span className="tabular-nums">{index + 1}</span>
+                          {queueEdit?.id === item.id ? (
+                            <>
+                              <textarea autoFocus rows={2} aria-label={isEn ? 'Edit queued message' : '编辑待发消息'}
+                                className="min-w-0 flex-1 resize-y rounded-md bg-[var(--background)] px-2 py-1 text-[var(--foreground)]"
+                                value={queueEdit.text} onChange={e => setQueueEdit({ id: item.id, text: e.target.value })}
+                                onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setQueueEdit(null); } }} />
+                              <button type="button" disabled={!queueEdit.text.trim() && !item.attachments.length}
+                                className="shrink-0 text-sky-500 disabled:opacity-40"
+                                onClick={() => { dispatchSendQueue({ type: 'edit', id: item.id, text: queueEdit.text.trim() }); setQueueEdit(null); }}>
+                                {isEn ? 'Save' : '保存'}
+                              </button>
+                              <button type="button" className="shrink-0" onClick={() => setQueueEdit(null)}>{isEn ? 'Cancel' : '取消'}</button>
+                            </>
+                          ) : (
+                            <>
+                              <span className="min-w-0 flex-1 truncate" title={[item.text, ...item.attachments.map(file => file.name)].join('\n')}>
+                                {item.attachments.length > 0 && <span className="mr-1">📎 {item.attachments.length}</span>}
+                                {item.text || item.attachments[0]?.name}
+                              </span>
+                              <button type="button" className="shrink-0 hover:text-[var(--foreground)] disabled:opacity-40" disabled={Boolean(queueEdit)}
+                                onClick={() => { dispatchSendQueue({ type: 'pause', conversationId: item.conversationId }); setQueueEdit({ id: item.id, text: item.text }); }}>
+                                {isEn ? 'Edit' : '编辑'}
+                              </button>
+                              <button type="button" className="shrink-0 hover:text-red-500" onClick={() => dispatchSendQueue({ type: 'remove', id: item.id })}>
+                                {isEn ? 'Remove' : '移除'}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
                 )}
                 {parsingFiles && (
                   <div className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] text-sky-400">
@@ -6239,24 +6374,71 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       }}
                     />
 
+                    {summaryBranch && conversations.some(c => c.id === summaryBranch.id) && (
+                      <div className="mb-2 flex items-center gap-2 px-2 text-xs">
+                        <button type="button" className="truncate text-indigo-300 hover:underline" onClick={() => {
+                          switchConversation(summaryBranch.id);
+                          setSummaryBranch(null);
+                        }}>{isEn ? 'Open summary branch' : '打开摘要分支'} · {summaryBranch.title}</button>
+                        <button type="button" className="ml-auto" aria-label={isEn ? 'Dismiss' : '关闭'} onClick={() => setSummaryBranch(null)}>×</button>
+                      </div>
+                    )}
+                    {historyPanelOpen && selectedModel?.kind !== 'companion' && (
+                      <section className="mb-2 rounded-2xl bg-white/[0.06] p-3 text-xs text-white/80">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong>{isEn ? 'History for next prompt' : '下次提问携带的历史'}</strong>
+                          <span className="text-white/60">≈ {historyEstimate.toLocaleString()} tokens</span>
+                          <button type="button" className="ml-auto" onClick={() => setHistoryPanelOpen(false)} aria-label={isEn ? 'Close' : '关闭'}>×</button>
+                        </div>
+                        <div className="my-2 max-h-[18vh] overflow-y-auto">
+                          {nextHistory.map(m => (
+                            <button type="button" key={m.id} className="flex w-full gap-2 rounded-lg px-1 py-1 text-left hover:bg-white/10" onClick={() => {
+                              setInChatSearch(''); setInChatSearchOpen(false);
+                              userScrolledUpRef.current = true;
+                              requestAnimationFrame(() => document.querySelector('[data-history-message="' + CSS.escape(m.id) + '"]')?.scrollIntoView({ block: 'center' }));
+                            }}>
+                              <span className="w-8 shrink-0 text-indigo-300">{m.role === 'user' ? (isEn ? 'You' : '我') : 'AI'}</span>
+                              <span className="truncate">{m.content || m.attachments?.[0]?.name || m.images?.[0]?.name}</span>
+                            </button>
+                          ))}
+                          {!nextHistory.length && (isEn ? 'No prior messages' : '不携带历史消息')}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="flex items-center gap-2">
+                            {isEn ? 'Prior turns' : '历史轮数'} {historyTurns}
+                            <input type="range" className="w-24 accent-indigo-400" min={0} max={30} value={historyTurns} onChange={e => setHistoryTurns(Number(e.target.value))} />
+                          </label>
+                          <button type="button" disabled={loading || !active?.messages.length || active.messages.at(-1)?.isContextDivider}
+                            className="rounded-full bg-white/10 px-3 py-1 disabled:opacity-40" onClick={insertContextDivider}>{isEn ? 'Reset history' : '重置上下文'}</button>
+                          <button type="button" disabled={loading || compacting || eligibleHistory(active?.messages ?? [], harnessMode).length < 4}
+                            className="rounded-full bg-white/10 px-3 py-1 disabled:opacity-40" onClick={() => void compactCurrentConversation()}>{isEn ? 'Summarize into new chat' : '另建摘要对话'}</button>
+                        </div>
+                        <p className="mt-2 text-[11px] text-white/55">{isEn ? 'History text estimate only. Instructions, images, tools and memory are separate.' : '仅估算历史文本。指令、图片、工具和记忆另计。'}</p>
+                      </section>
+                    )}
                     {/* DeepSeek / Codex Quick-Toggle Capsule Bar */}
                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1.5">
+                      {selectedModel?.kind !== 'companion' && (
+                        <button type="button" aria-expanded={historyPanelOpen} onClick={() => setHistoryPanelOpen(v => !v)}
+                          className="inline-flex items-center gap-1 rounded-full bg-white/[0.07] px-2.5 py-0.5 text-[11px] text-white/75 hover:bg-white/15">
+                          <span className="material-icons-round text-[14px]">history</span>
+                          {isEn ? 'History' : '上下文'} · {nextHistory.length}
+                        </button>
+                      )}
                       <button
                         type="button"
                         data-no-focus-ring="true"
                         onClick={() => {
                           const turningOn = thinkingEffort === 'off';
                           setThinkingEffort(turningOn ? 'high' : 'off');
-                          // Auto-switch DeepSeek V3 <-> R1 when both profiles exist
-                          if (selectedModel?.kind === 'profile') {
-                            const curName = (selectedModel.displayName || '').toLowerCase();
-                            if (turningOn && curName.includes('deepseek-chat')) {
-                              const r1 = modelOptions.find((o) => o.kind === 'profile' && o.displayName.toLowerCase().includes('deepseek-reasoner'));
-                              if (r1) setSelectedKey(r1.key);
-                            } else if (!turningOn && curName.includes('deepseek-reasoner')) {
-                              const v3 = modelOptions.find((o) => o.kind === 'profile' && o.displayName.toLowerCase().includes('deepseek-chat'));
-                              if (v3) setSelectedKey(v3.key);
-                            }
+                          // Stay on the chosen endpoint/account. Official DeepSeek accepts thinking.type.
+                          const profile = selectedModel?.profile;
+                          if (profile && !/^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(profile.baseUrl)) {
+                            const from = turningOn ? 'deepseek-chat' : 'deepseek-reasoner';
+                            const to = turningOn ? 'deepseek-reasoner' : 'deepseek-chat';
+                            const match = profile.model === from && modelOptions.find(o =>
+                              o.profile?.baseUrl === profile.baseUrl && o.profile.model === to);
+                            if (match) setSelectedKey(match.key);
                           }
                         }}
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
@@ -6468,7 +6650,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                             handleSend();
                           }
                         }}
-                        placeholder={activePersona ? `${activePersona.avatar} 向「${activePersona.name}」提问…` : (isEn ? 'Ask anything' : '问点什么…')}
+                        placeholder={loading || queueHead ? (isEn ? 'Queue a follow-up…' : '输入下一条消息，发送后排队…') : activePersona ? `${activePersona.avatar} 向「${activePersona.name}」提问…` : (isEn ? 'Ask anything' : '问点什么…')}
                         className="max-h-[200px] min-h-[40px] flex-1 resize-none border-0 bg-transparent px-1.5 py-2 text-[15px] leading-6 text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/60 shadow-none outline-none ring-0 focus:border-0 focus:shadow-none focus:outline-none focus:ring-0"
                       />
 
@@ -6523,8 +6705,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                         </button>
 
                         {/* Voice Live / Send Circular Action */}
-                        {loading ? (
+                        {loading && (
                           <button
+                            aria-label={isEn ? 'Stop generating' : '停止生成'}
                             type="button"
                             data-no-focus-ring="true"
                             onClick={() => abortRef.current?.abort()}
@@ -6532,8 +6715,11 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                           >
                             <span className="h-3 w-3 rounded-[2px] bg-current" />
                           </button>
-                        ) : input.trim() || attachments.length > 0 ? (
+                        )}
+                        {input.trim() || attachments.length > 0 ? (
                           <button
+                            disabled={parsingFiles || !selectedModel}
+                            title={loading || queueHead ? (isEn ? 'Add to queue' : '加入待发队列') : (isEn ? 'Send' : '发送')}
                             type="button"
                             data-no-focus-ring="true"
                             onClick={() => {
@@ -6547,7 +6733,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                               <path d="M10 15.8V4.6M5.2 9.4 10 4.6l4.8 4.8" />
                             </svg>
                           </button>
-                        ) : (
+                        ) : !loading && (
                           <button
                             type="button"
                             data-no-focus-ring="true"
@@ -6693,6 +6879,22 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               handleSend(isEn ? lab.promptEn : lab.promptZh);
             }}
           />
+          <HistorySearch
+            open={historySearchOpen}
+            isEn={isEn}
+            conversations={conversations}
+            onClose={() => setHistorySearchOpen(false)}
+            onJump={(target, messageId) => {
+              setInChatSearch('');
+              setInChatSearchOpen(false);
+              if (!conversations.some(c => c.id === target.id)) {
+                setConversations(list => [target, ...list.filter(c => c.id !== target.id)]);
+              }
+              if (target.id !== activeId) switchConversation(target.id, false, target);
+              if (window.innerWidth < 768) setSidebarOpen(false);
+              userScrolledUpRef.current = Boolean(messageId);
+            }}
+          />
           <CommandPaletteModal
             open={commandPaletteOpen}
             onClose={() => setCommandPaletteOpen(false)}
@@ -6735,7 +6937,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             }}
             quickActions={[
               { id: 'new-chat', label: isEn ? 'New Chat' : '新建空白对话', sub: '⌘⇧O', icon: 'add_comment', run: () => createNewChat() },
-              { id: 'temp-chat', label: isEn ? (tempChatMode ? 'Exit Temporary Chat' : 'Start Temporary Chat') : (tempChatMode ? '退出临时无痕对话' : '开启临时无痕对话'), sub: isEn ? 'No history saved' : '不写入历史与记忆', icon: 'visibility_off', run: () => setTempChatMode((v) => !v) },
+              { id: 'temp-chat', label: isEn ? (tempChatMode ? 'Exit Temporary Chat' : 'Start Temporary Chat') : (tempChatMode ? '退出临时无痕对话' : '开启临时无痕对话'), sub: isEn ? 'No history saved' : '不写入历史与记忆', icon: 'visibility_off', run: () => toggleTemporaryChat() },
               { id: 'study-mode', label: isEn ? (studyLearnMode ? 'Disable Study & Learn Mode' : 'Enable Study & Learn Mode') : (studyLearnMode ? '关闭苏格拉底学习模式' : '开启苏格拉底学习模式'), sub: isEn ? 'Socratic guided hints' : '分步引导、不直接剧透答案', icon: 'school', run: () => setStudyLearnMode((v) => !v) },
               { id: 'labs', label: isEn ? 'Interactive STEM Labs (12)' : '交互式数理实验室（12 个）', sub: isEn ? 'Instant offline simulations' : '零延迟本地交互仿真', icon: 'science', run: () => setLabLauncherOpen(true) },
               { id: 'custom-instructions', label: isEn ? 'Custom Instructions' : '个性化自定义指令', sub: isEn ? 'Profile & reply style' : '全局背景与回复风格', icon: 'tune', run: () => setCustomInstructionsOpen(true) },
@@ -7003,9 +7205,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   </div>
                   <input
                     type="range"
-                    min={4}
+                    min={0}
                     max={30}
-                    step={2}
+                    step={1}
                     value={historyTurns}
                     onChange={(e) => setHistoryTurns(Number(e.target.value))}
                     className="mt-1 w-full accent-[var(--foreground)]"

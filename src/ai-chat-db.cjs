@@ -71,6 +71,8 @@ function openAiChatDb(dataDir) {
       db.exec("ALTER TABLE ai_conversations ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'");
     }
     const cols = db.prepare('PRAGMA table_info(ai_messages)').all();
+    if (!cols.some((c) => c.name === 'finish_reason')) db.exec("ALTER TABLE ai_messages ADD COLUMN finish_reason TEXT NOT NULL DEFAULT ''");
+    if (!cols.some((c) => c.name === 'context_divider')) db.exec('ALTER TABLE ai_messages ADD COLUMN context_divider INTEGER NOT NULL DEFAULT 0');
     if (!cols.some((c) => c.name === 'status')) {
       db.exec("ALTER TABLE ai_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'complete'");
     }
@@ -98,6 +100,8 @@ function openAiChatDb(dataDir) {
       id: r.id,
       role: r.role === 'user' ? 'user' : 'assistant',
       content: r.content,
+      ...(r.finish_reason ? { finishReason: r.finish_reason } : {}),
+      ...(r.context_divider ? { isContextDivider: true } : {}),
       ...(r.reasoning ? { reasoning: r.reasoning } : {}),
       ...(r.model_name ? { modelName: r.model_name } : {}),
       ...(r.failed ? { failed: true } : {}),
@@ -140,7 +144,11 @@ function openAiChatDb(dataDir) {
         .prepare('SELECT * FROM ai_conversations ORDER BY pinned DESC, updated_at DESC LIMIT ?')
         .all(safeLimit);
     }
-    return rows.map((r) => ({
+    return rows.map((r) => mapConversation(r, includeMessages));
+  }
+
+  function mapConversation(r, includeMessages = true) {
+    return {
       id: r.id,
       title: r.title,
       modelKey: r.model_key,
@@ -150,7 +158,43 @@ function openAiChatDb(dataDir) {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       messages: includeMessages ? getMessages(r.id) : [],
-    }));
+    };
+  }
+
+  function getConversation(id) {
+    const row = db.prepare('SELECT * FROM ai_conversations WHERE id = ?').get(String(id));
+    return row ? mapConversation(row) : null;
+  }
+
+  // The workspace already searches its in-memory chats, including unsaved edits.
+  // Return short excerpts for older chats without loading images or settings.
+  function searchHistory({ query, role, excludeIds, offset } = {}) {
+    const q = String(query || '').trim().slice(0, 160);
+    const filter = role === 'user' || role === 'assistant' ? role : '';
+    const skip = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+    const excluded = Array.isArray(excludeIds) ? excludeIds.filter(id => typeof id === 'string') : [];
+    const rows = db.prepare(`
+      WITH chats AS (
+        SELECT id, title, archived, updated_at FROM ai_conversations
+        WHERE id NOT IN (SELECT value FROM json_each(:excluded))
+      ), matches AS (
+        SELECT c.id, c.title, c.archived, c.updated_at, NULL AS messageId,
+               'title' AS role, '' AS snippet, NULL AS seq
+        FROM chats c
+        WHERE :role = '' AND instr(lower(c.title), lower(:q)) > 0
+        UNION ALL
+        SELECT c.id, c.title, c.archived, c.updated_at, m.id, m.role,
+               substr(m.content, max(1, instr(lower(m.content), lower(:q)) - 36), length(:q) + 112),
+               m.seq
+        FROM chats c JOIN ai_messages m ON m.conversation_id = c.id
+        WHERE :q != '' AND (:role = '' OR m.role = :role)
+          AND instr(lower(m.content), lower(:q)) > 0
+      )
+      SELECT id, title, archived, updated_at AS updatedAt, messageId, role, snippet
+      FROM matches ORDER BY updated_at DESC, id, (messageId IS NULL) DESC, seq DESC, messageId
+      LIMIT 41 OFFSET :skip
+    `).all({ ':q': q, ':role': filter, ':excluded': JSON.stringify(excluded), ':skip': skip });
+    return { hits: rows.slice(0, 40).map(row => ({ ...row, archived: Boolean(row.archived) })), hasMore: rows.length > 40 };
   }
 
   function upsertConversation({ id, title = '新对话', modelKey = '', pinned = false, archived = false, settings, createdAt, updatedAt }) {
@@ -204,8 +248,8 @@ function openAiChatDb(dataDir) {
       ? msg.status
       : (msg.failed ? 'error' : 'complete');
     db.prepare(`
-      INSERT INTO ai_messages (id, conversation_id, seq, role, content, reasoning, model_name, failed, elapsed_ms, chars_per_sec, status, error_message, tool_trace_json, attachments_json, images_json, versions_json, active_version, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO ai_messages (id, conversation_id, seq, role, content, reasoning, model_name, failed, elapsed_ms, chars_per_sec, status, error_message, tool_trace_json, attachments_json, images_json, versions_json, active_version, context_divider, finish_reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         seq = excluded.seq,
         content = excluded.content,
@@ -220,7 +264,9 @@ function openAiChatDb(dataDir) {
         attachments_json = excluded.attachments_json,
         images_json = excluded.images_json,
         versions_json = excluded.versions_json,
-        active_version = excluded.active_version
+        active_version = excluded.active_version,
+        context_divider = excluded.context_divider,
+        finish_reason = excluded.finish_reason
     `).run(
       msgId,
       convId,
@@ -239,6 +285,8 @@ function openAiChatDb(dataDir) {
       JSON.stringify(Array.isArray(msg.images) ? msg.images : []),
       JSON.stringify(Array.isArray(msg.versions) ? msg.versions : []),
       Number.isInteger(msg.activeVersion) ? msg.activeVersion : null,
+      msg.isContextDivider ? 1 : 0,
+      String(msg.finishReason || '').slice(0, 64),
       msg.createdAt || now,
     );
 
@@ -350,9 +398,14 @@ function openAiChatDb(dataDir) {
 
   const api = {
     listConversations,
+    searchHistory,
+    getConversation,
     getMessages,
     upsertConversation,
     upsertMessage,
+    removeDivider(conversationId, messageId) {
+      db.prepare('DELETE FROM ai_messages WHERE conversation_id = ? AND id = ? AND context_divider = 1').run(String(conversationId), String(messageId));
+    },
     replaceConversationMessages,
     deleteConversation,
     exportAllJson,
@@ -421,6 +474,12 @@ function handleAiChatsApi(request, response, url) {
     try {
       const body = await readJsonBody(request);
       const action = String(body.action || 'list');
+      if (action === 'search-history') {
+        return sendJson(response, 200, { result: db.searchHistory(body) });
+      }
+      if (action === 'get-conversation') {
+        return sendJson(response, 200, { result: { conversation: db.getConversation(body.id) } });
+      }
       if (action === 'upsert-conversation') {
         const conv = db.upsertConversation(body.conversation || body);
         return sendJson(response, 200, { result: { conversation: conv, stats: db.getStats() } });
@@ -428,6 +487,10 @@ function handleAiChatsApi(request, response, url) {
       if (action === 'upsert-message') {
         const res = db.upsertMessage(body.conversationId, body.message || {});
         return sendJson(response, 200, { result: res });
+      }
+      if (action === 'remove-divider') {
+        db.removeDivider(body.conversationId, body.messageId);
+        return sendJson(response, 200, { result: { removed: true } });
       }
       if (action === 'replace-messages') {
         const messages = db.replaceConversationMessages(body.conversationId, body.messages || []);

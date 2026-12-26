@@ -2,9 +2,18 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.0`
+- **Current Desktop Version**: `v0.5.1`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.5.1] - 2026-12-26
+
+### Redesign products.html & desktop-products-panel.tsx into horizontal showcase layout
+
+Replaced tall vertical cards with a horizontal product icon ribbon, pill jump bar, and wide 2-column horizontal product rows with 2x2 feature cards.
+
+#### Changed
+- Redesigned products.html and desktop-products-panel.tsx with horizontal icon ribbon and wide 2-column product rows
 
 ## [v0.5.0] - 2026-12-26
 

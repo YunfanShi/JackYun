@@ -2235,6 +2235,7 @@ ${schemaText}
         workingMessages.push({
           role: 'assistant',
           content: reply || null,
+          ...(res?.reasoning ? { reasoning_content: res.reasoning } : {}),
           tool_calls: calls.map((c) => ({
             id: c.id,
             type: 'function',

@@ -1,7 +1,7 @@
 {
   "name": "jackyun-desktop",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "scripts": {
     "fetch:portal": "node scripts/fetch-portal.mjs",
     "adapt:portal": "node scripts/adapt-portal.mjs",

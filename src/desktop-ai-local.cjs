@@ -144,6 +144,14 @@ function normalizeThinkingEffort(effort, enableThinking) {
   return enableThinking === true ? 'medium' : 'off';
 }
 
+function deepSeekOptions(endpoint, effort) {
+  if (endpoint.hostname !== 'api.deepseek.com') return {};
+  return {
+    thinking: { type: effort === 'off' ? 'disabled' : 'enabled' },
+    ...(effort === 'off' ? {} : { reasoning_effort: effort }),
+  };
+}
+
 function readAiProfiles(dataDir) {
   if (!dataDir) return [];
   try {
@@ -1022,6 +1030,7 @@ function streamCloudProfileChat({ profile, messages, temperature, maxTokens, ena
       model: modelName,
       messages: wireMessages,
       temperature,
+      ...deepSeekOptions(endpointUrl, effort),
       ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { max_tokens: Math.min(32768, Math.round(maxTokens)) } : {}),
       ...(isQwenThinkingModel(modelName) ? { enable_thinking: allowThink } : {}),
       ...(supportsEffortParam && allowThink ? { reasoning_effort: effort } : {}),
@@ -1288,6 +1297,7 @@ function chatCloudProfile({ profile, messages, tools = [], temperature = 0.7, ma
       model: modelName,
       messages: wireMessages,
       temperature,
+      ...deepSeekOptions(endpointUrl, effort),
       ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { max_tokens: Math.min(32768, Math.round(maxTokens)) } : {}),
       ...(isQwenThinkingModel(modelName) ? { enable_thinking: allowThink } : {}),
       ...(supportsEffortParam && allowThink ? { reasoning_effort: effort } : {}),
@@ -1843,5 +1853,6 @@ module.exports = {
   isQwenThinkingModel,
   applyThinkingControl,
   normalizeThinkingEffort,
+  deepSeekOptions,
   normalizeVisionCapability,
 };

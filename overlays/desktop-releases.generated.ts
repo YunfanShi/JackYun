@@ -34,11 +34,49 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.5.0";
+export const DESKTOP_CURRENT_VERSION = "0.5.1";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-26";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.1",
+    "date": "2026-12-26",
+    "channel": "stable",
+    "user": {
+      "title": "Products 全端产品页与设置中心「产品与生态」全面重构为横向宽屏展示",
+      "summary": "参考 Google Products 横向视觉语言，将官网 /products.html 与桌面端设置 →「产品与生态」改为顶部全系横向图标导览栏 + 宽屏左右分栏展示卡（左侧产品定位与下载入口，右侧 2×2 核心特性卡片），并同步更新全系 v0.5.x / Companion v2.8.0 / Watch v3.4.0 介绍文案。",
+      "categories": [
+        "Products 展示页",
+        "视觉升级"
+      ],
+      "highlights": [
+        {
+          "label": "Google Products 风格横向图标带 + 宽屏分栏展示",
+          "detail": "告别细长竖排卡片，顶部提供 7 大产品横向图标跳转带与快捷胶囊，每个产品采用宽屏横排双栏布局。"
+        },
+        {
+          "label": "全系产品介绍同步至最新能力",
+          "detail": "完整涵盖 Codex Harness、120fps AI、Edexcel 严格模考看板、Scanner 苹果扫描自动关镜与 3 分钟休眠、Companion v2.8.0 专属 CUE 对话及 Watch v3.4.0。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Redesign products.html & desktop-products-panel.tsx into horizontal showcase layout",
+      "summary": "Replaced tall vertical cards with a horizontal product icon ribbon, pill jump bar, and wide 2-column horizontal product rows with 2x2 feature cards.",
+      "categories": [
+        "Products UI"
+      ],
+      "changes": {
+        "added": [],
+        "changed": [
+          "Redesigned products.html and desktop-products-panel.tsx with horizontal icon ribbon and wide 2-column product rows"
+        ],
+        "fixed": []
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.5.0",
     "date": "2026-12-26",
