@@ -1426,3 +1426,24 @@ html[data-jy-lan-client="1"] [data-portal-content] > header button[title*="新�
 html[data-jy-lan-client="1"] [data-portal-content] > header button[title*="New Window"] {
   display: none !important;
 }
+
+/* Half-screen split-window protection (e.g. 600px–1180px beside Chrome ChatGPT) */
+@media (max-width: 1180px) {
+  #cue-study-title {
+    max-width: 100%;
+    white-space: nowrap;
+  }
+  /* Prevent floating LAN & AI Quick-Ask pills from colliding with bottom CueStudy status bar */
+  body:has(#cue-study-title) button[aria-label*="AI 快问"],
+  body:has(#cue-study-title) button[aria-label*="AI Quick"],
+  body:has(#cue-study-title) [data-lan-pill-root] {
+    opacity: 0.45;
+    transform: scale(0.88);
+    transform-origin: bottom right;
+  }
+  body:has(#cue-study-title) button[aria-label*="AI 快问"]:hover,
+  body:has(#cue-study-title) [data-lan-pill-root]:hover {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
