@@ -2,9 +2,22 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.10`
+- **Current Desktop Version**: `v0.4.11`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.4.11] - 2026-12-26
+
+### Fix cross-artist and version-tag mismatch in lyrics-api.cjs
+
+Added extractVersionTag and lyricsConflictWithVersionTag guards, strict artist matching in fetchFromKugouApi and fetchFromLrclib, and full-title + version-tag scoring in pickBestNeteaseSong.
+
+#### Changed
+- Prioritize full title with version tag (e.g. 英文版/日文版/中文版) and raise NetEase search limit to 10 in searchNeteaseSongId
+
+#### Fixed
+- Reject unrelated-artist candidates in fetchFromKugouApi and fetchFromLrclib when artist is known
+- Reject Japanese kana / Korean hangul lyrics when track explicitly specifies 英文版
 
 ## [v0.4.10] - 2026-12-26
 

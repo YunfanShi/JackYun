@@ -34,11 +34,53 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.4.10";
+export const DESKTOP_CURRENT_VERSION = "0.4.11";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-26";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.4.11",
+    "date": "2026-12-26",
+    "channel": "stable",
+    "user": {
+      "title": "修复灵动岛歌词错配不同歌手/语种版本（如英文版错配日文歌词）",
+      "summary": "修复酷狗/LRCLIB 兜底搜词缺少歌手强校验导致把同名异歌手的日文歌当成目标歌曲的 BUG，并在网易云搜词中新增完整标题与版本标签（英文版/日文版/中文版/伴奏）加权及歌词语种冲突过滤。",
+      "categories": [
+        "灵动岛歌词",
+        "Bug 修复"
+      ],
+      "highlights": [
+        {
+          "label": "酷狗 & LRCLIB 搜词增加严格歌手强校验",
+          "detail": "当已知歌手（如 鸣潮先约电台）时，彻底禁止匹配到完全无关歌手的同名歌曲（例如把英文版 APPETITE 错配成酷狗上的另一首日文歌）。"
+        },
+        {
+          "label": "版本标签精准匹配与语种冲突拦截",
+          "detail": "网易云/酷狗搜词优先检索带版本标签的完整歌名并扩大候选至 10 条，对「英文版 / 日文版 / 中文版 / 伴奏」做正负加权，同时拦截英文版歌曲误返回日文假名歌词。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Fix cross-artist and version-tag mismatch in lyrics-api.cjs",
+      "summary": "Added extractVersionTag and lyricsConflictWithVersionTag guards, strict artist matching in fetchFromKugouApi and fetchFromLrclib, and full-title + version-tag scoring in pickBestNeteaseSong.",
+      "categories": [
+        "Lyrics API",
+        "Bugfix"
+      ],
+      "changes": {
+        "added": [],
+        "changed": [
+          "Prioritize full title with version tag (e.g. 英文版/日文版/中文版) and raise NetEase search limit to 10 in searchNeteaseSongId"
+        ],
+        "fixed": [
+          "Reject unrelated-artist candidates in fetchFromKugouApi and fetchFromLrclib when artist is known",
+          "Reject Japanese kana / Korean hangul lyrics when track explicitly specifies 英文版"
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.4.10",
     "date": "2026-12-26",

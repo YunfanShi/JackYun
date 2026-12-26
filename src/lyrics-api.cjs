@@ -541,11 +541,33 @@ function splitArtistTokens(artist) {
     .filter(Boolean);
 }
 
+function extractVersionTag(title) {
+  const s = String(title || '').toLowerCase();
+  if (/英文版|english\s*ver|eng\.?\s*ver|\(en\)|（en）/.test(s)) return 'en';
+  if (/日文版|日语版|japanese\s*ver|jp\.?\s*ver|\(jp\)|（jp）/.test(s)) return 'ja';
+  if (/中文版|国语版|chinese\s*ver|cn\.?\s*ver|\(cn\)|（cn）/.test(s)) return 'zh';
+  if (/韩文版|韩语版|korean\s*ver|kr\.?\s*ver/.test(s)) return 'ko';
+  if (/伴奏|instrumental|off\s*vocal|inst\./.test(s)) return 'inst';
+  return '';
+}
+
+function lyricsConflictWithVersionTag(lines, wantedVersionTag) {
+  if (!wantedVersionTag || !Array.isArray(lines) || lines.length === 0) return false;
+  const sample = lines.slice(0, 12).map((l) => String(l?.text || '')).join(' ');
+  const kanaCount = (sample.match(/[\u3040-\u30ff]/g) || []).length;
+  const hangulCount = (sample.match(/[\uac00-\ud7af]/g) || []).length;
+  const latinCount = (sample.match(/[a-zA-Z]/g) || []).length;
+  if (wantedVersionTag === 'en' && (kanaCount >= 8 || hangulCount >= 8) && latinCount < 20) return true;
+  if (wantedVersionTag === 'zh' && (kanaCount >= 8 || hangulCount >= 8)) return true;
+  return false;
+}
+
 function pickBestNeteaseSong(songs, title, artist, durationSec) {
   if (!Array.isArray(songs) || songs.length === 0) return '';
   const normTitle = String(title || '').trim().toLowerCase();
   const cleanTitle = stripTitleSubtitle(title).toLowerCase();
   const subTitle = extractTitleSubtitle(title).toLowerCase();
+  const wantedVer = extractVersionTag(title);
   const normArtist = String(artist || '').trim().toLowerCase();
   const artistTokens = splitArtistTokens(normArtist).filter((t) => t.length >= 2);
   let bestId = '';
@@ -559,17 +581,28 @@ function pickBestNeteaseSong(songs, title, artist, durationSec) {
       ...(Array.isArray(song.alia) ? song.alia : []),
       ...(Array.isArray(song.tns) ? song.tns : []),
     ].map((a) => String(a || '').trim().toLowerCase());
+    const exactFullTitle = sName === normTitle;
     const exactTitle =
-      sName === normTitle ||
+      exactFullTitle ||
       (cleanTitle && (sName === cleanTitle || sClean === cleanTitle)) ||
       (subTitle && aliases.some((a) => a === subTitle));
     const partialTitle =
       (normTitle && (sName.includes(normTitle) || normTitle.includes(sName))) ||
       (cleanTitle && (sName.includes(cleanTitle) || cleanTitle.includes(sClean))) ||
       (subTitle && (sName.includes(subTitle) || aliases.some((a) => a.includes(subTitle))));
-    if (exactTitle) score += 60;
+    if (exactFullTitle) score += 85;
+    else if (exactTitle) score += 60;
     else if (partialTitle) score += 30;
     else continue;
+
+    // Version tag matching (e.g. 英文版 vs 日文版 vs 中文版 vs 伴奏)
+    const candVer = extractVersionTag(`${sName} ${aliases.join(' ')}`);
+    if (wantedVer) {
+      if (candVer === wantedVer) score += 55;
+      else if (candVer && candVer !== wantedVer) score -= 75;
+    } else if (candVer === 'inst') {
+      score -= 60;
+    }
 
     const artists = Array.isArray(song.ar) ? song.ar : Array.isArray(song.artists) ? song.artists : [];
     const artistNames = artists.map((a) => String(a?.name || '').toLowerCase()).join(' ');
@@ -618,14 +651,14 @@ async function queryNeteaseSongs(query) {
   const cloud = await fetchJsonWithTimeout(
     'https://music.163.com/api/cloudsearch/pc',
     { ...neteaseHeaders, 'Content-Type': 'application/x-www-form-urlencoded' },
-    { method: 'POST', body: `s=${encodeURIComponent(query)}&type=1&limit=6&offset=0` },
+    { method: 'POST', body: `s=${encodeURIComponent(query)}&type=1&limit=10&offset=0` },
   );
   if (Array.isArray(cloud?.result?.songs) && cloud.result.songs.length > 0) {
     return cloud.result.songs;
   }
   // 2. legacy /api/search/get
   const legacy = await fetchJsonWithTimeout(
-    `https://music.163.com/api/search/get?s=${encodeURIComponent(query)}&type=1&limit=6`,
+    `https://music.163.com/api/search/get?s=${encodeURIComponent(query)}&type=1&limit=10`,
     neteaseHeaders,
   );
   if (Array.isArray(legacy?.result?.songs) && legacy.result.songs.length > 0) {
@@ -633,7 +666,7 @@ async function queryNeteaseSongs(query) {
   }
   // 3. web search endpoint
   const web = await fetchJsonWithTimeout(
-    `https://music.163.com/api/search/get/web?s=${encodeURIComponent(query)}&type=1&limit=6`,
+    `https://music.163.com/api/search/get/web?s=${encodeURIComponent(query)}&type=1&limit=10`,
     neteaseHeaders,
   );
   return Array.isArray(web?.result?.songs) ? web.result.songs : [];
@@ -642,16 +675,17 @@ async function queryNeteaseSongs(query) {
 async function searchNeteaseSongId(title, artist, durationSec = 0) {
   const cleanTitle = stripTitleSubtitle(title);
   const subTitle = extractTitleSubtitle(title);
+  const wantedVer = extractVersionTag(title);
   const firstArtist = splitArtistTokens(artist)[0] || '';
   const queries = Array.from(
     new Set(
       [
+        ...(wantedVer ? [[title, firstArtist].filter(Boolean).join(' ').trim()] : []),
         [cleanTitle, firstArtist].filter(Boolean).join(' ').trim(),
         [title, artist].filter(Boolean).join(' ').trim(),
-        cleanTitle,
         String(title || '').trim(),
-        subTitle ? [subTitle, firstArtist].filter(Boolean).join(' ').trim() : '',
-        subTitle,
+        cleanTitle,
+        subTitle && !wantedVer ? [subTitle, firstArtist].filter(Boolean).join(' ').trim() : '',
       ].filter(Boolean),
     ),
   );
@@ -727,7 +761,9 @@ async function fetchFromLrclib(title, artist, durationSec = 0) {
     ]),
   );
   const normTitle = cleanTitle.toLowerCase();
-  const artistTokens = splitArtistTokens(String(artist || '').toLowerCase()).filter((t) => t.length >= 2);
+  const wantedVer = extractVersionTag(title);
+  const normArtist = String(artist || '').trim().toLowerCase();
+  const artistTokens = splitArtistTokens(normArtist).filter((t) => t.length >= 2);
   let bestItem = null;
   let bestScore = -Infinity;
 
@@ -742,9 +778,14 @@ async function fetchFromLrclib(title, artist, durationSec = 0) {
       let score = hasSynced ? 100 : 20;
       const tName = stripTitleSubtitle(item.trackName || item.name || '').toLowerCase();
       const aName = String(item.artistName || '').trim().toLowerCase();
+      const artistMatched = !normArtist || aName.includes(normArtist) || artistTokens.some((tok) => aName.includes(tok));
       if (tName === normTitle) score += 50;
       else if (tName.includes(normTitle) || normTitle.includes(tName)) score += 20;
-      if (artistTokens.some((tok) => aName.includes(tok))) score += 30;
+      else continue;
+      if (normArtist) {
+        if (artistMatched) score += 35;
+        else continue; // Never return an unrelated artist's lyrics
+      }
       if (durationSec > 0 && Number.isFinite(Number(item.duration)) && Number(item.duration) > 0) {
         const diff = Math.abs(Number(item.duration) - durationSec);
         if (diff <= 3) score += 45;
@@ -759,7 +800,9 @@ async function fetchFromLrclib(title, artist, durationSec = 0) {
     if (bestItem && bestScore >= 120) break;
   }
 
-  return extractLrclibResult(bestItem) || exactParsed || null;
+  const parsed = extractLrclibResult(bestItem) || exactParsed || null;
+  if (parsed && lyricsConflictWithVersionTag(parsed.lines, wantedVer)) return null;
+  return parsed;
 }
 
 function putCache(key, entry) {
@@ -802,30 +845,62 @@ async function fetchFromKugouApi(title, artist = '', durationSec = 0) {
   if (candidates.length === 0) return null;
 
   const normTitle = cleanTitle.toLowerCase();
-  const artistTokens = splitArtistTokens(String(artist || '').toLowerCase()).filter((t) => t.length >= 2);
-  let best = candidates[0];
+  const wantedVer = extractVersionTag(title);
+  const normArtist = String(artist || '').trim().toLowerCase();
+  const artistTokens = splitArtistTokens(normArtist).filter((t) => t.length >= 2);
+  let best = null;
   let bestScore = -Infinity;
-  for (const cand of candidates.slice(0, 6)) {
+  for (const cand of candidates.slice(0, 8)) {
     if (!cand?.id || !cand?.accesskey) continue;
     let score = Number(cand.score) || 0;
-    const sName = stripTitleSubtitle(cand.song || '').toLowerCase();
+    const rawSong = String(cand.song || '').trim().toLowerCase();
+    const sName = stripTitleSubtitle(rawSong).toLowerCase();
     const aName = String(cand.singer || '').trim().toLowerCase();
-    if (sName === normTitle) score += 50;
+    const exactTitle = sName === normTitle || rawSong === String(title || '').trim().toLowerCase();
+    if (exactTitle) score += 50;
     else if (sName.includes(normTitle) || normTitle.includes(sName)) score += 20;
-    if (artistTokens.some((tok) => aName.includes(tok))) score += 30;
+    else continue;
+
+    const artistMatched =
+      !normArtist ||
+      aName.includes(normArtist) ||
+      artistTokens.some((tok) => aName.includes(tok));
+    if (normArtist) {
+      if (artistMatched) score += 45;
+      else score -= 60;
+    }
+
+    const candVer = extractVersionTag(rawSong);
+    if (wantedVer) {
+      if (candVer === wantedVer) score += 50;
+      else if (candVer && candVer !== wantedVer) score -= 75;
+    }
+
+    let durationClose = false;
     if (durationSec > 0 && Number(cand.duration) > 0) {
       const diff = Math.abs(Number(cand.duration) / 1000 - durationSec);
-      if (diff <= 2.5) score += 45;
-      else if (diff <= 6) score += 20;
-      else if (diff > 12) score -= 45;
-      else if (diff > 8) score -= 20;
+      if (diff <= 2.5) {
+        score += 45;
+        durationClose = true;
+      } else if (diff <= 6) {
+        score += 20;
+      } else if (diff > 12) {
+        score -= 45;
+      } else if (diff > 8) {
+        score -= 20;
+      }
+    }
+
+    // Strict artist gate: NEVER return an unrelated artist's song (e.g. a Japanese "Appetite" when playing 鸣潮先约电台)
+    if (normArtist && !artistMatched && !(exactTitle && durationClose && !wantedVer)) {
+      continue;
     }
     if (score > bestScore) {
       bestScore = score;
       best = cand;
     }
   }
-  if (!best?.id || !best?.accesskey) return null;
+  if (!best?.id || !best?.accesskey || bestScore < 45) return null;
 
   const dlUrl = `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(best.id)}&accesskey=${encodeURIComponent(best.accesskey)}&fmt=lrc&charset=utf8`;
   const dlRes = await fetchJsonWithTimeout(dlUrl, { Referer: 'https://www.kugou.com/' });
@@ -834,6 +909,7 @@ async function fetchFromKugouApi(title, artist = '', durationSec = 0) {
     const lrcText = Buffer.from(dlRes.content, 'base64').toString('utf8');
     const lines = parseLrc(lrcText);
     if (lines.length === 0) return null;
+    if (lyricsConflictWithVersionTag(lines, wantedVer)) return null;
     return { provider: 'kugou', synced: true, lines };
   } catch {
     return null;
