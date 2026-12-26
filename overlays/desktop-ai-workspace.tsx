@@ -3430,22 +3430,22 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       return (
                         <details
                           key={idx}
-                          className={`rounded-xl border px-3 py-2 text-xs ${
+                          className={`rounded-xl px-3 py-2 text-xs ${
                             isRejected
-                              ? 'border-[var(--card-border)] bg-[var(--card)]'
+                              ? 'bg-[var(--foreground)]/[0.04]'
                               : isError
-                                ? 'border-rose-500/30 bg-rose-500/[0.06]'
-                                : 'border-emerald-500/30 bg-emerald-500/[0.06]'
+                                ? 'bg-rose-500/[0.09]'
+                                : 'bg-emerald-500/[0.08]'
                           }`}
                         >
-                          <summary className={`cursor-pointer font-medium ${isRejected ? 'text-[var(--muted-foreground)]' : isError ? 'text-rose-500' : 'text-emerald-500'}`}>
+                          <summary className={`cursor-pointer font-medium ${isRejected ? 'text-[var(--muted-foreground)]' : isError ? 'text-rose-400' : 'text-emerald-400'}`}>
                             {isRejected
-                              ? (isEn ? `⏹ Cancelled: ${t.call.name}` : `⏹ 已取消操作：${t.call.name}`)
+                              ? (isEn ? `Cancelled · ${t.call.name}` : `已取消操作 · ${t.call.name}`)
                               : isError
-                                ? (isEn ? `⚠️ Tool failed: ${t.call.name}` : `⚠️ 工具执行失败：${t.call.name}`)
-                                : (isEn ? `🔧 Tool called: ${t.call.name} ${t.output?.durationMs !== undefined ? `(${t.output.durationMs}ms)` : ''}` : `🔧 已调用插件工具：${t.call.name} ${t.output?.durationMs !== undefined ? `(${t.output.durationMs}ms)` : ''}`)}
+                                ? (isEn ? `Failed · ${t.call.name}` : `工具执行失败 · ${t.call.name}`)
+                                : (isEn ? `Tool · ${t.call.name} ${t.output?.durationMs !== undefined ? `(${t.output.durationMs}ms)` : ''}` : `已调用工具 · ${t.call.name} ${t.output?.durationMs !== undefined ? `(${t.output.durationMs}ms)` : ''}`)}
                           </summary>
-                          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-[var(--muted-foreground)]">
+                          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap rounded-lg bg-black/20 p-2 font-mono text-[11px] text-[var(--muted-foreground)]">
                             {JSON.stringify({ args: t.call.args, result: t.output?.result ?? t.output?.error ?? (isRejected ? 'cancelled_by_user' : null) }, null, 2)}
                           </pre>
                         </details>
@@ -3455,15 +3455,15 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 )}
                 {(m.status === 'interrupted' || m.status === 'stopped') && (
                   <div className="mb-2 space-y-1">
-                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-500">
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-1 text-[11px] text-amber-400">
                       <span>
                         {m.status === 'interrupted'
-                          ? (isEn ? '⚠️ Generation interrupted (partial output preserved)' : '⚠️ 生成中断（已完整保留已生成内容）')
-                          : (isEn ? '⏹ Stopped by user (partial output preserved)' : '⏹ 已手动停止生成（已保留当前内容）')}
+                          ? (isEn ? 'Generation interrupted (partial output preserved)' : '生成中断（已完整保留已生成内容）')
+                          : (isEn ? 'Stopped by user (partial output preserved)' : '已手动停止生成（已保留当前内容）')}
                       </span>
                     </div>
                     {m.errorMessage && (
-                      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-500">
+                      <div className="rounded-xl bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-400">
                         {isEn ? `Reason: ${m.errorMessage}` : `中断原因：${m.errorMessage}`}
                       </div>
                     )}
@@ -3478,12 +3478,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   />
                 )}
                 {m.content ? (
-                  <div className={m.failed ? 'rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-500' : 'text-sm leading-7'}>
+                  <div className={m.failed ? 'rounded-xl bg-rose-500/12 p-3 text-xs text-rose-400' : 'text-sm leading-7'}>
                     {m.failed ? m.content : <DesktopMarkdownRenderer content={m.content} streaming={m.status === 'streaming'} />}
                     {Array.isArray(m.ragCitations) && m.ragCitations.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--card-border)]/60 pt-2">
-                        <span className="text-[10px] font-semibold text-emerald-500">
-                          📚 {isEn ? 'RAG Sources' : '知识库引用'}:
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
+                        <span className="text-[10px] font-semibold text-emerald-400">
+                          {isEn ? 'RAG Sources' : '知识库引用'}:
                         </span>
                         {m.ragCitations.map((cit, cIdx) => (
                           <button

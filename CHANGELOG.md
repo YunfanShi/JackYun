@@ -2,9 +2,25 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.8`
+- **Current Desktop Version**: `v0.4.9`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.4.9] - 2026-12-26
+
+### AI Quick-Ask borderless Obsidian Glass redesign, Companion v2.8.0 pinned thread manager & DesktopExamBoard
+
+Redesigned desktop-ai-everywhere.tsx and desktop-ai-workspace.tsx; added jy_cue_pinned_chat_v1 thread binding/renaming in chatgpt-study-cockpit.js and background.js; created overlays/desktop-exam-board.tsx and integrated Edexcel mode into desktop-practice-timer-frame.tsx.
+
+#### Added
+- Dedicated CUE ChatGPT thread manager in Companion v2.8.0 (jy_cue_pinned_chat_v1) with conversation ID binding, inline rename, jump-back, and auto-routing in background.js
+- Edexcel-style multi-subject Exam Hall Board mode (overlays/desktop-exam-board.tsx) in /practice-timer with giant wall clock, fullscreen, and Obsidian/Whiteboard toggle
+
+#### Changed
+- Redesigned AI Quick-Ask (desktop-ai-everywhere.tsx) & AI Workspace (desktop-ai-workspace.tsx) with borderless Obsidian Glass surfaces, hover Copy/Regenerate actions, and softened tool/thinking cards
+
+#### Fixed
+- Repositioned ChatGPT Companion selection toolbar below selected text so it never covers ChatGPT's native Ask ChatGPT popup
 
 ## [v0.4.8] - 2026-12-26
 

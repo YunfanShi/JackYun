@@ -57,6 +57,7 @@ for (const [overlayFile, target] of [
   ['desktop-cue-image-backup.tsx', 'src/components/settings/desktop-cue-image-backup.tsx'],
   ['desktop-practice-timer.js', 'public/practice-timer.js'],
   ['desktop-practice-timer-frame.tsx', 'src/components/modules/schedule/practice-timer-frame.tsx'],
+  ['desktop-exam-board.tsx', 'src/components/modules/schedule/desktop-exam-board.tsx'],
   ['desktop-exam-timer.tsx', 'src/components/modules/schedule/desktop-exam-timer.tsx'],
   ['desktop-cue-images.tsx', 'src/components/modules/schedule/desktop-cue-images.tsx'],
   ['desktop-schedule-sql-bridge.ts', 'src/components/modules/schedule/desktop-schedule-sql-bridge.ts'],

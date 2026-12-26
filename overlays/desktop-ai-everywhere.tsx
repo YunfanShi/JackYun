@@ -1882,20 +1882,20 @@ export default function DesktopAiEverywhere({
       const thinkTokens = m.thinking ? Math.max(1, Math.round(thinkCjkLen * 1.2 + Math.max(0, m.thinking.length - thinkCjkLen) / 3.8)) : 0;
       const isThinkOpen = Boolean(expandedThinkIds[m.id] ?? (m.status === 'streaming' && !m.content));
       return (
-        <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+        <div key={m.id} className={`group flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
           <div
-            className={`max-w-[92%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
+            className={
               m.role === 'user'
-                ? 'bg-[var(--foreground)] text-[var(--background)]'
-                : 'border border-[var(--card-border)]/70 bg-[var(--foreground)]/[0.05] text-[var(--foreground)] backdrop-blur-md'
-            }`}
+                ? 'max-w-[88%] rounded-[18px] bg-indigo-500/24 px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--foreground)]'
+                : 'w-full max-w-[98%] px-1 py-1 text-[12.5px] leading-relaxed text-[var(--foreground)]'
+            }
           >
             {m.role === 'assistant' && m.thinking && (
-              <div className="mb-1.5 overflow-hidden rounded-lg border border-[var(--card-border)]/70 bg-black/[0.03] dark:bg-white/[0.03]">
+              <div className="mb-2 overflow-hidden rounded-xl bg-[var(--foreground)]/[0.045]">
                 <button
                   type="button"
                   onClick={() => setExpandedThinkIds((p) => ({ ...p, [m.id]: !(p[m.id] ?? (m.status === 'streaming' && !m.content)) }))}
-                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
                   <span>
                     {m.status === 'streaming' && !m.content ? (isEn ? 'Thinking deeply…' : '正在深度思考…') : (isEn ? 'Reasoning' : '深度思考过程')}
@@ -1908,7 +1908,7 @@ export default function DesktopAiEverywhere({
                     ref={(el) => {
                       if (el && m.status === 'streaming' && !m.content) el.scrollTop = el.scrollHeight;
                     }}
-                    className="min-h-[44px] max-h-36 overflow-y-auto whitespace-pre-wrap border-t border-[var(--card-border)]/50 px-2.5 py-2 font-sans text-[11px] leading-5 text-[var(--muted-foreground)]"
+                    className="min-h-[44px] max-h-36 overflow-y-auto whitespace-pre-wrap border-t border-white/[0.06] px-3 py-2 font-sans text-[11px] leading-5 text-[var(--muted-foreground)]"
                   >
                     {m.thinking}
                   </pre>
@@ -1916,8 +1916,8 @@ export default function DesktopAiEverywhere({
               </div>
             )}
             {m.role === 'assistant' && m.agentStatus && m.status === 'streaming' && (
-              <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+              <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                 <span>{m.agentStatus}</span>
               </div>
             )}
@@ -1937,12 +1937,12 @@ export default function DesktopAiEverywhere({
                   return (
                     <div
                       key={approveKey}
-                      className={`rounded-lg border px-2 py-1.5 text-[10px] ${
+                      className={`rounded-xl px-2.5 py-2 text-[10.5px] ${
                         isPending
-                          ? 'border-amber-500/40 bg-amber-500/10'
+                          ? 'bg-amber-500/14'
                           : isError || isRejected
-                            ? 'border-rose-500/30 bg-rose-500/[0.06]'
-                            : 'border-[var(--card-border)] bg-black/[0.025] dark:bg-white/[0.03]'
+                            ? 'bg-rose-500/10'
+                            : 'bg-[var(--foreground)]/[0.045]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -2047,44 +2047,60 @@ export default function DesktopAiEverywhere({
             )}
           </div>
           {m.role === 'assistant' && m.status !== 'streaming' && m.content && (
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-1">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-1 opacity-75 transition-opacity group-hover:opacity-100">
               <button
                 type="button"
                 onClick={() => {
                   void navigator.clipboard.writeText(m.content);
                   showToast(isEn ? 'Copied reply' : '已复制回答');
                 }}
-                className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-black/5 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
               >
+                <span className="material-icons-round text-[12px]">content_copy</span>
                 {isEn ? 'Copy' : '复制'}
               </button>
               <button
                 type="button"
+                disabled={streaming}
+                onClick={() => {
+                  const idx = messages.findIndex((item) => item.id === m.id);
+                  const prevUser = idx > 0 ? [...messages.slice(0, idx)].reverse().find((item) => item.role === 'user') : null;
+                  if (prevUser?.content) {
+                    void msgActionsRef.current.sendMessage(prevUser.content);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] disabled:opacity-40"
+              >
+                <span className="material-icons-round text-[12px]">refresh</span>
+                {isEn ? 'Regenerate' : '重新生成'}
+              </button>
+              <button
+                type="button"
                 onClick={() => msgActionsRef.current.openInlineCueSave(m.content)}
-                className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--brand)] hover:bg-blue-500/10"
+                className="rounded-full px-2 py-0.5 text-[10px] text-indigo-400 transition-colors hover:bg-indigo-500/12"
               >
                 {isEn ? 'Save CUE' : '存为 CUE 卡'}
               </button>
               <button
                 type="button"
                 onClick={() => void msgActionsRef.current.saveTaskInline(m.content)}
-                className="rounded-md px-1.5 py-0.5 text-[10px] text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                className="rounded-full px-2 py-0.5 text-[10px] text-emerald-500 transition-colors hover:bg-emerald-500/12 dark:text-emerald-400"
               >
-                {isEn ? 'Add Task' : '加入今日任务'}
+                {isEn ? 'Add Task' : '加入任务'}
               </button>
               <button
                 type="button"
                 onClick={() => void msgActionsRef.current.saveNoteInline(m.content)}
-                className="rounded-md px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-black/5 hover:text-[var(--foreground)] dark:hover:bg-white/10"
+                className="rounded-full px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
               >
-                {isEn ? 'Save Note' : '存入笔记'}
+                {isEn ? 'Save Note' : '存笔记'}
               </button>
             </div>
           )}
         </div>
       );
     });
-  }, [messages, quickChips, isEn, expandedThinkIds, approvingToolKey, showToast]);
+  }, [messages, quickChips, isEn, expandedThinkIds, approvingToolKey, showToast, streaming]);
 
   if (isOnAiPage) return null;
 
@@ -2101,7 +2117,7 @@ export default function DesktopAiEverywhere({
       className={
         embedded
           ? 'flex h-[100dvh] w-full flex-col bg-[var(--background)] text-[var(--foreground)]'
-          : `${open ? 'jy-ai-quick-panel' : 'jy-ai-exit'} fixed z-[220] flex h-[min(600px,calc(100dvh-104px))] w-[min(430px,calc(100vw-24px))] flex-col overflow-hidden rounded-[26px] border border-[var(--card-border-hover)] text-[var(--foreground)] shadow-[0_32px_90px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)]`
+          : `${open ? 'jy-ai-quick-panel' : 'jy-ai-exit'} fixed z-[220] flex h-[min(620px,calc(100dvh-104px))] w-[min(436px,calc(100vw-24px))] flex-col overflow-hidden rounded-[26px] border border-white/[0.10] text-[var(--foreground)] shadow-[0_32px_90px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.10)]`
       }
       style={
         embedded
@@ -2109,7 +2125,7 @@ export default function DesktopAiEverywhere({
           : {
               right: pos.right,
               bottom: pos.bottom,
-              backgroundColor: 'color-mix(in srgb, var(--card) 76%, transparent)',
+              backgroundColor: 'color-mix(in srgb, var(--card) 84%, transparent)',
               backdropFilter: 'blur(48px) saturate(185%)',
               WebkitBackdropFilter: 'blur(48px) saturate(185%)',
             }
@@ -2120,10 +2136,10 @@ export default function DesktopAiEverywhere({
         onPointerDown={onHeaderPointerDown}
         onPointerMove={onHeaderPointerMove}
         onPointerUp={onHeaderPointerUp}
-        className={`flex items-center justify-between gap-2 border-b border-[var(--card-border)]/70 bg-transparent px-4 py-3 ${embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}
+        className={`flex items-center justify-between gap-2 border-b border-white/[0.06] bg-transparent px-4 py-3 ${embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}
       >
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/10 text-[var(--foreground)] backdrop-blur-md">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-indigo-500/20 text-indigo-300">
             <span className="material-icons-round text-[15px]">auto_awesome</span>
           </span>
           <div className="min-w-0">
@@ -2197,12 +2213,12 @@ export default function DesktopAiEverywhere({
       </div>
 
       {/* Sleek Frosted Control Pill Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)]/50 bg-transparent px-3.5 py-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.06] bg-transparent px-3.5 py-2 text-[11px]">
         <select
           aria-label={isEn ? 'Select AI model' : '选择本地或云端模型'}
           value={activeModel?.modelSpec || selectedModelKey}
           onChange={(e) => handleSelectModel(e.target.value)}
-          className="max-w-[168px] truncate rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.06] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] outline-none backdrop-blur-md"
+          className="max-w-[168px] truncate rounded-full bg-[var(--foreground)]/[0.07] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] outline-none backdrop-blur-md transition-colors hover:bg-[var(--foreground)]/[0.11]"
         >
           {models.length === 0 && <option value="">无可用模型</option>}
           {localModels.length > 0 && (
@@ -2252,13 +2268,13 @@ export default function DesktopAiEverywhere({
                 type="button"
                 onClick={() => setAgentMode((v) => !v)}
                 title={agentMode ? (isEn ? 'Agent Mode ON: AI can call tasks, notes, timetable, CUE & plugins' : 'Agent 模式已开启：可直接调用任务、笔记、课表、CUE 卡与插件工具') : (isEn ? 'Switch to Agent Mode' : '点击开启 Agent 工具调用模式')}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-colors ${
                   agentMode
-                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : 'border-[var(--card-border)] bg-[var(--foreground)]/[0.04] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                 }`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${agentMode ? 'bg-emerald-500' : 'bg-[var(--muted-foreground)]/50'}`} />
+                <span className={`h-1.5 w-1.5 rounded-full ${agentMode ? 'bg-emerald-400' : 'bg-[var(--muted-foreground)]/50'}`} />
                 {agentMode ? 'Agent' : (isEn ? 'Chat' : '普通')}
               </button>
               {agentMode && (
@@ -2278,12 +2294,12 @@ export default function DesktopAiEverywhere({
                           ? (isEn ? 'Auto: Read data automatically; ask approval before writes or commands' : 'Auto：可读数据，写入修改与执行命令前需你授权（点击切换）')
                           : (isEn ? 'Turbo: Run reads, writes, and commands automatically without prompts' : 'Turbo：读取、写入与命令全部自动执行，不弹窗打断（点击切换）')
                     }
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
                       permissionMode === 'review'
-                        ? 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                        ? 'bg-amber-500/16 text-amber-700 dark:text-amber-300'
                         : permissionMode === 'auto'
-                          ? 'border-[var(--card-border)] bg-[var(--foreground)]/[0.06] text-[var(--foreground)]'
-                          : 'border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300'
+                          ? 'bg-[var(--foreground)]/[0.08] text-[var(--foreground)]'
+                          : 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
                     }`}
                   >
                     {permissionMode === 'review'
@@ -2296,10 +2312,10 @@ export default function DesktopAiEverywhere({
                     type="button"
                     onClick={() => setAllowWebSearch((v) => !v)}
                     title={allowWebSearch ? (isEn ? 'Web search enabled for Agent' : 'Agent 联网搜索已开启') : (isEn ? 'Allow Agent web search' : '允许 Agent 联网搜索')}
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
                       allowWebSearch
-                        ? 'border-blue-500/35 bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                        : 'border-[var(--card-border)] bg-[var(--foreground)]/[0.04] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        ? 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                        : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                     }`}
                   >
                     {isEn ? 'Web' : '联网'}
@@ -2312,7 +2328,7 @@ export default function DesktopAiEverywhere({
             type="button"
             disabled={loadingModels}
             onClick={() => void loadModels()}
-            className="rounded-full border border-[var(--card-border)] bg-[var(--foreground)]/[0.04] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-50"
+            className="rounded-full bg-[var(--foreground)]/[0.06] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)] disabled:opacity-50"
           >
             {isEn ? 'Rescan' : '重扫'}
           </button>
@@ -2323,7 +2339,7 @@ export default function DesktopAiEverywhere({
               setNotePickerOpen(next);
               if (next) void loadVaultNotes();
             }}
-            className="rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.04] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            className="rounded-full bg-[var(--foreground)]/[0.06] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]"
             title={isEn ? 'Attach a note from local Notes Vault' : '引用本地笔记库中的笔记作为上下文'}
           >
             {isEn ? 'Notes' : '引用笔记'}
@@ -2356,7 +2372,7 @@ export default function DesktopAiEverywhere({
             </div>
           )}
         </div>
-        <div className="flex items-center gap-0.5 rounded-full border border-[var(--card-border)]/80 bg-[var(--foreground)]/[0.05] p-0.5">
+        <div className="flex items-center gap-0.5 rounded-full bg-[var(--foreground)]/[0.06] p-0.5">
           {([
             ['off', '不思考'],
             ['low', '轻'],
@@ -2367,9 +2383,9 @@ export default function DesktopAiEverywhere({
               key={val}
               type="button"
               onClick={() => setThinkingEffort(val)}
-              className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-all ${
                 thinkingEffort === val
-                  ? 'bg-[var(--foreground)] text-[var(--background)]'
+                  ? 'bg-indigo-500 text-white shadow-sm'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
               }`}
             >
@@ -2395,7 +2411,7 @@ export default function DesktopAiEverywhere({
 
       {/* Context Pill */}
       {contextText && (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)]/50 bg-[var(--foreground)]/[0.03] px-3.5 py-1.5 text-[11px]">
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.05] bg-[var(--foreground)]/[0.025] px-3.5 py-1.5 text-[11px]">
           <label className="flex min-w-0 cursor-pointer items-center gap-1.5">
             <input
               type="checkbox"
@@ -2526,7 +2542,7 @@ export default function DesktopAiEverywhere({
       </div>
 
       {streaming && (
-        <div className="border-t border-[var(--card-border)]/50 bg-transparent px-3 pt-2">
+        <div className="bg-transparent px-3 pt-1.5">
           <AiProgressBar
             active={streaming}
             stepIndex={quickAiStage}
@@ -2561,7 +2577,7 @@ export default function DesktopAiEverywhere({
 
       {/* Floating Glass Capsule Composer */}
       <div
-        className="border-t border-[var(--card-border)]/60 bg-transparent p-3"
+        className="border-t border-white/[0.06] bg-transparent p-3"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -2636,7 +2652,7 @@ export default function DesktopAiEverywhere({
             </div>
           </div>
         )}
-        <div className="rounded-[22px] border border-[var(--card-border-hover)] bg-[var(--foreground)]/[0.045] p-2 backdrop-blur-xl transition-colors focus-within:border-[var(--foreground)]/30">
+        <div className="rounded-[22px] bg-[var(--foreground)]/[0.06] p-2 backdrop-blur-xl transition-colors focus-within:bg-[var(--foreground)]/[0.095]">
           <input
             ref={imageInputRef}
             type="file"

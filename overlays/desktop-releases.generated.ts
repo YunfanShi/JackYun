@@ -34,11 +34,62 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.4.8";
+export const DESKTOP_CURRENT_VERSION = "0.4.9";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-26";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.4.9",
+    "date": "2026-12-26",
+    "channel": "stable",
+    "user": {
+      "title": "AI 快问/聊天室 Obsidian Glass 全面重塑、Companion v2.8.0 专属 CUE 对话管理与 Edexcel 全科考试看板",
+      "summary": "本次更新彻底移除 AI 悬浮快问与聊天工作台中的刺眼白框，升级为无边框 Obsidian Glass 质感并新增一键重新生成与悬浮操作条；Companion v2.8.0 新增专属 CUE 对话绑定（按 ID 锁定并支持自定义重命名，自动回到同一线程不丢上下文）；练习计时器新增全科 Edexcel 考试看板模式，支持多科并行仅显示科目名、开始/结束时间与实时时钟。",
+      "categories": [
+        "AI 体验升级",
+        "Companion v2.8.0",
+        "Edexcel 考试看板",
+        "Obsidian Glass"
+      ],
+      "highlights": [
+        {
+          "label": "AI 快问 & 聊天工作台全面焕新",
+          "detail": "彻底清除刺眼白色线框，统一为无边框流体毛玻璃层级（用户胶囊、通栏纯净助手正文、柔化工具调用与思考过程胶囊），新增悬停复制与一键重新生成，保持 64ms 合并节流流畅流式输出。"
+        },
+        {
+          "label": "Companion v2.8.0 专属 CUE 对话管理（ID 绑定 + 重命名）",
+          "detail": "ChatGPT 右侧 CUE 面板新增「专属 CUE 对话」管理条，自动记录并锁定 `/c/<id>` 线程，支持自定义重命名、一键跳回专属对话、改绑或解绑；从桌面端派发新批次时自动优先聚焦/跳转回该专属线程，彻底避免上下文分散。"
+        },
+        {
+          "label": "练习计时器新增「全科考试看板 (Edexcel)」",
+          "detail": "一键切换单卷练习计时与全科考试看板，支持同时排布多门科目，仅展示超大实时时钟、科目名称、开始时间与结束时间（无压迫倒计时），内置 45m–2h30 快捷时长预设、考场全屏与 Obsidian 深色 / 经典考场白板切换。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "AI Quick-Ask borderless Obsidian Glass redesign, Companion v2.8.0 pinned thread manager & DesktopExamBoard",
+      "summary": "Redesigned desktop-ai-everywhere.tsx and desktop-ai-workspace.tsx; added jy_cue_pinned_chat_v1 thread binding/renaming in chatgpt-study-cockpit.js and background.js; created overlays/desktop-exam-board.tsx and integrated Edexcel mode into desktop-practice-timer-frame.tsx.",
+      "categories": [
+        "AI UI",
+        "Companion v2.8.0",
+        "Exam Board"
+      ],
+      "changes": {
+        "added": [
+          "Dedicated CUE ChatGPT thread manager in Companion v2.8.0 (jy_cue_pinned_chat_v1) with conversation ID binding, inline rename, jump-back, and auto-routing in background.js",
+          "Edexcel-style multi-subject Exam Hall Board mode (overlays/desktop-exam-board.tsx) in /practice-timer with giant wall clock, fullscreen, and Obsidian/Whiteboard toggle"
+        ],
+        "changed": [
+          "Redesigned AI Quick-Ask (desktop-ai-everywhere.tsx) & AI Workspace (desktop-ai-workspace.tsx) with borderless Obsidian Glass surfaces, hover Copy/Regenerate actions, and softened tool/thinking cards"
+        ],
+        "fixed": [
+          "Repositioned ChatGPT Companion selection toolbar below selected text so it never covers ChatGPT's native Ask ChatGPT popup"
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.4.8",
     "date": "2026-12-26",

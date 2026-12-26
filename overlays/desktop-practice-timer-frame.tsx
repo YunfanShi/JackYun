@@ -10,10 +10,25 @@ import { CLOUD_STATE_APPLIED_EVENT } from '@/lib/local-workspace';
 import type { ScheduleControlState } from '@/lib/learning/schedule-control';
 import logger from '@/lib/logger';
 import { errorDetails } from '@/lib/diagnostic-events';
+import DesktopExamBoard from './desktop-exam-board';
 
 export default function PracticeTimerFrame() {
   const ref = useRef<HTMLIFrameElement>(null);
   const [focused, setFocused] = useState(false);
+  const [mode, setMode] = useState<'practice' | 'exam-board'>(() => {
+    if (typeof window === 'undefined') return 'practice';
+    try {
+      const q = new URLSearchParams(window.location.search).get('mode');
+      if (q === 'exam-board' || q === 'edexcel') return 'exam-board';
+      return window.localStorage.getItem('jackyun_practice_timer_mode_v1') === 'exam-board' ? 'exam-board' : 'practice';
+    } catch {
+      return 'practice';
+    }
+  });
+  const switchMode = (next: 'practice' | 'exam-board') => {
+    setMode(next);
+    try { window.localStorage.setItem('jackyun_practice_timer_mode_v1', next); } catch {}
+  };
   useEffect(() => {
     if (!focused) {
       delete document.documentElement.dataset.practiceFocus;
@@ -213,24 +228,63 @@ export default function PracticeTimerFrame() {
     return () => { window.removeEventListener('message',handler);window.removeEventListener(CLOUD_STATE_APPLIED_EVENT,refresh);window.removeEventListener('storage',refresh); };
   }, []);
   return (
-    <iframe
-      ref={ref}
-      src="/PracticeTimer.html"
-      title="练习计时器"
-      data-practice-focused={focused ? 'true' : 'false'}
-      allow="fullscreen"
-      allowFullScreen
-      onLoad={() => {
-        const theme = document.documentElement.dataset.theme;
-        if (theme === 'light' || theme === 'gray' || theme === 'dark') {
-          try {
-            ref.current?.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, location.origin);
-          } catch {}
-        }
-      }}
-      className={focused ? 'block h-dvh w-screen border-0 rounded-none bg-[var(--background)]' : 'h-[calc(100dvh-5.5rem)] min-h-[640px] w-full rounded-2xl border-0 bg-transparent'}
-      style={{ background: focused ? undefined : 'transparent' }}
-      sandbox="allow-scripts allow-same-origin allow-downloads allow-top-navigation-by-user-activation"
-    />
+    <div className={focused ? 'h-dvh w-screen' : 'flex flex-col gap-3'}>
+      {!focused && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="inline-flex items-center gap-1 rounded-full bg-[var(--foreground)]/[0.06] p-1">
+            <button
+              type="button"
+              onClick={() => switchMode('practice')}
+              className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
+                mode === 'practice'
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              单卷练习计时
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('exam-board')}
+              className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
+                mode === 'exam-board'
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              全科考试看板 (Edexcel)
+            </button>
+          </div>
+          <span className="text-[11px] text-[var(--muted-foreground)]">
+            {mode === 'exam-board'
+              ? '多科并行 · 仅展示科目名称、开始/结束时间与当前时钟'
+              : '支持分题计时、暂停与训练复盘'}
+          </span>
+        </div>
+      )}
+      {mode === 'exam-board' && !focused ? (
+        <DesktopExamBoard />
+      ) : (
+        <iframe
+          ref={ref}
+          src="/PracticeTimer.html"
+          title="练习计时器"
+          data-practice-focused={focused ? 'true' : 'false'}
+          allow="fullscreen"
+          allowFullScreen
+          onLoad={() => {
+            const theme = document.documentElement.dataset.theme;
+            if (theme === 'light' || theme === 'gray' || theme === 'dark') {
+              try {
+                ref.current?.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, location.origin);
+              } catch {}
+            }
+          }}
+          className={focused ? 'block h-dvh w-screen border-0 rounded-none bg-[var(--background)]' : 'h-[calc(100dvh-8.5rem)] min-h-[620px] w-full rounded-2xl border-0 bg-transparent'}
+          style={{ background: focused ? undefined : 'transparent' }}
+          sandbox="allow-scripts allow-same-origin allow-downloads allow-top-navigation-by-user-activation"
+        />
+      )}
+    </div>
   );
 }
