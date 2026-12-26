@@ -8,7 +8,7 @@ import { workspaceStorage } from '@/lib/sync/repository';
 import { readAiStream } from '@/lib/ai-stream';
 import DesktopMarkdownRenderer from './desktop-markdown-renderer';
 import { formatCustomInstructionsPrompt, loadCustomInstructions } from './desktop-ai-openai-parity';
-import { AiProgressBar, useSmoothAiProgress } from '@/components/ui/ai-progress-bar';
+import { useSmoothAiProgress } from '@/components/ui/ai-progress-bar';
 import { useDesktopLiveActivity } from '@/lib/desktop-live-activities';
 import { getSavedBuiltinWhisperModel, transcribeWithBuiltinWhisper } from '@/lib/learning/local-whisper-stt';
 import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
@@ -847,6 +847,7 @@ export default function DesktopAiEverywhere({
         '当用户询问本软件功能、入口或使用方法（例如「怎么打开 LAN」「费曼复习怎么用」「任务怎么合并」等）时，务必优先依据下方【JackYun Desktop 帮助中心参考】直接给出精确的菜单路径与操作步骤，不要把它当成泛泛的外部网络/系统概念来拒绝回答。',
         '当用户要求交互式可视化、物理模拟或动态函数图像时，可直接输出 ```jackyun-viz JSON（支持 malus_law / doppler_effect / wave_superposition / function_transform / projectile_motion / derivative_tangent / generic_formula）或深色主题 ```interactive HTML+SVG+JS 代码块，前端会在对话中原地自动渲染。',
         '务必严格围绕用户最新一次引用或提问的内容作答，不要沿用或重复无关的历史主题。',
+        '调用工具获取数据后，请直接用简洁自然的语言总结结果，严禁把工具返回的原始 JSON、字段名或代码块直接展示给用户（除非用户明确要求看原始代码/JSON）。',
         helpKnowledgeBlock ? `\n${helpKnowledgeBlock}` : '',
         formatCustomInstructionsPrompt(loadCustomInstructions(), isEn),
         effectiveCtxText ? `\n【当前学习/选区上下文（${effectiveCtxLabel || '页面内容'}）】\n${effectiveCtxText.slice(0, 3000)}` : '',
@@ -1886,7 +1887,7 @@ export default function DesktopAiEverywhere({
           <div
             className={
               m.role === 'user'
-                ? 'max-w-[88%] rounded-[18px] bg-indigo-500/24 px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--foreground)]'
+                ? 'max-w-[88%] rounded-[18px] bg-indigo-500/25 px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--foreground)]'
                 : 'w-full max-w-[98%] px-1 py-1 text-[12.5px] leading-relaxed text-[var(--foreground)]'
             }
           >
@@ -1977,7 +1978,7 @@ export default function DesktopAiEverywhere({
                           {String(tr.output.summary)}
                         </div>
                       )}
-                      {argPreview && !(tr.output?.summary && isPending) && (
+                      {argPreview && isPending && !tr.output?.summary && (
                         <div className="mt-0.5 truncate font-mono text-[9.5px] text-[var(--muted-foreground)]">
                           {argPreview}
                         </div>
@@ -2039,9 +2040,9 @@ export default function DesktopAiEverywhere({
               <div className="max-w-none break-words">
                 <DesktopMarkdownRenderer content={m.content} streaming={m.status === 'streaming'} />
               </div>
-            ) : (
+            ) : m.role === 'assistant' && m.status === 'streaming' && m.agentStatus ? null : (
               <div className="whitespace-pre-wrap break-words">
-                {m.content || (m.status === 'streaming' ? (m.agentStatus || (isEn ? 'Thinking / generating…' : '思考/生成中…')) : '')}
+                {m.content || (m.status === 'streaming' ? (isEn ? 'Generating…' : '生成中…') : '')}
                 {m.status === 'streaming' && <span className="jy-stream-cursor" />}
               </div>
             )}
@@ -2542,26 +2543,35 @@ export default function DesktopAiEverywhere({
       </div>
 
       {streaming && (
-        <div className="bg-transparent px-3 pt-1.5">
-          <AiProgressBar
-            active={streaming}
-            stepIndex={quickAiStage}
-            totalSteps={3}
-            stepLabel={
-              quickAiStage === 1
-                ? (activeModel?.kind === 'companion'
-                    ? (isEn ? 'Relaying to cloud AI via Companion…' : '正在通过 Companion 连接云端 AI…')
-                    : isCloudModel
-                      ? (isEn ? 'Connecting to cloud API…' : '正在连接云端 API…')
-                      : (isEn ? 'Connecting to local model…' : '正在连接本机模型…'))
-                : quickAiStage === 2
-                  ? (isEn ? 'Reasoning…' : '正在深度思考…')
-                  : (isEn ? 'Generating answer…' : '流式生成回答中…')
-            }
-            percent={quickAiSmooth.percent}
-            detail={`${activeModel?.id || 'AI'} · ${quickAiSmooth.elapsedSec.toFixed(1)}s`}
-            compact
-          />
+        <div className="bg-transparent px-3.5 pt-1.5">
+          <div className="rounded-2xl bg-[var(--foreground)]/[0.05] px-3 py-2 backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-400" />
+                <span className="shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">{quickAiStage}/3</span>
+                <span className="truncate font-medium text-[var(--foreground)]/90">
+                  {quickAiStage === 1
+                    ? (activeModel?.kind === 'companion'
+                        ? (isEn ? 'Relaying to cloud AI…' : '正在连接云端 AI…')
+                        : isCloudModel
+                          ? (isEn ? 'Connecting to cloud API…' : '正在连接云端 API…')
+                          : (isEn ? 'Connecting to local model…' : '正在连接本机模型…'))
+                    : quickAiStage === 2
+                      ? (isEn ? 'Reasoning…' : '正在深度思考…')
+                      : (isEn ? 'Generating answer…' : '流式生成回答中…')}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--muted-foreground)]">
+                {activeModel?.id || 'AI'} · {quickAiSmooth.elapsedSec.toFixed(1)}s · {Math.round(quickAiSmooth.percent)}%
+              </span>
+            </div>
+            <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--foreground)]/[0.08]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-indigo-400 to-violet-400 transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(4, quickAiSmooth.percent))}%` }}
+              />
+            </div>
+          </div>
         </div>
       )}
       {error && (

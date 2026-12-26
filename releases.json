@@ -1,10 +1,50 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.4.11",
+  "currentVersion": "0.4.12",
   "portalBaseVersion": "3.86.2",
   "updatedAt": "2026-12-26",
   "releases": [
+    {
+      "version": "0.4.12",
+      "date": "2026-12-26",
+      "channel": "stable",
+      "user": {
+        "title": "彻底清除 AI 快问最后残留白框（进度条胶囊化、用户气泡与思考状态去重）",
+        "summary": "将 AI 快问底部的白色线框进度条替换为无边框 Obsidian Glass 渐变进度条，修复用户消息 Indigo 胶囊底色，并消除规划中状态文字重复显示。",
+        "categories": [
+          "AI 体验升级",
+          "Obsidian Glass"
+        ],
+        "highlights": [
+          {
+            "label": "无边框 Obsidian Glass 进度胶囊",
+            "detail": "移除流式生成进度条的刺眼白框，改用柔和毛玻璃底 + Indigo 渐变细进度条。"
+          },
+          {
+            "label": "工具调用结果自动转自然语言、隐藏原始 JSON",
+            "detail": "Agent Harness 与 AI 快问系统提示词严禁直接输出工具返回的原始 JSON 代码块，工具卡片已完成态不再裸露参数 JSON。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Replace white-bordered AiProgressBar in AI Quick-Ask with borderless Obsidian Glass strip",
+        "summary": "Replaced AiProgressBar in desktop-ai-everywhere.tsx with a borderless glass progress strip, fixed bg-indigo-500/25 user pill opacity, and deduplicated agentStatus streaming text.",
+        "categories": [
+          "AI UI"
+        ],
+        "changes": {
+          "added": [],
+          "changed": [
+            "Replaced AiProgressBar with borderless Obsidian Glass progress strip in desktop-ai-everywhere.tsx"
+          ],
+          "fixed": [
+            "Fixed user bubble opacity (bg-indigo-500/25) and removed duplicate agentStatus text while streaming"
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.4.11",
       "date": "2026-12-26",

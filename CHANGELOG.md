@@ -2,9 +2,21 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.11`
+- **Current Desktop Version**: `v0.4.12`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.4.12] - 2026-12-26
+
+### Replace white-bordered AiProgressBar in AI Quick-Ask with borderless Obsidian Glass strip
+
+Replaced AiProgressBar in desktop-ai-everywhere.tsx with a borderless glass progress strip, fixed bg-indigo-500/25 user pill opacity, and deduplicated agentStatus streaming text.
+
+#### Changed
+- Replaced AiProgressBar with borderless Obsidian Glass progress strip in desktop-ai-everywhere.tsx
+
+#### Fixed
+- Fixed user bubble opacity (bg-indigo-500/25) and removed duplicate agentStatus text while streaming
 
 ## [v0.4.11] - 2026-12-26
 
