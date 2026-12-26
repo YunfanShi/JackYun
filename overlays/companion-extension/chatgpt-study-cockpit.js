@@ -1152,13 +1152,49 @@
       body.appendChild(launchCard);
     }
 
-    // 2. Hero Feynman Button
+    // 2. Hero Feynman Button — ALWAYS sends actual review CUEs / topics instead of a blind generic sentence
     const feynmanHero = document.createElement('button');
     feynmanHero.type = 'button';
     feynmanHero.className = 'btn primary full';
-    feynmanHero.textContent = '开启费曼复习（AI 发问，我用自己的话讲）';
-    feynmanHero.addEventListener('click', () => {
-      const prompt = '我们来用费曼学习法复习：不需要角色扮演，你直接针对刚才聊的知识点向我提 1–2 个核心问题，不要剧透答案，让我用自己的话讲给你听；我讲完后直接确认我讲对的部分，如果漏了细节先追问 1 句让我补全，再一起总结。';
+    feynmanHero.textContent = dueList.length > 0
+      ? `开启费曼复习（发送 ${takeCount} 道到期 CUE 给 AI）`
+      : '开启费曼复习（AI 发问，我用自己的话讲）';
+    feynmanHero.addEventListener('click', async () => {
+      // 1) If an active CUE batch already has unrated items, continue that batch with full card data
+      const unratedActive = Array.isArray(cueState?.batchItems)
+        ? cueState.batchItems.filter((b) => !(b.ratedGrade >= 1 && b.ratedGrade <= 4))
+        : [];
+      if (cueState?.active && unratedActive.length > 0) {
+        dispatchCueAction({ action: 'continue' });
+        showToast(`已把本批剩余 ${unratedActive.length} 道 CUE 发送给 ChatGPT`);
+        return;
+      }
+      // 2) Ensure studyContext is loaded so we can pull actual due CUE cards from JackYun Desktop
+      if (!studyContext) {
+        showToast('正在从 JackYun Desktop 读取待复习 CUE…');
+        await fetchStudyContext();
+      }
+      const latestDue = Array.isArray(studyContext?.dueCues) ? studyContext.dueCues : [];
+      if (latestDue.length > 0) {
+        const count = Math.min(10, latestDue.length);
+        dispatchCueAction({
+          action: 'start-standalone-batch',
+          cues: latestDue.slice(0, count),
+          totalDue: Number(studyContext?.dueCount || latestDue.length),
+        });
+        showToast(`✓ 已投喂 ${count} 道待复习 CUE 给 ChatGPT 开启费曼复习`);
+        return;
+      }
+      // 3) Fallback when 0 due CUEs exist: still attach user's active subjects / exams so AI knows what to review
+      const subjectHints = Array.isArray(studyContext?.subjects) && studyContext.subjects.length
+        ? studyContext.subjects.slice(0, 6).map((s) => (typeof s === 'string' ? s : s.name || s.subject)).filter(Boolean).join('、')
+        : '';
+      const prompt = [
+        '我们来用费曼学习法复习（目前桌面端暂无到期 CUE 卡片）。',
+        subjectHints ? `我当前正在备考的科目包括：${subjectHints}。` : '',
+        '规则：不需要角色扮演。如果当前对话已经有具体知识点，请直接针对它提 1–2 个核心问题让我用自己的话讲；如果这是新对话，请先问我想复习上面哪个科目/单元。',
+        '【重要教学铁律】：我回答完后，只要有答错、混淆或漏掉关键点，**严禁只冷冰冰甩一份评分标准就直接跳下一题！** 必须先明确指出「我刚才原话哪里不对/漏了什么」，用大白话+底层原理+例子给我讲明白，然后**停下来等我确认听懂了**，再抛下一题！',
+      ].filter(Boolean).join('\n');
       if (sendToChatGpt(prompt)) showToast('✓ 已开启费曼「你问我讲」模式');
     });
     body.appendChild(feynmanHero);
