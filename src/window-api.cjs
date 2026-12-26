@@ -220,6 +220,17 @@ const WINDOW_PRESETS = {
     resizable: true,
     decorations: true,
   },
+  'feynman-study': {
+    id: 'win-feynman-study',
+    title: 'JackYun · ChatGPT 分屏费曼复习',
+    path: '/float/feynman',
+    width: 480,
+    height: 860,
+    alwaysOnTop: false,
+    visibleOnAllWorkspaces: false,
+    resizable: true,
+    decorations: true,
+  },
 };
 
 function openPresetWindow(presetKey, options = {}) {

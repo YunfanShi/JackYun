@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
 
 const MAX_BODY = 256 * 1024;
 const SEND_TTL_MS = 90_000;
@@ -37,6 +38,7 @@ let sessionMeta = {
   cardPrompt: '',
   promptText: '',
   batchItems: [],
+  activeCodes: [],
   remainingCount: 0,
   updatedAt: 0,
 };
@@ -135,6 +137,8 @@ function sanitizeBatchItems(raw) {
         subjectName: typeof item.subjectName === 'string' ? item.subjectName.slice(0, 120) : '',
         unit: typeof item.unit === 'string' ? item.unit.slice(0, 160) : '',
         prompt: typeof item.prompt === 'string' ? item.prompt.slice(0, 280) : '',
+        ...(typeof item.answer === 'string' && item.answer.trim() ? { answer: item.answer.trim().slice(0, 1200) } : {}),
+        ...(typeof item.subtitle === 'string' && item.subtitle.trim() ? { subtitle: item.subtitle.trim().slice(0, 280) } : {}),
         ...(markingPoints.length ? { markingPoints } : {}),
         ...(hitPoints.length ? { hitPoints } : {}),
         ...(missedPoints.length ? { missedPoints } : {}),
@@ -159,9 +163,61 @@ function buildPublicMeta() {
     total: sessionMeta.total,
     cardPrompt: sessionMeta.cardPrompt,
     batchItems: Array.isArray(sessionMeta.batchItems) ? sessionMeta.batchItems : [],
+    activeCodes: Array.isArray(sessionMeta.activeCodes) ? sessionMeta.activeCodes : [],
     remainingCount: Number.isFinite(sessionMeta.remainingCount) ? sessionMeta.remainingCount : 0,
     updatedAt: sessionMeta.updatedAt,
   };
+}
+
+function buildSplitFeynmanPrompt(picked, batchNum, remainingAfter) {
+  const cardsBlock = picked
+    .map((c, i) => {
+      const code = `B${batchNum}-${i + 1}`;
+      const lines = [`[${code}] [${c.subjectName || '未分类'}${c.unit ? ' · ' + c.unit : ''}] ${c.prompt || ''}`];
+      if (c.subtitle) lines.push(`   补充：${c.subtitle}`);
+      if (c.answer) lines.push(`   参考答案（保密）：${c.answer}`);
+      if (Array.isArray(c.markingPoints) && c.markingPoints.length) {
+        lines.push(`   关键得分点（保密·按 M1/M2… 编号核对）：${c.markingPoints.slice(0, 6).map((p, idx) => `M${idx + 1}:${p}`).join(' | ')}`);
+      }
+      if (Array.isArray(c.weakPoints) && c.weakPoints.length) {
+        lines.push(`   上次易错提醒（保密）：${c.weakPoints.join('；')}`);
+      }
+      return lines.join('\n');
+    })
+    .join('\n\n');
+
+  return [
+    `【JackYun AI 主导 CUE 复习 · 第 ${batchNum} 批（共 ${picked.length} 题，后续还有 ${remainingAfter} 题）】`,
+    '目标是帮我**真正搞懂并考场拿满分**，不需要角色扮演，保持自然、像靠谱私教一样的直接交流。',
+    '',
+    '【1. 发问要清晰具体】：',
+    '- 每题给出**具体场景/前提条件**，并明确指出需要我回答哪 1–2 个具体点（结论 + 原因/条件），绝不剧透答案或得分点原文。',
+    '- 短概念题每波 2–3 题，难题/推导题每波 1–2 题；每题开头务必带上它的唯一编号（如 `B' + batchNum + '-1`），方便右侧 JackYun 分屏自动同步显示对应卡片。',
+    '',
+    '【2. 拒绝八股文（OWTE 意译得分）+ 多轮苏格拉底追问】：',
+    '- 除明确要求 `Define / 严格定义` 的题外，其余解释/原理题**只要我用大白话说出等价核心逻辑即算命中 `M+`**，次要半句只做考场加分提醒不死板判 `✗`。',
+    '- 我用语音转文字作答，若方向对、只差半步或疑似识别错字，**可无剧透连续引导追问 1–3 轮**帮我自己悟出，未定分前先不输出 `[[JY: ...]]`。',
+    '',
+    '【3. 讲透再刹车（严禁光列评分标准就跳下一题）】：',
+    '- 只要本轮有任意一题没拿到 A（答错/混淆/漏关键点）：① 按讲解前独立表现锁分；② 对照我原话指出「哪里错了/漏了什么」；③ 用白话原理 + 1 个例子 + 1 句防坑口诀讲透；④ **在本条回复停住问我“明白了吗？”**，绝不在同条回复末尾直接抛下一组新题！',
+    '',
+    `【4. 机器同步协议（统一字母档位 A/B/C/D，绝不与题面得分混用）】：A=秒过、B=想起、C=模糊、D=忘了。每轮有最终定分的题时，最后一行写入：`,
+    `[[JY: B${batchNum}-1=A|M+1,2, B${batchNum}-2=C(错因)|M+1|M-2]]`,
+    '',
+    '--- 本批 CUE 题库（参考答案先保密）---',
+    cardsBlock,
+    '',
+    '请按上面规范，清晰地向我发起第一波提问！',
+  ].join('\n');
+}
+
+function launchChromeChatGpt() {
+  if (process.platform !== 'darwin') return;
+  execFile('/usr/bin/open', ['-a', 'Google Chrome', 'https://chatgpt.com/'], (err) => {
+    if (err) {
+      execFile('/usr/bin/open', ['https://chatgpt.com/'], () => {});
+    }
+  });
 }
 
 function nextSendSeq() {
@@ -567,10 +623,184 @@ function handleCompanionCueQuiz(request, response, url) {
   }
 
   if (sub === 'session-end' && request.method === 'POST') {
-    sessionMeta = { ...sessionMeta, active: false, updatedAt: now };
+    sessionMeta = { ...sessionMeta, active: false, activeCodes: [], updatedAt: now };
     pendingSend = null;
     savePersistedState();
     return sendJson(request, response, 200, { ok: true });
+  }
+
+  // Sync active wave codes & standalone batch state from Chrome Companion -> Desktop right-pane /float/feynman
+  if (sub === 'sync-state' && request.method === 'POST') {
+    readJsonBody(request, (err, body) => {
+      if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
+      const activeCodes = Array.isArray(body.activeCodes)
+        ? [...new Set(body.activeCodes.map((c) => String(c || '').trim().toUpperCase()).filter((c) => /^[BS]\d+-\d+$/.test(c)))].slice(0, 12)
+        : null;
+      const incomingItems = Array.isArray(body.batchItems) && body.batchItems.length > 0
+        ? sanitizeBatchItems(body.batchItems)
+        : null;
+      sessionMeta = {
+        ...sessionMeta,
+        ...(typeof body.active === 'boolean' ? { active: body.active } : {}),
+        ...(body.sessionMode === 'ai-batch' || body.sessionMode === 'single' ? { sessionMode: body.sessionMode } : {}),
+        ...(Number.isInteger(body.batchNumber) && body.batchNumber > 0 ? { batchNumber: body.batchNumber } : {}),
+        ...(typeof body.subjectName === 'string' && body.subjectName.trim() ? { subjectName: body.subjectName.trim().slice(0, 120) } : {}),
+        ...(typeof body.unit === 'string' ? { unit: body.unit.trim().slice(0, 160) } : {}),
+        ...(Number.isInteger(body.remainingCount) && body.remainingCount >= 0 ? { remainingCount: body.remainingCount } : {}),
+        ...(incomingItems ? { batchItems: incomingItems, total: incomingItems.length, active: true, sessionMode: 'ai-batch' } : {}),
+        ...(activeCodes ? { activeCodes } : {}),
+        updatedAt: Date.now(),
+      };
+      savePersistedState();
+      return sendJson(request, response, 200, { ok: true, serverBootId, sessionMeta: buildPublicMeta() });
+    });
+    return true;
+  }
+
+  // Send a direct follow-up message from Desktop /float/feynman -> ChatGPT on the left
+  if (sub === 'send-message' && request.method === 'POST') {
+    readJsonBody(request, (err, body) => {
+      if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
+      const text = typeof body.promptText === 'string' ? body.promptText.trim() : '';
+      if (!text) return sendJson(request, response, 400, { ok: false, error: '消息不能为空' });
+      const seq = nextSendSeq();
+      pendingSend = {
+        seq,
+        cueId: sessionMeta.cueId || '',
+        subjectName: sessionMeta.subjectName || '',
+        unit: sessionMeta.unit || '',
+        index: sessionMeta.index || 0,
+        total: sessionMeta.total || 0,
+        cardPrompt: sessionMeta.cardPrompt || '',
+        promptText: text.slice(0, 24_000),
+        mode: 'reuse',
+        isFirstInSession: false,
+        createdAt: Date.now(),
+      };
+      if (body.openChrome && !isCompanionOnline(Date.now())) {
+        launchChromeChatGpt();
+      }
+      return sendJson(request, response, 200, { ok: true, seq, companionOnline: isCompanionOnline(Date.now()) });
+    });
+    return true;
+  }
+
+  // 1-Click Split-Screen Feynman Review Launcher (works WITHOUT opening /schedule!)
+  // Pulls due CUEs straight from SQLite, queues prompt, opens Chrome ChatGPT if needed, and opens /float/feynman
+  if (sub === 'launch-split' && request.method === 'POST') {
+    readJsonBody(request, (err, body) => {
+      if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
+      try {
+        const { getLearningDb } = require('./learning-db.cjs');
+        const ldb = getLearningDb();
+        const limit = Math.max(1, Math.min(12, Number(body.limit) || 10));
+        const excludeIds = new Set(Array.isArray(body.excludeIds) ? body.excludeIds.map(String) : []);
+        const qRes = ldb.queryCues({ dueOnly: true, limit: 40 });
+        const dueIds = new Set((qRes?.items || []).map((c) => c.id));
+        const snap = ldb.exportWorkspaceSnapshot?.();
+        const allCues = Array.isArray(snap?.cues) ? snap.cues : [];
+        let pool = allCues.filter((c) => c && dueIds.has(c.id) && !c.reviewSuspended && !excludeIds.has(c.id));
+        if (pool.length === 0 && body.allowFallbackAll) {
+          pool = allCues.filter((c) => c && !c.reviewSuspended && !excludeIds.has(c.id));
+        }
+        const picked = pool.slice(0, limit).map((c) => ({
+          id: c.id,
+          subjectName: c.subjectName || '未分类',
+          unit: c.unit || '',
+          prompt: c.prompt || '',
+          subtitle: c.subtitle || '',
+          answer: c.answer || '',
+          markingPoints: Array.isArray(c.markingPoints) ? c.markingPoints.slice(0, 6) : [],
+          weakPoints: Array.isArray(c.weakPoints)
+            ? c.weakPoints.slice(-3).map((w) => (typeof w === 'string' ? w : w?.text || '')).filter(Boolean)
+            : [],
+        }));
+
+        if (body.openWindow !== false) {
+          try {
+            const { openPresetWindow } = require('./window-api.cjs');
+            openPresetWindow('feynman-study');
+          } catch {}
+        }
+
+        if (picked.length === 0) {
+          if (body.openChrome !== false) launchChromeChatGpt();
+          return sendJson(request, response, 200, {
+            ok: true,
+            launched: true,
+            emptyDue: true,
+            companionOnline: isCompanionOnline(Date.now()),
+            sessionMeta: buildPublicMeta(),
+          });
+        }
+
+        const nextBatchNum = (Number(sessionMeta.batchNumber) || 0) + 1;
+        const remainingAfter = Math.max(0, pool.length - picked.length);
+        const batchItems = picked.map((c, idx) => ({
+          slot: idx + 1,
+          code: `B${nextBatchNum}-${idx + 1}`,
+          cueId: c.id,
+          subjectName: c.subjectName,
+          unit: c.unit,
+          prompt: c.prompt,
+          subtitle: c.subtitle,
+          answer: c.answer,
+          markingPoints: c.markingPoints,
+        }));
+        const promptText = buildSplitFeynmanPrompt(picked, nextBatchNum, remainingAfter);
+        const seq = nextSendSeq();
+        sessionMeta = {
+          active: true,
+          sessionMode: 'ai-batch',
+          aiStyle: 'feynman',
+          aiInputMode: 'voice',
+          batchNumber: nextBatchNum,
+          cueId: picked[0].id,
+          subjectName: picked[0].subjectName,
+          unit: picked[0].unit,
+          index: 0,
+          total: picked.length,
+          cardPrompt: picked[0].prompt,
+          promptText,
+          batchItems: sanitizeBatchItems(batchItems),
+          activeCodes: [`B${nextBatchNum}-1`, ...(picked.length > 1 ? [`B${nextBatchNum}-2`] : [])],
+          remainingCount: remainingAfter,
+          updatedAt: Date.now(),
+        };
+        pendingSend = {
+          seq,
+          cueId: picked[0].id,
+          subjectName: picked[0].subjectName,
+          unit: picked[0].unit,
+          index: 0,
+          total: picked.length,
+          cardPrompt: picked[0].prompt,
+          promptText,
+          mode: body.newChat ? 'new' : 'reuse',
+          isFirstInSession: nextBatchNum === 1,
+          createdAt: Date.now(),
+        };
+        savePersistedState();
+
+        // Automatically open/focus Chrome at ChatGPT if Companion isn't already active on a tab (or if requested)
+        if (body.openChrome !== false && (!isCompanionOnline(Date.now()) || body.forceFocusChrome)) {
+          launchChromeChatGpt();
+        }
+
+        return sendJson(request, response, 200, {
+          ok: true,
+          launched: true,
+          seq,
+          count: picked.length,
+          remainingAfter,
+          companionOnline: isCompanionOnline(Date.now()),
+          sessionMeta: buildPublicMeta(),
+        });
+      } catch (e) {
+        return sendJson(request, response, 500, { ok: false, error: e instanceof Error ? e.message : '启动分屏复习失败' });
+      }
+    });
+    return true;
   }
 
   return sendJson(request, response, 404, { ok: false, error: '未知的 CUE 考评联动接口' });

@@ -244,6 +244,21 @@ export default function DesktopPluginHost() {
         run: closeAnd(() => openNativeWindow({ action: 'toggle', preset: 'ai-quick' })),
       },
       {
+        id: 'sys-feynman-split',
+        group: 'system',
+        title: isEn ? 'ChatGPT Split-Screen Feynman Review' : 'ChatGPT 分屏费曼复习（自动联动）',
+        subtitle: isEn ? 'Launch Chrome ChatGPT + right-hand synced CUE companion window' : '不开 Schedule 也能学 · 自动拉起 Chrome ChatGPT + 右侧同步题卡窗',
+        icon: 'splitscreen',
+        keywords: 'chatgpt feynman cue split review 分屏 费曼 复习 错题',
+        run: closeAnd(async () => {
+          await fetch('/__desktop/v1/companion/cue-quiz/launch-split', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ limit: 10, openChrome: true, openWindow: true }),
+          }).catch(() => {});
+        }),
+      },
+      {
         id: 'sys-focus-25',
         group: 'system',
         title: isEn ? 'Start 25m Pomodoro Focus' : '开启 25 分钟番茄专注',

@@ -42,6 +42,7 @@ for (const dir of [
   'src/app/float/plugin',
   'src/app/float/guide',
   'src/app/float/ai-quick',
+  'src/app/float/feynman',
 ]) {
   await mkdir(join(portal, dir), { recursive: true });
 }
@@ -170,6 +171,7 @@ for (const [overlayFile, target] of [
   ['float-plugin-page.tsx', 'src/app/float/plugin/page.tsx'],
   ['float-guide-page.tsx', 'src/app/float/guide/page.tsx'],
   ['float-ai-quick-page.tsx', 'src/app/float/ai-quick/page.tsx'],
+  ['float-feynman-page.tsx', 'src/app/float/feynman/page.tsx'],
 ]) {
   await mkdir(dirname(join(portal, target)), { recursive: true });
   await writeFile(join(portal, target), await readFile(join(root, 'overlays', overlayFile)));
