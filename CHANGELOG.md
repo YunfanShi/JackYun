@@ -2,9 +2,25 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.12`
+- **Current Desktop Version**: `v0.5.0`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.5.0] - 2026-12-26
+
+### v0.5.0 Codex Workspace Diff/Terminal/Rollback Harness, Incremental Markdown, DeepSeek Pills & Canvas ⌘K
+
+Upgraded desktop-markdown-renderer.tsx with block-level React.memo and streaming LaTeX stabilization; redesigned ThinkingStreamBox with stopwatch and left-rail quote; added Codex edit_workspace_file, write_workspace_file, run_workspace_command & rollbackCheckpoint in agent-harness.cjs with full unit tests; added ⌘L context divider, @ mentions, /v1/models fetch, DeepSeek V3/R1 auto-switch pills, image lightbox, and Canvas ⌘K partial rewrite.
+
+#### Added
+- Codex-grade edit_workspace_file, write_workspace_file, run_workspace_command and rollbackCheckpoint in src/agent-harness.cjs with unit tests (tests/agent-harness-codex.test.mjs)
+- Red/green Unified Diff cards with 1-click Rollback and Terminal output cards in desktop-ai-workspace.tsx
+- ⌘L Context Clear Divider, @ Mention quick-context menu, >1500-char paste folding, click-to-zoom Image Lightbox, and Provider Hub /v1/models fetch
+- DeepSeek Dual Pills (DeepThink with V3<->R1 auto-switch + Web Search) and Canvas ⌘K selection partial rewrite
+
+#### Changed
+- Upgraded desktop-markdown-renderer.tsx with block-level memoization, unclosed LaTeX tail protection, and Table Copy-Excel / Export-CSV toolbar
+- Redesigned ThinkingStreamBox with live elapsed stopwatch and left-border quote style; slimmed message footer to 5 SVG icons + more popover; fixed Light/Dark theme root tokens and eliminated 300ms localStorage writes during streaming
 
 ## [v0.4.12] - 2026-12-26
 

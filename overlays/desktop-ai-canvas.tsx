@@ -109,6 +109,8 @@ export default function DesktopAiCanvas({
   const [aiInstruction, setAiInstruction] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState('');
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number; text: string } | null>(null);
+  const [inlineCmdInput, setInlineCmdInput] = useState('');
 
   useEffect(() => {
     if (!doc) return;
@@ -185,19 +187,66 @@ export default function DesktopAiCanvas({
     }
   };
 
+  const runSelectionAiRewrite = async () => {
+    if (!selectedModelSpec || aiBusy || !selectionRange || !inlineCmdInput.trim()) return;
+    setAiBusy(true);
+    setAiError('');
+    try {
+      const res = await fetch('/__desktop/v1/local-ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: selectedModelSpec,
+          stream: false,
+          temperature: 0.3,
+          max_tokens: 4096,
+          messages: [
+            {
+              role: 'system',
+              content: `You are a precision Canvas partial-selection editor (${currentDoc.language}). Rewrite ONLY the selected excerpt according to the user's instruction. Return ONLY the replacement text without commentary or outer markdown fences.`,
+            },
+            {
+              role: 'user',
+              content: `Instruction: ${inlineCmdInput.trim()}\n\nSelected excerpt to rewrite:\n${selectionRange.text}`,
+            },
+          ],
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j?.error || `HTTP ${res.status}`);
+      let rewritten = String(j?.result?.content || j?.content || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .trim();
+      const fenced = rewritten.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)```$/);
+      if (fenced?.[1]) rewritten = fenced[1].trim();
+      if (!rewritten) throw new Error(isEn ? 'Empty rewrite result' : '局部改写未返回内容');
+      const merged =
+        currentDoc.content.slice(0, selectionRange.start) +
+        rewritten +
+        currentDoc.content.slice(selectionRange.end);
+      pushNewVersion(merged, `⌘K ${inlineCmdInput.trim().slice(0, 16)}`);
+      setSelectionRange(null);
+      setInlineCmdInput('');
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : (isEn ? 'Partial rewrite failed' : '局部改写失败'));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const quickActions =
     currentDoc.kind === 'markdown'
       ? [
-          { label: isEn ? 'Shorter' : '✨ 精简凝练', prompt: '在不丢失核心信息的前提下，大幅精简篇幅，使结构更清晰紧凑。' },
-          { label: isEn ? 'Expand' : '📝 扩写细节', prompt: '补充更深入的推导细节、具体案例与关键要点，提升内容完整度。' },
-          { label: isEn ? 'Academic' : '🎓 学术润色', prompt: '将语言改写为更严谨、专业、结构化的学术风格。' },
-          { label: isEn ? 'English' : '🌐 译为英文', prompt: 'Translate this entire document cleanly into natural, idiomatic English while preserving Markdown structure.' },
+          { label: isEn ? 'Shorter' : '精简凝练', prompt: '在不丢失核心信息的前提下，大幅精简篇幅，使结构更清晰紧凑。' },
+          { label: isEn ? 'Expand' : '扩写细节', prompt: '补充更深入的推导细节、具体案例与关键要点，提升内容完整度。' },
+          { label: isEn ? 'Academic' : '学术润色', prompt: '将语言改写为更严谨、专业、结构化的学术风格。' },
+          { label: isEn ? 'English' : '译为英文', prompt: 'Translate this entire document cleanly into natural, idiomatic English while preserving Markdown structure.' },
         ]
       : [
-          { label: isEn ? 'Fix Bugs' : '🐛 修复 Bug', prompt: '仔细检查代码中的潜在 Bug、边界条件和语法问题并直接修复。' },
-          { label: isEn ? 'Comments' : '💬 添加注释', prompt: '为关键函数和复杂逻辑添加清晰简洁的中文注释，不改变原有行为。' },
-          { label: isEn ? 'Polish UI' : '🎨 美化升级', prompt: '优化视觉样式、排版细节与交互质感，使其达到现代商业级审美。' },
-          { label: isEn ? 'Optimize' : '⚡ 性能优化', prompt: '重构并优化代码结构与运行性能，减少冗余逻辑。' },
+          { label: isEn ? 'Fix Bugs' : '修复 Bug', prompt: '仔细检查代码中的潜在 Bug、边界条件和语法问题并直接修复。' },
+          { label: isEn ? 'Comments' : '添加注释', prompt: '为关键函数和复杂逻辑添加清晰简洁的中文注释，不改变原有行为。' },
+          { label: isEn ? 'Polish UI' : '美化升级', prompt: '优化视觉样式、排版细节与交互质感，使其达到现代商业级审美。' },
+          { label: isEn ? 'Optimize' : '性能优化', prompt: '重构并优化代码结构与运行性能，减少冗余逻辑。' },
         ];
 
   const handleDownload = () => {
@@ -343,10 +392,52 @@ export default function DesktopAiCanvas({
         )}
 
         {(viewMode === 'edit' || viewMode === 'split') && (
-          <div className={`flex min-h-0 flex-1 flex-col ${viewMode === 'split' ? 'border-r border-[var(--card-border)]' : ''}`}>
+          <div className={`relative flex min-h-0 flex-1 flex-col ${viewMode === 'split' ? 'border-r border-[var(--card-border)]' : ''}`}>
+            {selectionRange && (
+              <div className="flex items-center gap-1.5 border-b border-indigo-500/25 bg-indigo-500/10 px-3 py-1.5 text-xs">
+                <span className="shrink-0 rounded-md bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
+                  ⌘K · 已选 {selectionRange.text.length} 字
+                </span>
+                <input
+                  value={inlineCmdInput}
+                  onChange={(e) => setInlineCmdInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); void runSelectionAiRewrite(); }
+                    if (e.key === 'Escape') setSelectionRange(null);
+                  }}
+                  placeholder={isEn ? 'Describe how to rewrite selection…' : '输入局部改写指令（Enter 执行）…'}
+                  className="min-w-0 flex-1 bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={aiBusy || !inlineCmdInput.trim()}
+                  onClick={() => void runSelectionAiRewrite()}
+                  className="shrink-0 rounded-full bg-indigo-500 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-400 disabled:opacity-40"
+                >
+                  {isEn ? 'Apply' : '局部改写'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectionRange(null)}
+                  className="shrink-0 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  ×
+                </button>
+              </div>
+            )}
             <textarea
               value={currentDoc.content}
               onChange={(e) => onChangeDoc({ ...currentDoc, content: e.target.value })}
+              onSelect={(e) => {
+                const el = e.currentTarget;
+                const s = el.selectionStart ?? 0;
+                const end = el.selectionEnd ?? 0;
+                if (end - s >= 6) {
+                  setSelectionRange({ start: s, end, text: currentDoc.content.slice(s, end) });
+                } else if (selectionRange) {
+                  setSelectionRange(null);
+                }
+              }}
               spellCheck={false}
               className="min-h-0 flex-1 resize-none bg-[var(--background)] p-4 font-mono text-[12.5px] leading-6 text-[var(--foreground)] outline-none"
             />

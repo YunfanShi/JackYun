@@ -265,6 +265,11 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [sidebarFilterOpen, setSidebarFilterOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [fetchingProviderModels, setFetchingProviderModels] = useState(false);
+  const [fetchedProviderModels, setFetchedProviderModels] = useState<string[]>([]);
+  const [providerModelFetchError, setProviderModelFetchError] = useState('');
   const [ttsVoice, setTtsVoice] = useState<string>(() => {
     try {
       const cfg = getTtsConfig();
@@ -1002,15 +1007,17 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   }, []);
 
   useEffect(() => {
+    // Skip expensive JSON.stringify(conversations) writes while actively streaming to keep 120fps smooth
+    if (loading) return;
     const t = window.setTimeout(() => {
       try {
         workspaceStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.slice(0, 50)));
       } catch {
         // Ignore quota
       }
-    }, 300);
+    }, 800);
     return () => window.clearTimeout(t);
-  }, [conversations]);
+  }, [conversations, loading]);
 
   const initialAutoStartRef = useRef(false);
   const scanLocalModels = useCallback(async (portOverride?: string, opts?: { autoStart?: boolean }) => {
@@ -2058,8 +2065,10 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       const helpKnowledgePart = helpKnowledgeText ? `\n\n${helpKnowledgeText}` : '';
       const effectiveSystemPrompt = `${systemPrompt}${helpKnowledgePart}${customInstructionsPart}${projectPart}${studyLearnPart}${runtimeContextNote}${deepResearchPart}${canvasPart}${memoryPart}${ragPart}${ctxPart}`;
       const canSendVision = selectedModel.visionCapability !== 'no';
-      const trimmedHistory = messages
-        .filter((m) => !m.failed || (harnessMode && Boolean(m.toolTrace?.length)))
+      const lastDividerIdx = [...messages].reverse().findIndex((m) => m.isContextDivider);
+      const afterDividerMessages = lastDividerIdx >= 0 ? messages.slice(messages.length - lastDividerIdx) : messages;
+      const trimmedHistory = afterDividerMessages
+        .filter((m) => !m.isContextDivider && (!m.failed || (harnessMode && Boolean(m.toolTrace?.length))))
         .slice(-Math.max(2, historyTurns * 2))
         .map((m) => {
           const feedback = harnessMode && m.role === 'assistant' ? formatToolFeedback(m.toolTrace) : '';
@@ -3080,25 +3089,74 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   function handleComposerPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
     const items = Array.from(e.clipboardData?.items || []);
     const imgItem = items.find((it) => it.type.startsWith('image/'));
-    if (!imgItem) return;
-    const visionCap: VisionCapability = selectedModel?.visionCapability || 'unknown';
-    if (visionCap === 'no') {
-      e.preventDefault();
-      setVisionNotice(
-        isEn
-          ? `Model "${selectedModel?.displayName || ''}" does not support vision. Switch to a [Vision] model to paste images.`
-          : `当前模型「${selectedModel?.displayName || '未选择'}」不支持识图，已拦截图片粘贴。请切换到带 [视觉] 标记的模型。`,
-      );
-      window.setTimeout(() => setVisionNotice(''), 5000);
+    if (imgItem) {
+      const visionCap: VisionCapability = selectedModel?.visionCapability || 'unknown';
+      if (visionCap === 'no') {
+        e.preventDefault();
+        setVisionNotice(
+          isEn
+            ? `Model "${selectedModel?.displayName || ''}" is text-only. Switch to a [Vision] model or use OCR.`
+            : `当前模型「${selectedModel?.displayName || '未选择'}」不支持直接识图。请切换到带 [视觉] 标记的模型。`,
+        );
+        window.setTimeout(() => setVisionNotice(''), 5000);
+        return;
+      }
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        const dt = new DataTransfer();
+        dt.items.add(new File([file], file.name || `pasted-${Date.now()}.png`, { type: file.type || 'image/png' }));
+        void handleFilesSelected(dt.files);
+      }
       return;
     }
-    const file = imgItem.getAsFile();
-    if (file) {
+    // Fold long pasted text (> 1500 chars) into a sleek text attachment card (Chatbox / DeepSeek UX)
+    const pastedText = e.clipboardData?.getData('text/plain') || '';
+    if (pastedText.length > 1500) {
       e.preventDefault();
-      const dt = new DataTransfer();
-      dt.items.add(new File([file], file.name || `pasted-${Date.now()}.png`, { type: file.type || 'image/png' }));
-      void handleFilesSelected(dt.files);
+      const byteSize = new TextEncoder().encode(pastedText).length;
+      const cardName = isEn
+        ? `Pasted text (${(byteSize / 1024).toFixed(1)} KB).txt`
+        : `粘贴的长文本 (${(byteSize / 1024).toFixed(1)} KB).txt`;
+      setAttachments((prev) => [
+        ...prev,
+        {
+          id: makeId(),
+          name: cardName,
+          size: byteSize,
+          kind: 'text',
+          content: pastedText.slice(0, 48_000),
+          truncated: pastedText.length > 48_000,
+          originalChars: pastedText.length,
+          includedChars: Math.min(pastedText.length, 48_000),
+        },
+      ]);
     }
+  }
+
+  function insertContextDivider() {
+    if (!active || loading) return;
+    if (active.messages.length === 0 || active.messages[active.messages.length - 1]?.isContextDivider) return;
+    const dividerMsg: Message = {
+      id: makeId(),
+      role: 'assistant',
+      content: '',
+      isContextDivider: true,
+      createdAt: new Date().toISOString(),
+    };
+    updateConversation(active.id, (c) => ({
+      ...c,
+      messages: [...c.messages, dividerMsg],
+      updatedAt: new Date().toISOString(),
+    }));
+  }
+
+  function removeContextDivider(msgId: string) {
+    if (!active || loading) return;
+    updateConversation(active.id, (c) => ({
+      ...c,
+      messages: c.messages.filter((m) => m.id !== msgId),
+    }));
   }
 
   function openStandaloneAiWindow() {
@@ -3256,6 +3314,25 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       ? active.messages.filter((m) => (m.content || '').toLowerCase().includes(q) || (m.reasoning || '').toLowerCase().includes(q))
       : active.messages;
     return filtered.map((m) => {
+      if (m.isContextDivider) {
+        return (
+          <div key={m.id} className="my-4 flex items-center gap-3 select-none">
+            <div className="h-px flex-1 bg-gradient-to-r from-transparent via-indigo-400/35 to-transparent" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--foreground)]/[0.06] px-3 py-1 text-[11px] font-medium text-[var(--muted-foreground)]">
+              <span>{isEn ? 'Context Cleared · Above messages not sent to AI' : '上下文已重置 · 以上记录保留可翻看，不再发给 AI'}</span>
+              <button
+                type="button"
+                onClick={() => removeContextDivider(m.id)}
+                title={isEn ? 'Remove divider' : '撤销分割线'}
+                className="ml-0.5 rounded-full px-1 text-[10px] hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]"
+              >
+                ×
+              </button>
+            </span>
+            <div className="h-px flex-1 bg-gradient-to-r from-transparent via-indigo-400/35 to-transparent" />
+          </div>
+        );
+      }
       const cleanUserText = m.role === 'user' ? stripLegacyAttachmentDump(m.content) : '';
       return (
         <div key={m.id} className={`jy-msg-in ${m.role === 'user' ? 'flex flex-col items-end gap-1' : 'group flex gap-3'}`}>
@@ -3283,12 +3360,19 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   {m.images && m.images.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-2">
                       {m.images.map((img, i) => (
-                        <img
+                        <button
                           key={i}
-                          src={img.dataUrl}
-                          alt={img.name}
-                          className="h-28 w-28 rounded-2xl border border-[var(--card-border)] object-cover shadow-sm"
-                        />
+                          type="button"
+                          onClick={() => setLightboxImage({ name: img.name, dataUrl: img.dataUrl })}
+                          title={isEn ? 'Click to zoom' : '点击查看大图'}
+                          className="group/img relative overflow-hidden rounded-2xl border border-[var(--card-border)] shadow-sm transition-transform hover:scale-[1.02]"
+                        >
+                          <img
+                            src={img.dataUrl}
+                            alt={img.name}
+                            className="h-28 w-28 object-cover"
+                          />
+                        </button>
                       ))}
                     </div>
                   )}
@@ -3427,6 +3511,90 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                           </div>
                         );
                       }
+                      const resObj = (t.output?.result && typeof t.output.result === 'object') ? (t.output.result as Record<string, unknown>) : null;
+                      // Codex-style Red/Green Unified Diff Card with Checkpoint Rollback
+                      if ((t.call.name === 'edit_workspace_file' || t.call.name === 'write_workspace_file') && resObj && typeof resObj.diffText === 'string') {
+                        const cpId = typeof resObj.checkpointId === 'string' ? resObj.checkpointId : '';
+                        const filePathLabel = String(resObj.path || t.call.args?.filePath || '');
+                        const addedN = Number(resObj.addedLines || 0);
+                        const removedN = Number(resObj.removedLines || 0);
+                        const diffLines = String(resObj.diffText).split('\n').slice(0, 60);
+                        return (
+                          <div key={idx} className="overflow-hidden rounded-2xl bg-black/35 text-xs ring-1 ring-white/[0.09]">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="rounded-md bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">DIFF</span>
+                                <span className="truncate font-mono text-[11.5px] font-semibold text-[var(--foreground)]">{filePathLabel}</span>
+                                <span className="font-mono text-[10.5px] text-emerald-400">+{addedN}</span>
+                                <span className="font-mono text-[10.5px] text-rose-400">-{removedN}</span>
+                              </div>
+                              {cpId && (
+                                <button
+                                  type="button"
+                                  onClick={async (e) => {
+                                    const btn = e.currentTarget;
+                                    btn.disabled = true;
+                                    btn.textContent = isEn ? 'Rolling back…' : '回滚中…';
+                                    try {
+                                      const r = await fetch('/__desktop/v1/harness', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ action: 'rollback-checkpoint', checkpointId: cpId }),
+                                      });
+                                      btn.textContent = r.ok ? (isEn ? 'Rolled back ✓' : '已回滚 ✓') : (isEn ? 'Rollback failed' : '回滚失败');
+                                    } catch {
+                                      btn.textContent = isEn ? 'Rollback failed' : '回滚失败';
+                                    }
+                                  }}
+                                  className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/25 disabled:opacity-60"
+                                >
+                                  {isEn ? 'Rollback' : '回滚此修改'}
+                                </button>
+                              )}
+                            </div>
+                            <pre className="max-h-56 overflow-auto p-2.5 font-mono text-[11px] leading-5">
+                              {diffLines.map((line, li) => (
+                                <div
+                                  key={li}
+                                  className={
+                                    line.startsWith('+') && !line.startsWith('+++')
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : line.startsWith('-') && !line.startsWith('---')
+                                        ? 'bg-rose-500/15 text-rose-300'
+                                        : line.startsWith('@@')
+                                          ? 'text-sky-400/80'
+                                          : 'text-white/60'
+                                  }
+                                >
+                                  {line}
+                                </div>
+                              ))}
+                            </pre>
+                          </div>
+                        );
+                      }
+                      // Codex-style Controlled Terminal Execution Card
+                      if (t.call.name === 'run_workspace_command' && resObj) {
+                        const exitCode = Number(resObj.exitCode ?? 0);
+                        const stdout = String(resObj.stdout || '');
+                        const stderr = String(resObj.stderr || '');
+                        return (
+                          <div key={idx} className="overflow-hidden rounded-2xl bg-[#0a0c12] text-xs ring-1 ring-white/[0.09]">
+                            <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.03] px-3 py-1.5 font-mono text-[11px]">
+                              <span className="truncate text-white/90">$ {String(resObj.command || t.call.args?.command || '')}</span>
+                              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${exitCode === 0 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}`}>
+                                exit {exitCode}
+                              </span>
+                            </div>
+                            {(stdout || stderr) && (
+                              <pre className="max-h-48 overflow-auto whitespace-pre-wrap p-2.5 font-mono text-[11px] leading-5 text-white/75">
+                                {stdout}
+                                {stderr ? `\n${stderr}` : ''}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      }
                       return (
                         <details
                           key={idx}
@@ -3547,112 +3715,148 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     </button>
                   </div>
                 )}
-                <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-[var(--muted-foreground)]">
-                  <button type="button" onClick={() => uiActionsRef.current.copyMessage(m)} className="hover:text-[var(--foreground)]">
-                    {copiedId === m.id ? (isEn ? 'Copied ✓' : '已复制 ✓') : m.failed ? (isEn ? 'Copy Error' : '复制错误信息') : (isEn ? 'Copy Markdown' : '复制 Markdown')}
+                {/* Minimalist ChatGPT / DeepSeek 5-Icon SVG Action Bar */}
+                <div
+                  className={`mt-2 flex flex-wrap items-center gap-1 text-[var(--muted-foreground)] transition-opacity duration-150 ${
+                    active?.messages?.[active.messages.length - 1]?.id === m.id
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => uiActionsRef.current.copyMessage(m)}
+                    title={copiedId === m.id ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy Markdown' : '复制 Markdown')}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+                  >
+                    {copiedId === m.id ? (
+                      <svg className="h-3.5 w-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+                    ) : (
+                      <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>
+                    )}
+                    {copiedId === m.id && <span className="text-[10px] text-emerald-400">{isEn ? 'Copied' : '已复制'}</span>}
                   </button>
                   {!m.failed && m.content && (
                     <>
                       <button
                         type="button"
                         onClick={() => toggleReadAloud(m)}
-                        className={`inline-flex items-center gap-0.5 hover:text-[var(--foreground)] ${speakingMsgId === m.id ? 'font-semibold text-emerald-500' : ''}`}
+                        title={speakingMsgId === m.id ? (isEn ? 'Stop reading' : '停止朗读') : (isEn ? 'Read aloud' : '朗读')}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] ${speakingMsgId === m.id ? 'text-emerald-400' : ''}`}
                       >
-                        <span className="material-icons-round text-[13px]">{speakingMsgId === m.id ? 'stop_circle' : 'volume_up'}</span>
-                        <span>{speakingMsgId === m.id ? (isEn ? 'Stop' : '停止') : (isEn ? 'Read' : '朗读')}</span>
+                        {speakingMsgId === m.id ? (
+                          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+                        ) : (
+                          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /><path d="M19.07 4.93a10 10 0 0 1 0 14.14" /></svg>
+                        )}
                       </button>
                       <button
                         type="button"
                         onClick={() => setCanvasDoc(extractCanvasFromMessage(m.content, active?.title || 'AI 画布'))}
-                        className="inline-flex items-center gap-0.5 hover:text-[#2563eb]"
+                        title={isEn ? 'Open in Canvas' : '在右侧画布中打开'}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-indigo-400"
                       >
-                        <span className="material-icons-round text-[13px]">web</span>
-                        <span>{isEn ? 'Open in Canvas' : '画布预览'}</span>
+                        <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M15 3v18" /></svg>
                       </button>
                     </>
                   )}
                   {(m.status === 'stopped' || m.status === 'interrupted') && m.content && (
-                    <button type="button" disabled={loading} onClick={() => uiActionsRef.current.handleContinueFrom(m.id)} className="font-medium text-amber-500 hover:underline disabled:opacity-40">
+                    <button type="button" disabled={loading} onClick={() => uiActionsRef.current.handleContinueFrom(m.id)} className="rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/25 disabled:opacity-40">
                       {isEn ? 'Continue' : '继续生成'}
                     </button>
                   )}
-                  <button type="button" disabled={loading} onClick={() => uiActionsRef.current.handleRegenerateFrom(m.id)} className="hover:text-[var(--foreground)] disabled:opacity-40">
-                    {isEn ? 'Regenerate' : '重新生成'}
-                  </button>
-                  <button type="button" disabled={loading} onClick={() => uiActionsRef.current.forkConversationFromMessage(m.id)} className="hover:text-[var(--foreground)] disabled:opacity-40">
-                    {isEn ? 'Branch' : '从此处分支'}
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => uiActionsRef.current.handleRegenerateFrom(m.id)}
+                    title={isEn ? 'Regenerate' : '重新生成'}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] disabled:opacity-40"
+                  >
+                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>
                   </button>
                   {Array.isArray(m.versions) && m.versions.length > 1 && (
-                    <span className="jy-tabular inline-flex items-center gap-1 rounded-md border border-[var(--card-border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--foreground)]">
-                      <button type="button" onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, -1)} className="px-0.5 hover:text-emerald-500" aria-label="Previous version">‹</button>
-                      <span>{(typeof m.activeVersion === 'number' ? m.activeVersion : m.versions.length - 1) + 1} / {m.versions.length}</span>
-                      <button type="button" onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, 1)} className="px-0.5 hover:text-emerald-500" aria-label="Next version">›</button>
+                    <span className="jy-tabular inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--foreground)]/[0.06] px-2 text-[11px] font-medium text-[var(--foreground)]">
+                      <button type="button" onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, -1)} className="px-0.5 hover:text-indigo-400" aria-label="Previous version">‹</button>
+                      <span>{(typeof m.activeVersion === 'number' ? m.activeVersion : m.versions.length - 1) + 1}/{m.versions.length}</span>
+                      <button type="button" onClick={() => uiActionsRef.current.handleSwitchMessageVersion(m.id, 1)} className="px-0.5 hover:text-indigo-400" aria-label="Next version">›</button>
                     </span>
                   )}
                   {!m.failed && m.content && (
-                    <>
-                      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--card-border)]/80 bg-[var(--card)]/70 px-1.5 py-0.5 text-[10px]">
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={() => uiActionsRef.current.handleSend(isEn ? 'Condense the previous answer into crisp bullet points keeping only the core formulas and conclusions.' : '把上一条回答精简压缩，只保留最核心的结论、公式和要点。')}
-                          className="rounded px-1 text-[var(--muted-foreground)] transition hover:text-[var(--foreground)] disabled:opacity-40"
-                          title={isEn ? 'Make shorter' : '一键精简'}
-                        >
-                          {isEn ? 'Shorter' : '更精简'}
-                        </button>
-                        <span className="text-[var(--card-border)]">·</span>
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={() => uiActionsRef.current.handleSend(isEn ? 'Re-explain the previous answer more intuitively with a concrete everyday analogy and step-by-step intuition.' : '把上一条回答讲得更通俗直观一些，用生活类比和分步直觉重新解释。')}
-                          className="rounded px-1 text-[var(--muted-foreground)] transition hover:text-[var(--foreground)] disabled:opacity-40"
-                          title={isEn ? 'Explain simpler' : '一键更通俗'}
-                        >
-                          {isEn ? 'Simpler' : '更通俗'}
-                        </button>
-                        <span className="text-[var(--card-border)]">·</span>
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={() => uiActionsRef.current.handleSend(isEn ? 'Turn the concept in your previous answer into an inline interactive visualization (using a jackyun-viz or interactive block) or a clear mermaid flowchart.' : '把上一条回答里的核心概念转成一个可拖动参数的交互式可视化（jackyun-viz 或 interactive 代码块），如果更适合流程则画一张 mermaid 流程图。')}
-                          className="rounded px-1 text-indigo-400 transition hover:text-indigo-300 disabled:opacity-40"
-                          title={isEn ? 'Turn into interactive visual or diagram' : '一键转交互图或流程图'}
-                        >
-                          {isEn ? 'Visualize' : '转交互图'}
-                        </button>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSaveDraft({
-                            kind: 'cue',
-                            title: active?.title || (isEn ? 'AI Study Card' : 'AI 生成复习卡'),
-                            subject: selectedStudyItems.find((s) => s.subject)?.subject || (isEn ? 'General' : '未分类'),
-                            content: m.content,
-                            sourceRef: selectedStudyItems.map((s) => s.title).join(', ') || `${isEn ? 'Chat' : '会话'}：${active?.title || ''}`,
-                          })
-                        }
-                        className="font-medium text-emerald-500 hover:underline"
+                    <details className="relative">
+                      <summary
+                        title={isEn ? 'More actions' : '更多操作（精简 / 通俗 / 交互图 / 分支 / 存 CUE / 存笔记）'}
+                        className="inline-flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-lg transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] [&::-webkit-details-marker]:hidden"
                       >
-                        {isEn ? 'Save as CUE' : '预览并存为 CUE'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSaveDraft({
-                            kind: 'note',
-                            title: `${(active?.title || 'study-note').replace(/[^\w\u4e00-\u9fa5-]+/g, '-').slice(0, 32)}.md`,
-                            subject: '',
-                            content: m.content,
-                            sourceRef: selectedStudyItems.map((s) => s.title).join(', ') || `${isEn ? 'Chat' : '会话'}：${active?.title || ''}`,
-                          })
-                        }
-                        className="font-medium text-sky-400 hover:underline"
-                      >
-                        {isEn ? 'Save as Note' : '预览并存为笔记'}
-                      </button>
-                    </>
+                        <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+                      </summary>
+                      <div className="absolute bottom-8 left-0 z-30 w-44 space-y-0.5 rounded-2xl bg-[var(--card)]/95 p-1.5 text-[11.5px] text-[var(--foreground)] shadow-2xl ring-1 ring-white/[0.10] backdrop-blur-2xl">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); uiActionsRef.current.handleSend(isEn ? 'Condense the previous answer into crisp bullet points keeping only the core formulas and conclusions.' : '把上一条回答精简压缩，只保留最核心的结论、公式和要点。'); }}
+                          className="flex w-full items-center rounded-xl px-2.5 py-1.5 text-left hover:bg-[var(--foreground)]/[0.08] disabled:opacity-40"
+                        >
+                          {isEn ? 'Make shorter' : '更精简'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); uiActionsRef.current.handleSend(isEn ? 'Re-explain the previous answer more intuitively with a concrete everyday analogy and step-by-step intuition.' : '把上一条回答讲得更通俗直观一些，用生活类比和分步直觉重新解释。'); }}
+                          className="flex w-full items-center rounded-xl px-2.5 py-1.5 text-left hover:bg-[var(--foreground)]/[0.08] disabled:opacity-40"
+                        >
+                          {isEn ? 'Explain simpler' : '更通俗直观'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); uiActionsRef.current.handleSend(isEn ? 'Turn the concept in your previous answer into an inline interactive visualization (using a jackyun-viz or interactive block) or a clear mermaid flowchart.' : '把上一条回答里的核心概念转成一个可拖动参数的交互式可视化（jackyun-viz 或 interactive 代码块），如果更适合流程则画一张 mermaid 流程图。'); }}
+                          className="flex w-full items-center rounded-xl px-2.5 py-1.5 text-left text-indigo-400 hover:bg-indigo-500/12 disabled:opacity-40"
+                        >
+                          {isEn ? 'Turn into interactive visual' : '转为交互图 / 流程图'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); uiActionsRef.current.forkConversationFromMessage(m.id); }}
+                          className="flex w-full items-center rounded-xl px-2.5 py-1.5 text-left hover:bg-[var(--foreground)]/[0.08] disabled:opacity-40"
+                        >
+                          {isEn ? 'Branch from here' : '从此处创建新分支'}
+                        </button>
+                        <div className="my-1 border-t border-white/[0.07]" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                            setSaveDraft({
+                              kind: 'cue',
+                              title: active?.title || (isEn ? 'AI Study Card' : 'AI 生成复习卡'),
+                              subject: selectedStudyItems.find((s) => s.subject)?.subject || (isEn ? 'General' : '未分类'),
+                              content: m.content,
+                              sourceRef: selectedStudyItems.map((s) => s.title).join(', ') || `${isEn ? 'Chat' : '会话'}：${active?.title || ''}`,
+                            });
+                          }}
+                          className="flex w-full items-center rounded-xl px-2.5 py-1.5 text-left font-medium text-emerald-400 hover:bg-emerald-500/12"
+                        >
+                          {isEn ? 'Save as CUE Card' : '预览并存为 CUE 卡'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                            setSaveDraft({
+                              kind: 'note',
+                              title: `${(active?.title || 'study-note').replace(/[^\w\u4e00-\u9fa5-]+/g, '-').slice(0, 32)}.md`,
+                              subject: '',
+                              content: m.content,
+                              sourceRef: selectedStudyItems.map((s) => s.title).join(', ') || `${isEn ? 'Chat' : '会话'}：${active?.title || ''}`,
+                            });
+                          }}
+                          className="flex w-full items-center rounded-xl px-2.5 py-1.5 text-left font-medium text-sky-400 hover:bg-sky-500/12"
+                        >
+                          {isEn ? 'Save as Study Note' : '预览并存为笔记'}
+                        </button>
+                      </div>
+                    </details>
                   )}
                 </div>
                 {!loading && !m.failed && m.status !== 'streaming' && m.content && active?.messages?.[active.messages.length - 1]?.id === m.id && (
@@ -3674,7 +3878,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   return (
     <div
       data-ai-workspace=""
-      className="fixed inset-0 z-40 flex h-[100dvh] w-[100vw] overflow-hidden bg-[#09090d] text-white"
+      className="fixed inset-0 z-40 flex h-[100dvh] w-[100vw] overflow-hidden bg-[var(--background)] text-[var(--foreground)]"
       style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif' }}
       onDragEnter={(e) => {
         e.preventDefault();
@@ -4271,6 +4475,40 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               <option value="yes">{isEn ? 'Vision: Supported' : '识图：支持'}</option>
               <option value="no">{isEn ? 'Vision: Text-Only' : '识图：不支持'}</option>
             </select>
+            <button
+              type="button"
+              disabled={fetchingProviderModels || !pBaseUrl.trim()}
+              onClick={async () => {
+                setFetchingProviderModels(true);
+                setProviderModelFetchError('');
+                setFetchedProviderModels([]);
+                try {
+                  const cleanBase = pBaseUrl.trim().replace(/\/+$/, '');
+                  const url = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
+                  const headers: Record<string, string> = { Accept: 'application/json' };
+                  if (pApiKey.trim()) headers.Authorization = `Bearer ${pApiKey.trim()}`;
+                  const res = await fetch(url, { headers });
+                  const j = await res.json().catch(() => null);
+                  const arr = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : [];
+                  const ids = arr
+                    .map((item: { id?: string; name?: string }) => String(item?.id || item?.name || '').trim())
+                    .filter(Boolean)
+                    .slice(0, 40);
+                  if (ids.length === 0) {
+                    setProviderModelFetchError(isEn ? 'No models returned (check Base URL / API Key)' : '未拉取到模型列表，请检查 Base URL 或 API Key');
+                  } else {
+                    setFetchedProviderModels(ids);
+                  }
+                } catch {
+                  setProviderModelFetchError(isEn ? 'Failed to fetch /models (CORS or network)' : '拉取 /models 失败，可手动填写模型名');
+                } finally {
+                  setFetchingProviderModels(false);
+                }
+              }}
+              className="rounded-xl bg-indigo-500/15 px-3 py-2 text-xs font-medium text-indigo-400 transition-colors hover:bg-indigo-500/25 disabled:opacity-40"
+            >
+              {fetchingProviderModels ? (isEn ? 'Fetching…' : '拉取中…') : (isEn ? 'Fetch Models' : '拉取模型列表')}
+            </button>
             <input
               type="password"
               value={pApiKey}
@@ -4283,6 +4521,34 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               {isEn ? '+ Save Profile' : '+ 保存档案'}
             </button>
           </form>
+
+          {providerModelFetchError && (
+            <div className="text-[11px] text-amber-400">{providerModelFetchError}</div>
+          )}
+          {fetchedProviderModels.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                {isEn ? 'Discovered models (click to fill):' : '已发现模型（点击填入）：'}
+              </span>
+              {fetchedProviderModels.map((mid) => (
+                <button
+                  key={mid}
+                  type="button"
+                  onClick={() => {
+                    setPModel(mid);
+                    if (!pName.trim()) setPName(mid.split('/').pop() || mid);
+                  }}
+                  className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
+                    pModel === mid
+                      ? 'bg-indigo-500 text-white'
+                      : 'bg-[var(--foreground)]/[0.07] text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.14]'
+                  }`}
+                >
+                  {mid}
+                </button>
+              ))}
+            </div>
+          )}
 
           {pNotice && <div className={`text-xs ${pNoticeIsError ? 'text-rose-500' : 'text-emerald-500'}`}>{pNotice}</div>}
 
@@ -5973,49 +6239,105 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       }}
                     />
 
-                    {/* Active Mode Chips (Only shown when explicitly enabled) */}
-                    {(allowWebSearch || deepResearchMode || canvasMode || studyLearnMode || activeProjectId) && (
-                      <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1.5">
-                        {activeProjectId && (() => {
-                          const proj = aiProjects.find((p) => p.id === activeProjectId);
-                          return proj ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
-                              <span className="material-icons-round text-[13px]" style={{ color: proj.color }}>{proj.icon}</span>
-                              <span>{proj.name}</span>
-                              <button type="button" onClick={() => setActiveProjectId(null)} className="ml-0.5 hover:text-white">×</button>
-                            </span>
-                          ) : null;
-                        })()}
-                        {studyLearnMode && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
-                            <span className="material-icons-round text-[13px]">school</span>
-                            <span>{isEn ? 'Study & Learn' : '学习引导'}</span>
-                            <button type="button" onClick={() => setStudyLearnMode(false)} className="ml-0.5 hover:text-white">×</button>
+                    {/* DeepSeek / Codex Quick-Toggle Capsule Bar */}
+                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1.5">
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        onClick={() => {
+                          const turningOn = thinkingEffort === 'off';
+                          setThinkingEffort(turningOn ? 'high' : 'off');
+                          // Auto-switch DeepSeek V3 <-> R1 when both profiles exist
+                          if (selectedModel?.kind === 'profile') {
+                            const curName = (selectedModel.displayName || '').toLowerCase();
+                            if (turningOn && curName.includes('deepseek-chat')) {
+                              const r1 = modelOptions.find((o) => o.kind === 'profile' && o.displayName.toLowerCase().includes('deepseek-reasoner'));
+                              if (r1) setSelectedKey(r1.key);
+                            } else if (!turningOn && curName.includes('deepseek-reasoner')) {
+                              const v3 = modelOptions.find((o) => o.kind === 'profile' && o.displayName.toLowerCase().includes('deepseek-chat'));
+                              if (v3) setSelectedKey(v3.key);
+                            }
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
+                          thinkingEffort !== 'off'
+                            ? 'bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-400/40'
+                            : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z" /><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z" /></svg>
+                        <span>{isEn ? 'DeepThink' : '深度思考'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        onClick={() => {
+                          const next = !allowWebSearch;
+                          setAllowWebSearch(next);
+                          if (next && !harnessMode) setHarnessMode(true);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
+                          allowWebSearch
+                            ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40'
+                            : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M2 12h20" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></svg>
+                        <span>{isEn ? 'Search' : '联网搜索'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        onClick={() => setMentionOpen((v) => !v)}
+                        className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
+                          mentionOpen
+                            ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+                            : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        <span>@ {isEn ? 'Context' : '引用'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        onClick={() => setArenaModalOpen(true)}
+                        title={isEn ? 'Compare multiple models side-by-side' : '多模型并排对比 PK'}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--foreground)]/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] transition-all hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]"
+                      >
+                        <span>{isEn ? 'Compare' : '并排对比'}</span>
+                      </button>
+
+                      {activeProjectId && (() => {
+                        const proj = aiProjects.find((p) => p.id === activeProjectId);
+                        return proj ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
+                            <span>{proj.name}</span>
+                            <button type="button" onClick={() => setActiveProjectId(null)} className="ml-0.5 hover:text-white">×</button>
                           </span>
-                        )}
-                        {allowWebSearch && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2.5 py-0.5 text-[11px] font-medium text-sky-400">
-                            <span className="material-icons-round text-[13px]">public</span>
-                            <span>{isEn ? 'Search' : '联网'}</span>
-                            <button type="button" onClick={() => setAllowWebSearch(false)} className="ml-0.5 hover:text-white">×</button>
-                          </span>
-                        )}
-                        {deepResearchMode && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/12 px-2.5 py-0.5 text-[11px] font-medium text-indigo-400">
-                            <span className="material-icons-round text-[13px]">travel_explore</span>
-                            <span>{isEn ? 'Deep Research' : '深度研究'}</span>
-                            <button type="button" onClick={() => setDeepResearchMode(false)} className="ml-0.5 hover:text-white">×</button>
-                          </span>
-                        )}
-                        {canvasMode && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
-                            <span className="material-icons-round text-[13px]">view_quilt</span>
-                            <span>{isEn ? 'Canvas' : '画布'}</span>
-                            <button type="button" onClick={() => setCanvasMode(false)} className="ml-0.5 hover:text-white">×</button>
-                          </span>
-                        )}
-                      </div>
-                    )}
+                        ) : null;
+                      })()}
+                      {studyLearnMode && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+                          <span>{isEn ? 'Study & Learn' : '学习引导'}</span>
+                          <button type="button" onClick={() => setStudyLearnMode(false)} className="ml-0.5 hover:text-white">×</button>
+                        </span>
+                      )}
+                      {deepResearchMode && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/12 px-2.5 py-0.5 text-[11px] font-medium text-indigo-400">
+                          <span>{isEn ? 'Deep Research' : '深度研究'}</span>
+                          <button type="button" onClick={() => setDeepResearchMode(false)} className="ml-0.5 hover:text-white">×</button>
+                        </span>
+                      )}
+                      {canvasMode && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                          <span>{isEn ? 'Canvas' : '画布'}</span>
+                          <button type="button" onClick={() => setCanvasMode(false)} className="ml-0.5 hover:text-white">×</button>
+                        </span>
+                      )}
+                    </div>
 
                     <div className="flex items-end gap-1.5">
                       <button
@@ -6063,13 +6385,26 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                         <span className="material-icons-round text-[18px]">school</span>
                       </button>
 
+                      <button
+                        type="button"
+                        data-no-focus-ring="true"
+                        title={isEn ? 'Insert Context Clear Divider (⌘L)' : '插入上下文分割线（⌘L · 保留聊天记录但不发给 AI）'}
+                        disabled={!active || active.messages.length === 0 || loading}
+                        onClick={insertContextDivider}
+                        className="jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] disabled:opacity-30"
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h18" /><path d="M7 7l-4 5 4 5" /><path d="M17 7l4 5-4 5" /></svg>
+                      </button>
+
                       <textarea
                         ref={composerTextareaRef}
                         data-no-focus-ring="true"
                         rows={1}
                         value={input}
                         onChange={(e) => {
-                          setInput(e.target.value);
+                          const val = e.target.value;
+                          setInput(val);
+                          setMentionOpen(/(?:^|\s)@$/.test(val));
                           const el = e.currentTarget;
                           el.style.height = 'auto';
                           el.style.height = `${Math.min(200, Math.max(40, el.scrollHeight))}px`;
@@ -6081,6 +6416,25 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                         onPaste={handleComposerPaste}
                         onKeyDown={(e) => {
                           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l') {
+                            e.preventDefault();
+                            insertContextDivider();
+                            return;
+                          }
+                          if (e.key === 'ArrowUp' && !input.trim() && active && !loading) {
+                            const lastUser = [...active.messages].reverse().find((m) => m.role === 'user' && !m.isContextDivider);
+                            if (lastUser) {
+                              e.preventDefault();
+                              setEditingMsgId(lastUser.id);
+                              setEditingText(stripLegacyAttachmentDump(lastUser.content));
+                              return;
+                            }
+                          }
+                          if (e.key === 'Escape' && mentionOpen) {
+                            e.preventDefault();
+                            setMentionOpen(false);
+                            return;
+                          }
                           if (input.startsWith('/') && slashItems.length > 0) {
                             if (e.key === 'ArrowDown') {
                               e.preventDefault();
@@ -6775,6 +7129,70 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         }}
         onRefreshPersonas={refreshPersonas}
       />
+      {/* @ Mention Quick-Context Popover (Codex / Cursor style) */}
+      {mentionOpen && (
+        <div className="fixed bottom-24 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 rounded-2xl bg-[var(--card)]/95 p-2 shadow-2xl ring-1 ring-white/[0.12] backdrop-blur-2xl">
+          <div className="flex items-center justify-between px-2.5 py-1 text-[10.5px] font-semibold text-[var(--muted-foreground)]">
+            <span>{isEn ? 'Quick @ Mention Context' : '@ 快捷挂载上下文'}</span>
+            <button type="button" onClick={() => setMentionOpen(false)} className="hover:text-[var(--foreground)]">Esc</button>
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {[
+              { label: isEn ? '@Today Timetable' : '@今日课表', prompt: '请先读取我今天的课表，' },
+              { label: isEn ? '@Today Tasks' : '@今日待办任务', prompt: '请先查看我今天的待办任务，' },
+              { label: isEn ? '@CUE Wrongbook' : '@CUE 错题库', prompt: '请检索我的本地 CUE 错题库，' },
+              { label: isEn ? '@Workspace Files' : '@本地工作区文件', prompt: '请列出并查看我当前授权工作区的文件，' },
+              { label: isEn ? '@Knowledge Base' : '@知识库文档 (RAG)', action: () => { toggleRagEnabled(true); setRagModalOpen(true); } },
+              { label: isEn ? '@Study Notes' : '@本地学习笔记', prompt: '请读取我的本地学习笔记列表，' },
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => {
+                  setMentionOpen(false);
+                  if (item.action) {
+                    setInput((prev) => prev.replace(/@$/, ''));
+                    item.action();
+                  } else if (item.prompt) {
+                    setInput((prev) => `${prev.replace(/@$/, '')}${item.prompt}`);
+                    composerTextareaRef.current?.focus();
+                  }
+                }}
+                className="flex items-center rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08]"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Image Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/85 p-6 backdrop-blur-md"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="relative max-h-[90vh] max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={lightboxImage.dataUrl}
+              alt={lightboxImage.name}
+              className="max-h-[86vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl ring-1 ring-white/15"
+            />
+            <div className="mt-2 flex items-center justify-between text-xs text-white/80">
+              <span className="truncate">{lightboxImage.name}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="rounded-full bg-white/15 px-3 py-1 font-medium text-white hover:bg-white/25"
+              >
+                {isEn ? 'Close' : '关闭'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <VoiceLiveModal
         open={voiceCallMode}
         phase={voiceCallPhase}

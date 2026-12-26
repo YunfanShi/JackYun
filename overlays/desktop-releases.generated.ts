@@ -34,11 +34,68 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.4.12";
+export const DESKTOP_CURRENT_VERSION = "0.5.0";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-26";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.0",
+    "date": "2026-12-26",
+    "channel": "stable",
+    "user": {
+      "title": "Codex + DeepSeek + Chatbox 级 AI 工作台与 Agent Harness 全面进化",
+      "summary": "里程碑大版本 v0.5.0：彻底升级 AI 渲染引擎（段落级增量锁定 + 未闭合 LaTeX 防炸 + 表格一键复制 Excel/导出 CSV）、重做 DeepSeek/o3 实时计时思考框、极简 5 图标消息操作栏并修好深浅双主题；新增 Chatbox 级 ⌘L 上下文分割线、@ 快捷引用、长文本粘贴折叠、图片灯箱与一键拉取 /v1/models；升级 Codex 级 Agent Harness（工作区文件编辑/创建红绿 Diff 卡片、检查点一键回滚、受控终端执行卡片）及 Canvas ⌘K 局部选中改写。",
+      "categories": [
+        "Codex Harness",
+        "DeepSeek 体验",
+        "Chatbox 生产力",
+        "120fps 渲染"
+      ],
+      "highlights": [
+        {
+          "label": "120fps 段落增量渲染 + DeepSeek/o3 实时计时思考框",
+          "detail": "流式输出仅重解析末尾活跃段落且自动保护未闭合 $$ 公式防闪红，停止流式期间写 localStorage 消除卡顿；思考框改为左侧细竖线引文样式并实时秒表计时（已深度思考 · 用时 Xs），表格新增一键复制 Excel / 导出 CSV。"
+        },
+        {
+          "label": "Codex 级本地工作区文件 Diff 编辑、一键回滚与终端执行",
+          "detail": "Agent Harness 新增 edit_workspace_file / write_workspace_file / run_workspace_command（含路径越界、敏感文件与高危命令拦截），聊天流原地渲染红绿 Unified Diff 卡片与检查点「回滚此修改」按钮，以及黑底终端退出码/输出卡片。"
+        },
+        {
+          "label": "DeepSeek 双胶囊 + Chatbox 级 ⌘L 分割线 / @ 引用 / Provider Hub",
+          "detail": "输入框常驻「深度思考」（DeepSeek V3↔R1 自动切换）、「联网搜索」、「@ 引用」与「并排对比」胶囊；支持 ⌘L 插入上下文分割线、>1500 字长粘贴自动折叠为文件卡、↑ 快速编辑上条、图片灯箱以及 API 档案一键拉取 /v1/models。"
+        },
+        {
+          "label": "极简 5 图标操作栏 + Canvas ⌘K 局部选中改写 + 深浅双主题",
+          "detail": "消息底部瘦身为 5 个线性 SVG 图标 + ⋯ 菜单；Canvas 编辑器选中任意片段弹出 ⌘K 局部改写条并保留版本历史；修复主容器硬编码深色以兼容浅色主题。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "v0.5.0 Codex Workspace Diff/Terminal/Rollback Harness, Incremental Markdown, DeepSeek Pills & Canvas ⌘K",
+      "summary": "Upgraded desktop-markdown-renderer.tsx with block-level React.memo and streaming LaTeX stabilization; redesigned ThinkingStreamBox with stopwatch and left-rail quote; added Codex edit_workspace_file, write_workspace_file, run_workspace_command & rollbackCheckpoint in agent-harness.cjs with full unit tests; added ⌘L context divider, @ mentions, /v1/models fetch, DeepSeek V3/R1 auto-switch pills, image lightbox, and Canvas ⌘K partial rewrite.",
+      "categories": [
+        "Agent Harness",
+        "AI Workspace",
+        "Markdown Engine",
+        "Canvas"
+      ],
+      "changes": {
+        "added": [
+          "Codex-grade edit_workspace_file, write_workspace_file, run_workspace_command and rollbackCheckpoint in src/agent-harness.cjs with unit tests (tests/agent-harness-codex.test.mjs)",
+          "Red/green Unified Diff cards with 1-click Rollback and Terminal output cards in desktop-ai-workspace.tsx",
+          "⌘L Context Clear Divider, @ Mention quick-context menu, >1500-char paste folding, click-to-zoom Image Lightbox, and Provider Hub /v1/models fetch",
+          "DeepSeek Dual Pills (DeepThink with V3<->R1 auto-switch + Web Search) and Canvas ⌘K selection partial rewrite"
+        ],
+        "changed": [
+          "Upgraded desktop-markdown-renderer.tsx with block-level memoization, unclosed LaTeX tail protection, and Table Copy-Excel / Export-CSV toolbar",
+          "Redesigned ThinkingStreamBox with live elapsed stopwatch and left-border quote style; slimmed message footer to 5 SVG icons + more popover; fixed Light/Dark theme root tokens and eliminated 300ms localStorage writes during streaming"
+        ],
+        "fixed": []
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.4.12",
     "date": "2026-12-26",

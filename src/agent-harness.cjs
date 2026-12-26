@@ -7,7 +7,7 @@ const os = require('node:os');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
 const { CordisKernel } = require('./cordis-kernel.cjs');
 const { openFocusDb } = require('./focus-db.cjs');
@@ -208,6 +208,8 @@ const WRITE_TOOLS = new Set([
   'write_study_note',
   'create_cue_card',
   'create_study_task',
+  'edit_workspace_file',
+  'write_workspace_file',
 ]);
 
 const COMMAND_TOOLS = new Set([
@@ -216,6 +218,7 @@ const COMMAND_TOOLS = new Set([
   'open_floating_window',
   'close_floating_window',
   'control_lan_host',
+  'run_workspace_command',
 ]);
 
 const DATA_READ_TOOLS = new Set([
@@ -441,6 +444,27 @@ function createDesktopHarness(dataDirProvider) {
     };
     saveWorkspaceRoots([...existing.map(({ id, label: l, path: p, addedAt }) => ({ id, label: l, path: p, addedAt })), entry]);
     return { ...entry, exists: true };
+  }
+
+  const fileCheckpoints = new Map();
+
+  function rollbackCheckpoint(checkpointId) {
+    const id = String(checkpointId || '').trim();
+    const cp = fileCheckpoints.get(id);
+    if (!cp) throw new Error('未找到对应的文件检查点（可能已过期或已被回滚）');
+    if (cp.existed) {
+      fs.mkdirSync(path.dirname(cp.absPath), { recursive: true });
+      fs.writeFileSync(cp.absPath, cp.previousContent, 'utf8');
+    } else if (fs.existsSync(cp.absPath)) {
+      fs.unlinkSync(cp.absPath);
+    }
+    fileCheckpoints.delete(id);
+    return {
+      ok: true,
+      checkpointId: id,
+      path: cp.relPath,
+      restored: cp.existed ? 'reverted_content' : 'deleted_created_file',
+    };
   }
 
   function removeWorkspaceRoot(idOrPath) {
@@ -1433,6 +1457,195 @@ function createDesktopHarness(dataDirProvider) {
         };
         walk(realPath);
         return { rootId: root.id, query: q, scannedFiles, matched: matches.length, matches };
+      },
+    });
+
+    // Codex-grade Unified Diff + File Checkpoint Rollback helpers
+    const MAX_CHECKPOINTS = 60;
+    const DANGEROUS_CMD_RE = /\b(sudo|mkfs|shutdown|reboot|halt|poweroff|diskutil\s+erase)\b|rm\s+-[a-z]*r[a-z]*f\s+\/(?:\s|$)|:\(\)\s*\{|dd\s+if=.*of=\/dev\/|(?:curl|wget)[^|\n]+\|\s*(?:ba)?sh/i;
+
+    function buildSimpleUnifiedDiff(beforeStr, afterStr, relPath) {
+      const a = String(beforeStr || '').split(/\r?\n/);
+      const b = String(afterStr || '').split(/\r?\n/);
+      let prefix = 0;
+      while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+      let suffix = 0;
+      while (
+        suffix < a.length - prefix &&
+        suffix < b.length - prefix &&
+        a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+      ) {
+        suffix += 1;
+      }
+      const removed = a.slice(prefix, a.length - suffix);
+      const added = b.slice(prefix, b.length - suffix);
+      const ctxBefore = a.slice(Math.max(0, prefix - 2), prefix);
+      const ctxAfter = a.slice(a.length - suffix, Math.min(a.length, a.length - suffix + 2));
+      const lines = [
+        `--- a/${relPath}`,
+        `+++ b/${relPath}`,
+        `@@ -${Math.max(1, prefix - ctxBefore.length + 1)},${ctxBefore.length + removed.length + ctxAfter.length} +${Math.max(1, prefix - ctxBefore.length + 1)},${ctxBefore.length + added.length + ctxAfter.length} @@`,
+        ...ctxBefore.map((l) => ` ${l}`),
+        ...removed.map((l) => `-${l}`),
+        ...added.map((l) => `+${l}`),
+        ...ctxAfter.map((l) => ` ${l}`),
+      ];
+      return {
+        diffText: lines.join('\n').slice(0, 12_000),
+        addedLines: added.length,
+        removedLines: removed.length,
+      };
+    }
+
+    function resolveAuthorizedWritablePath(relTarget, rootId = '') {
+      const raw = String(relTarget || '').trim();
+      if (!raw) throw new Error('请提供目标文件路径');
+      const roots = listWorkspaceRoots().filter((r) => r.exists);
+      if (roots.length === 0) {
+        throw new Error('尚未授权任何本地工作区目录。请先在工作区设置中添加目录。');
+      }
+      const root = rootId
+        ? roots.find((r) => r.id === rootId || r.label === rootId || r.path === rootId)
+        : roots[0];
+      if (!root) throw new Error(`未找到已授权工作区：${rootId}`);
+      const rootReal = fs.realpathSync(root.path);
+      const absTarget = path.resolve(rootReal, raw);
+      const rel = path.relative(rootReal, absTarget);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error('安全沙箱拦截：禁止访问授权工作区之外的路径');
+      }
+      const base = path.basename(absTarget);
+      if (SENSITIVE_FILE_RE.test(base)) {
+        throw new Error(`安全沙箱拦截：禁止修改敏感配置文件或密钥（${base}）`);
+      }
+      return { absPath: absTarget, relPath: rel, root };
+    }
+
+    function saveFileCheckpoint(absPath, relPath) {
+      const existed = fs.existsSync(absPath);
+      const previousContent = existed ? fs.readFileSync(absPath, 'utf8') : '';
+      const id = `cp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      if (fileCheckpoints.size >= MAX_CHECKPOINTS) {
+        const oldest = fileCheckpoints.keys().next().value;
+        if (oldest) fileCheckpoints.delete(oldest);
+      }
+      fileCheckpoints.set(id, { id, absPath, relPath, existed, previousContent, createdAt: Date.now() });
+      return { id, existed, previousContent };
+    }
+
+    ctx.registerTool({
+      name: 'edit_workspace_file',
+      description: '在已授权本地工作区中精确替换文件片段（生成红绿 Unified Diff 并自动保存可回滚检查点）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          filePath: { type: 'string', description: '相对工作区根路径的文件路径（必填）' },
+          target: { type: 'string', description: '要被替换的原始精确文本片段（必填）' },
+          replacement: { type: 'string', description: '替换后的新文本（必填）' },
+          rootId: { type: 'string', description: '工作区 ID 或名称（可选）' },
+        },
+        required: ['filePath', 'target', 'replacement'],
+      },
+      execute: ({ filePath, target, replacement, rootId = '' } = {}) => {
+        const { absPath, relPath, root } = resolveAuthorizedWritablePath(filePath, rootId);
+        if (!fs.existsSync(absPath)) throw new Error(`文件不存在：${relPath}`);
+        const orig = fs.readFileSync(absPath, 'utf8');
+        const targetStr = String(target ?? '');
+        const replStr = String(replacement ?? '');
+        if (!targetStr) throw new Error('target 不能为空');
+        if (!orig.includes(targetStr)) {
+          throw new Error(`在 ${relPath} 中未找到完全匹配的 target 片段，请先 read_workspace_file 核对内容`);
+        }
+        const cp = saveFileCheckpoint(absPath, relPath);
+        const updated = orig.replace(targetStr, replStr);
+        fs.writeFileSync(absPath, updated, 'utf8');
+        const diff = buildSimpleUnifiedDiff(orig, updated, relPath);
+        return {
+          ok: true,
+          rootId: root.id,
+          path: relPath,
+          checkpointId: cp.id,
+          ...diff,
+        };
+      },
+    });
+
+    ctx.registerTool({
+      name: 'write_workspace_file',
+      description: '在已授权本地工作区中新建或覆写文本文件（生成红绿 Unified Diff 并自动保存可回滚检查点）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          filePath: { type: 'string', description: '相对工作区根路径的文件路径（必填）' },
+          content: { type: 'string', description: '完整文件内容（必填）' },
+          rootId: { type: 'string', description: '工作区 ID 或名称（可选）' },
+        },
+        required: ['filePath', 'content'],
+      },
+      execute: ({ filePath, content, rootId = '' } = {}) => {
+        const { absPath, relPath, root } = resolveAuthorizedWritablePath(filePath, rootId);
+        const cp = saveFileCheckpoint(absPath, relPath);
+        const nextStr = String(content ?? '');
+        fs.mkdirSync(path.dirname(absPath), { recursive: true });
+        fs.writeFileSync(absPath, nextStr, 'utf8');
+        const diff = buildSimpleUnifiedDiff(cp.previousContent, nextStr, relPath);
+        return {
+          ok: true,
+          created: !cp.existed,
+          rootId: root.id,
+          path: relPath,
+          checkpointId: cp.id,
+          ...diff,
+        };
+      },
+    });
+
+    ctx.registerTool({
+      name: 'run_workspace_command',
+      description: '在已授权本地工作区目录中受控执行终端命令（如 python3、node、pytest、git status 等），返回标准输出与退出码。',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: '要执行的 Shell 命令（必填）' },
+          rootId: { type: 'string', description: '工作区 ID 或名称（可选）' },
+          timeoutMs: { type: 'number', description: '超时时间毫秒（默认 15000，最大 30000）' },
+        },
+        required: ['command'],
+      },
+      execute: ({ command, rootId = '', timeoutMs = 15000 } = {}) => {
+        const cmd = String(command || '').trim();
+        if (!cmd) throw new Error('请提供要执行的命令');
+        if (DANGEROUS_CMD_RE.test(cmd)) {
+          throw new Error('安全沙箱拦截：禁止执行高危破坏性系统命令');
+        }
+        const roots = listWorkspaceRoots().filter((r) => r.exists);
+        if (roots.length === 0) {
+          throw new Error('尚未授权任何本地工作区目录，无法执行工作区命令');
+        }
+        const root = rootId
+          ? roots.find((r) => r.id === rootId || r.label === rootId || r.path === rootId)
+          : roots[0];
+        if (!root) throw new Error(`未找到已授权工作区：${rootId}`);
+        const cwd = fs.realpathSync(root.path);
+        const capTimeout = Math.max(1000, Math.min(30_000, Number(timeoutMs) || 15_000));
+        const t0 = Date.now();
+        const child = spawnSync('/bin/zsh', ['-lc', cmd], {
+          cwd,
+          encoding: 'utf8',
+          timeout: capTimeout,
+          maxBuffer: 256 * 1024,
+        });
+        const durationMs = Date.now() - t0;
+        const exitCode = typeof child.status === 'number' ? child.status : -1;
+        return {
+          ok: exitCode === 0 && !child.error,
+          command: cmd,
+          cwd: root.label || cwd,
+          exitCode,
+          durationMs,
+          stdout: String(child.stdout || '').slice(0, 12_000),
+          stderr: String(child.stderr || (child.error ? child.error.message : '')).slice(0, 6_000),
+        };
       },
     });
   });
@@ -2453,6 +2666,8 @@ ${schemaText}
     listWorkspaceRoots,
     addWorkspaceRoot,
     removeWorkspaceRoot,
+    rollbackCheckpoint,
+    listCheckpoints: () => [...fileCheckpoints.values()].map(({ id, relPath, existed, createdAt }) => ({ id, path: relPath, existed, createdAt })),
     getSessionPlan: (sid) => sessionPlans.get(normalizeSessionId(sid)) || null,
   };
 }
@@ -2582,6 +2797,10 @@ function handleHarnessApi(request, response) {
         });
         return sendJson(response, 200, { result: out });
       }
+      if (action === 'rollback-checkpoint') {
+        const out = defaultHarness.rollbackCheckpoint(body.checkpointId);
+        return sendJson(response, 200, { result: out });
+      }
       if (action === 'reject-tool') {
         const out = defaultHarness.rejectToolExecution({
           sessionId: body.sessionId,
@@ -2682,4 +2901,5 @@ module.exports = {
   defaultHarness,
   handleHarnessApi,
   WRITE_TOOLS,
+  COMMAND_TOOLS,
 };

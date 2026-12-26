@@ -115,6 +115,7 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   reasoning?: string;
+  isContextDivider?: boolean;
   failed?: boolean;
   status?: 'complete' | 'streaming' | 'stopped' | 'interrupted' | 'error';
   finishReason?: string;
@@ -333,54 +334,81 @@ export const ThinkingStreamBox = memo(function ThinkingStreamBox({
   isEn?: boolean;
 }) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
-  const userScrolledUpRef = useRef(false);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const startAtRef = useRef<number | null>(null);
 
-  const isOpen = manualOpen !== null ? manualOpen : (isActivelyThinking && !hasAnswerContent);
+  const thinkingNow = isActivelyThinking && !hasAnswerContent;
+  const isOpen = manualOpen !== null ? manualOpen : thinkingNow;
   const approxTokens = useMemo(() => estimateTokenCount(reasoning), [reasoning]);
 
+  // Live stopwatch while actively thinking; freezes cleanly once answer starts
   useEffect(() => {
-    if (!isOpen || userScrolledUpRef.current) return;
-    const el = boxRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
+    if (!thinkingNow) return;
+    if (startAtRef.current === null) {
+      startAtRef.current = Date.now();
     }
-  }, [reasoning, isOpen]);
+    const tick = () => {
+      if (startAtRef.current !== null) {
+        setElapsedSec(Math.max(1, Math.round((Date.now() - startAtRef.current) / 1000)));
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [thinkingNow]);
+
+  // Extract latest non-empty thought headline for collapsed preview (ChatGPT o3 / DeepSeek style)
+  const latestHeadline = useMemo(() => {
+    const lines = String(reasoning || '')
+      .split('\n')
+      .map((l) => l.replace(/^[#>*\-\d.\s]+/, '').trim())
+      .filter((l) => l.length >= 4);
+    const tail = lines[lines.length - 1] || '';
+    return tail.length > 48 ? `${tail.slice(0, 48)}…` : tail;
+  }, [reasoning]);
+
+  const headerLabel = thinkingNow
+    ? (isEn
+        ? `Thinking${elapsedSec > 0 ? ` ${elapsedSec}s` : ''}…`
+        : `正在深度思考${elapsedSec > 0 ? ` ${elapsedSec}s` : ''}…`)
+    : elapsedSec > 0
+      ? (isEn ? `Thought for ${elapsedSec}s` : `已深度思考（用时 ${elapsedSec} 秒）`)
+      : (isEn ? `Thought process (~${approxTokens} tokens)` : `已深度思考（~${approxTokens} tokens）`);
 
   return (
-    <div className="mb-2.5 overflow-hidden rounded-2xl bg-white/[0.045] text-xs text-white/65 ring-1 ring-white/[0.09] backdrop-blur-2xl">
+    <div className="mb-3 text-xs text-[var(--muted-foreground)]">
       <button
         type="button"
-        onClick={() => setManualOpen((prev) => !(prev !== null ? prev : (isActivelyThinking && !hasAnswerContent)))}
-        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left font-medium transition-colors hover:bg-white/[0.06]"
+        onClick={() => setManualOpen((prev) => !(prev !== null ? prev : thinkingNow))}
+        className="inline-flex max-w-full items-center gap-2 rounded-full bg-[var(--foreground)]/[0.05] px-3 py-1.5 text-left font-medium text-[var(--foreground)]/80 transition-colors hover:bg-[var(--foreground)]/[0.09] hover:text-[var(--foreground)]"
       >
-        <span className="flex items-center gap-2">
-          {isActivelyThinking && !hasAnswerContent ? (
-            <span className="h-2 w-2 animate-pulse rounded-full bg-sky-400" />
-          ) : (
-            <span className="material-icons-round text-[14px] opacity-75">psychology</span>
-          )}
-          <span>
-            {isActivelyThinking && !hasAnswerContent
-              ? (isEn ? `Thinking… (~${approxTokens} tokens)` : `正在深度思考… (~${approxTokens} tokens)`)
-              : (isEn ? `Thought process (~${approxTokens} tokens)` : `深度思考过程 (~${approxTokens} tokens)`)}
-          </span>
-        </span>
-        <span className="material-icons-round text-sm opacity-70 transition-transform" style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}>
-          expand_more
-        </span>
+        {thinkingNow ? (
+          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-400" />
+        ) : (
+          <svg className="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z" />
+            <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z" />
+          </svg>
+        )}
+        <span className="shrink-0">{headerLabel}</span>
+        {!isOpen && latestHeadline && (
+          <span className="hidden truncate text-[11px] font-normal opacity-60 sm:inline">· {latestHeadline}</span>
+        )}
+        <svg
+          className="h-3.5 w-3.5 shrink-0 opacity-65 transition-transform duration-200"
+          style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
       </button>
       {isOpen && (
-        <div
-          ref={boxRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            userScrolledUpRef.current = el.scrollHeight - el.scrollTop - el.clientHeight > 28;
-          }}
-          className={`min-h-[56px] overflow-y-auto border-t border-white/[0.08] bg-black/25 px-3.5 py-2.5 whitespace-pre-wrap text-[12px] leading-5 text-white/65 ${
-            isActivelyThinking && !hasAnswerContent ? 'max-h-44' : 'max-h-72'
-          }`}
-        >
+        <div className="mt-2 ml-2 border-l-2 border-indigo-400/35 pl-3.5 text-[12.5px] leading-6 text-[var(--muted-foreground)] whitespace-pre-wrap">
           {reasoning}
         </div>
       )}

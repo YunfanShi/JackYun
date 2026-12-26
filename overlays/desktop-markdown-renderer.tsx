@@ -513,11 +513,75 @@ function MarkdownCode({ className: codeClass, children, ...rest }: React.HTMLAtt
 }
 
 function MarkdownTable({ children, ...rest }: React.TableHTMLAttributes<HTMLTableElement>) {
+  const { lang } = useLanguage();
+  const isEn = lang === 'en';
+  const tableRef = React.useRef<HTMLTableElement>(null);
+  const [copiedTsv, setCopiedTsv] = useState(false);
+
+  const extractRows = (): string[][] => {
+    const tbl = tableRef.current;
+    if (!tbl) return [];
+    const rows: string[][] = [];
+    tbl.querySelectorAll('tr').forEach((tr) => {
+      const cells: string[] = [];
+      tr.querySelectorAll('th, td').forEach((cell) => {
+        cells.push((cell.textContent || '').replace(/\s+/g, ' ').trim());
+      });
+      if (cells.length > 0) rows.push(cells);
+    });
+    return rows;
+  };
+
+  const handleCopyTsv = async () => {
+    const rows = extractRows();
+    if (!rows.length) return;
+    const tsv = rows.map((r) => r.map((c) => c.replace(/\t/g, ' ')).join('\t')).join('\n');
+    try {
+      await navigator.clipboard.writeText(tsv);
+      setCopiedTsv(true);
+      setTimeout(() => setCopiedTsv(false), 1600);
+    } catch {}
+  };
+
+  const handleDownloadCsv = () => {
+    const rows = extractRows();
+    if (!rows.length) return;
+    const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const csv = '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\n');
+    try {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `jackyun-table-${Date.now()}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {}
+  };
+
   return (
-    <div className="my-2.5 overflow-x-auto rounded-xl border border-[var(--card-border)]">
-      <table className="m-0 w-full border-collapse text-left text-[13px]" {...rest}>
-        {children}
-      </table>
+    <div className="group/tbl relative my-2.5 overflow-hidden rounded-xl border border-[var(--card-border)]/70 bg-[var(--foreground)]/[0.02]">
+      <div className="flex items-center justify-end gap-1.5 border-b border-[var(--card-border)]/50 bg-[var(--foreground)]/[0.03] px-2.5 py-1 opacity-70 transition-opacity group-hover/tbl:opacity-100">
+        <button
+          type="button"
+          onClick={() => void handleCopyTsv()}
+          className="rounded-md px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+        >
+          {copiedTsv ? (isEn ? 'Copied!' : '已复制表格') : (isEn ? 'Copy Excel' : '复制表格')}
+        </button>
+        <button
+          type="button"
+          onClick={handleDownloadCsv}
+          className="rounded-md px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+        >
+          {isEn ? 'CSV' : '导出 CSV'}
+        </button>
+      </div>
+      <div className="overflow-x-auto">
+        <table ref={tableRef} className="m-0 w-full border-collapse text-left text-[13px]" {...rest}>
+          {children}
+        </table>
+      </div>
     </div>
   );
 }
@@ -562,12 +626,98 @@ const MARKDOWN_COMPONENTS = {
   a: MarkdownLink,
 };
 
+/**
+ * Splits normalized Markdown into top-level blocks while keeping fenced code blocks
+ * and display math (`$$...$$`) intact so earlier completed blocks can be React.memo'd
+ * during streaming (120fps long-message rendering).
+ */
+function splitMarkdownBlocks(src: string): string[] {
+  if (!src) return [];
+  const lines = src.split('\n');
+  const blocks: string[] = [];
+  let buf: string[] = [];
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  let inDisplayMath = false;
+
+  const flush = () => {
+    const joined = buf.join('\n').trim();
+    if (joined) blocks.push(joined);
+    buf = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!fenceChar) {
+      const openFence = trimmed.match(/^(`{3,}|~{3,})/);
+      if (openFence) {
+        fenceChar = openFence[1][0];
+        fenceLen = openFence[1].length;
+        buf.push(line);
+        continue;
+      }
+      if (trimmed === '$$') {
+        inDisplayMath = !inDisplayMath;
+        buf.push(line);
+        continue;
+      }
+      if (!inDisplayMath && trimmed === '') {
+        flush();
+        continue;
+      }
+      buf.push(line);
+    } else {
+      buf.push(line);
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * Prevents red KaTeX error flashes on incomplete streaming LaTeX expressions
+ * (e.g. an unclosed `$$ \frac{1}{` at the tail of an active stream).
+ */
+function stabilizeStreamingTail(block: string): string {
+  if (!block) return block;
+  // Don't touch fenced code blocks
+  if (/^\s*(`{3,}|~{3,})/.test(block)) return block;
+  // Count unescaped `$$` occurrences
+  const ddMatches = block.match(/(?<!\\)\$\$/g) || [];
+  if (ddMatches.length % 2 === 1) {
+    // Strip the incomplete trailing display-math delimiter so it renders cleanly as plain text until closed
+    const idx = block.lastIndexOf('$$');
+    if (idx >= 0) {
+      return `${block.slice(0, idx)}\n\`${block.slice(idx + 2).trim() || '…'}\``;
+    }
+  }
+  return block;
+}
+
+const MemoMarkdownBlock = React.memo(function MemoMarkdownBlock({ block }: { block: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={MARKDOWN_COMPONENTS}
+    >
+      {block}
+    </ReactMarkdown>
+  );
+});
+
 const DesktopMarkdownRenderer = React.memo(function DesktopMarkdownRenderer({
   content,
   streaming = false,
   className = '',
 }: DesktopMarkdownRendererProps) {
   const normalized = useMemo(() => normalizeLatexDelimiters(content), [content]);
+  const blocks = useMemo(() => splitMarkdownBlocks(normalized), [normalized]);
 
   if (!normalized && !streaming) return null;
 
@@ -585,16 +735,14 @@ const DesktopMarkdownRenderer = React.memo(function DesktopMarkdownRenderer({
         [&_.katex]:text-[1.03em] [&_.katex-display]:my-2.5 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 ${className}`}
     >
       <MarkdownStreamingContext.Provider value={streaming}>
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
-          components={MARKDOWN_COMPONENTS}
-        >
-          {normalized}
-        </ReactMarkdown>
+        {blocks.map((blk, idx) => {
+          const isLast = idx === blocks.length - 1;
+          const safeBlock = streaming && isLast ? stabilizeStreamingTail(blk) : blk;
+          return <MemoMarkdownBlock key={idx} block={safeBlock} />;
+        })}
       </MarkdownStreamingContext.Provider>
       {streaming && (
-        <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[#4285F4] align-middle" />
+        <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-indigo-400 align-middle" />
       )}
     </div>
   );
