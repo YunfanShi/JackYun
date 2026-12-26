@@ -257,7 +257,7 @@ export default function PracticeTimerFrame() {
           </div>
           <span className="text-[11px] text-[var(--muted-foreground)]">
             {mode === 'exam-board'
-              ? '多科并行 · 仅展示科目名称、开始/结束时间与当前时钟'
+              ? '多科 Edexcel 考场看板 · 区分严格模考（开考锁死不可暂停/改时）与灵活练习模式'
               : '支持分题计时、暂停与训练复盘'}
           </span>
         </div>

@@ -1,10 +1,56 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.4.9",
+  "currentVersion": "0.4.10",
   "portalBaseVersion": "3.86.2",
   "updatedAt": "2026-12-26",
   "releases": [
+    {
+      "version": "0.4.10",
+      "date": "2026-12-26",
+      "channel": "stable",
+      "user": {
+        "title": "Edexcel 考试看板升级：高临场压迫感严格模考锁死模式与练习双模式",
+        "summary": "全科 Edexcel 考试看板正式区分「模考模式」与「练习模式」：模考模式一旦点击正式开考立即锁死考场（不可暂停、不可修改时间与科目、刷新保持锁定，仅支持长按 3 秒强制交卷），并强化真实考场压迫感（超大考场时钟、每科进度条与剩余时间、15 分钟琥珀预警、5 分钟红色脉动警报与到点停笔铃声）；练习模式同样复用该看板且支持随时暂停与调整。",
+        "categories": [
+          "Edexcel 考试看板",
+          "严格模考",
+          "练习计时"
+        ],
+        "highlights": [
+          {
+            "label": "严格模考模式（开考即锁死，不可暂停/改时）",
+            "detail": "点击「正式开考（立即锁定）」后直接按当前真实时间开考并写入本地持久化时间戳，禁止暂停、禁止改时、禁止切换模式；紧急离场需长按 3 秒强制交卷。"
+          },
+          {
+            "label": "真实考场压迫感视觉与阶段预警",
+            "detail": "强化高对比深红/白板考场时钟、每科底部进度条与精确剩余倒计时；剩余 ≤15 分钟转琥珀警告，≤5 分钟进入红色脉动警报，到点触发 Web Audio 考场铃声并提示停笔。"
+          },
+          {
+            "label": "练习模式共用看板，灵活可控",
+            "detail": "同一套 Edexcel 多科看板一键切至练习模式，支持随时暂停（恢复自动顺延结束时间）、调整时长与增删科目。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Strict locked Mock Exam vs Practice dual-mode in DesktopExamBoard",
+        "summary": "Upgraded overlays/desktop-exam-board.tsx with persistent lockedStartMs/lockedEndMs strict exam mode, 3-second hold-to-abort safety valve, 15m/5m pressure alerts, Web Audio finish chime, and flexible practice mode with pause-time shifting.",
+        "categories": [
+          "Exam Board",
+          "Practice Timer"
+        ],
+        "changes": {
+          "added": [
+            "Strict Mock Exam mode in DesktopExamBoard that locks start/end epochs on start (no pause, no edit, reload-safe, 3s hold-to-abort)",
+            "High-pressure exam cues: per-paper progress rail, exact remaining countdown, 15m amber / 5m crimson pulse warnings, and Web Audio stop-writing bell",
+            "Practice sub-mode sharing the Edexcel board with pause/resume auto-shifting finish times"
+          ],
+          "changed": [],
+          "fixed": []
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.4.9",
       "date": "2026-12-26",

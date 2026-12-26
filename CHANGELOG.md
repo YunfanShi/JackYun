@@ -2,9 +2,20 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.9`
+- **Current Desktop Version**: `v0.4.10`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.4.10] - 2026-12-26
+
+### Strict locked Mock Exam vs Practice dual-mode in DesktopExamBoard
+
+Upgraded overlays/desktop-exam-board.tsx with persistent lockedStartMs/lockedEndMs strict exam mode, 3-second hold-to-abort safety valve, 15m/5m pressure alerts, Web Audio finish chime, and flexible practice mode with pause-time shifting.
+
+#### Added
+- Strict Mock Exam mode in DesktopExamBoard that locks start/end epochs on start (no pause, no edit, reload-safe, 3s hold-to-abort)
+- High-pressure exam cues: per-paper progress rail, exact remaining countdown, 15m amber / 5m crimson pulse warnings, and Web Audio stop-writing bell
+- Practice sub-mode sharing the Edexcel board with pause/resume auto-shifting finish times
 
 ## [v0.4.9] - 2026-12-26
 
