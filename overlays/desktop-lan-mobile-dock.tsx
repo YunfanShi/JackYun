@@ -83,6 +83,124 @@ export default function DesktopLanMobileDock() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Offline "Take-With-You" Pack (Mac -> Phone/Tablet offline CUE & tasks + auto-flush queue)
+  interface OfflineCueItem {
+    id: string;
+    subjectName: string;
+    unit: string;
+    prompt: string;
+    answer: string;
+    markingPoints: string[];
+    dueDate: string;
+    rating: number;
+  }
+  interface OfflinePack {
+    packedAt: string;
+    cues: OfflineCueItem[];
+    tasks: Array<{ id: string; title: string; subject: string; status: string; priority: string; dueDate: string }>;
+  }
+  const OFFLINE_PACK_KEY = 'jackyun_offline_takeaway_v1';
+  const OFFLINE_OUTBOX_KEY = 'jackyun_offline_outbox_v1';
+  const [offlinePack, setOfflinePack] = useState<OfflinePack | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_PACK_KEY);
+      return raw ? (JSON.parse(raw) as OfflinePack) : null;
+    } catch { return null; }
+  });
+  const [offlinePendingCount, setOfflinePendingCount] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_OUTBOX_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return (Array.isArray(parsed?.cueReviews) ? parsed.cueReviews.length : 0) + (Array.isArray(parsed?.taskUpdates) ? parsed.taskUpdates.length : 0);
+    } catch { return 0; }
+  });
+  const [offlineSyncBusy, setOfflineSyncBusy] = useState(false);
+  const [offlineRunnerOpen, setOfflineRunnerOpen] = useState(false);
+  const [offlineCardIdx, setOfflineCardIdx] = useState(0);
+  const [offlineFlipped, setOfflineFlipped] = useState(false);
+
+  const syncOfflineTakeawayPack = useCallback(async (silent = false) => {
+    setOfflineSyncBusy(true);
+    try {
+      // 1. Flush any queued offline reviews back to Mac first
+      let flushed = 0;
+      try {
+        const rawOutbox = window.localStorage.getItem(OFFLINE_OUTBOX_KEY);
+        const outbox = rawOutbox ? JSON.parse(rawOutbox) : null;
+        if (outbox && ((outbox.cueReviews?.length || 0) > 0 || (outbox.taskUpdates?.length || 0) > 0)) {
+          const pushRes = await fetch('/__desktop/v1/offline-pack/push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(outbox),
+          });
+          if (pushRes.ok) {
+            const pj = await pushRes.json().catch(() => null);
+            flushed = Number(pj?.appliedCues || 0) + Number(pj?.appliedTasks || 0);
+            window.localStorage.removeItem(OFFLINE_OUTBOX_KEY);
+            setOfflinePendingCount(0);
+          }
+        }
+      } catch {}
+
+      // 2. Pull fresh lightweight offline pack from Mac SQLite
+      const res = await fetch('/__desktop/v1/offline-pack', { cache: 'no-store' });
+      if (!res.ok) throw new Error('无法连接 Mac 主机');
+      const data = await res.json();
+      if (data?.ok && Array.isArray(data.cues)) {
+        const pack: OfflinePack = {
+          packedAt: String(data.packedAt || new Date().toISOString()),
+          cues: data.cues,
+          tasks: Array.isArray(data.tasks) ? data.tasks : [],
+        };
+        window.localStorage.setItem(OFFLINE_PACK_KEY, JSON.stringify(pack));
+        setOfflinePack(pack);
+        if (!silent) {
+          jyToast(
+            flushed > 0 ? '离线进度已回传并更新' : '离线复习包已就绪',
+            flushed > 0
+              ? `已回传 ${flushed} 条离线记录，并更新 ${pack.cues.length} 张 CUE 离线包`
+              : `${pack.cues.length} 张 CUE · ${pack.tasks.length} 项任务已缓存，离开 Mac 也能背`,
+          );
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        jyToast('离线同步失败', err instanceof Error ? err.message : '当前可能未连 Mac');
+      }
+    } finally {
+      setOfflineSyncBusy(false);
+    }
+  }, []);
+
+  const gradeOfflineCue = useCallback((cueId: string, grade: number) => {
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_OUTBOX_KEY);
+      const outbox = raw ? JSON.parse(raw) : { cueReviews: [], taskUpdates: [] };
+      const nextReviews = [
+        ...(Array.isArray(outbox.cueReviews) ? outbox.cueReviews.filter((r: { cueId: string }) => r.cueId !== cueId) : []),
+        { cueId, grade, reviewedAt: new Date().toISOString() },
+      ];
+      const next = { cueReviews: nextReviews, taskUpdates: Array.isArray(outbox.taskUpdates) ? outbox.taskUpdates : [] };
+      window.localStorage.setItem(OFFLINE_OUTBOX_KEY, JSON.stringify(next));
+      setOfflinePendingCount(next.cueReviews.length + next.taskUpdates.length);
+    } catch {}
+    setOfflineFlipped(false);
+    setOfflineCardIdx((i) => i + 1);
+  }, []);
+
+  const speakOfflineText = useCallback((text: string) => {
+    try {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text.slice(0, 400));
+      utter.lang = /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-GB';
+      utter.rate = 1.02;
+      window.speechSynthesis.speak(utter);
+    } catch {}
+  }, []);
+
   useEffect(() => {
     setMounted(true);
     const updateViewport = () => {
@@ -607,6 +725,46 @@ export default function DesktopLanMobileDock() {
               )}
             </div>
 
+            {/* Offline Takeaway Pack (Leave Mac & Study Anywhere) */}
+            <div className="mb-4 rounded-[20px] bg-white/[0.06] p-3.5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-white">
+                    {isEn ? 'Offline Takeaway Pack' : '离开 Mac 离线复习包'}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-white/60">
+                    {offlinePack
+                      ? `已缓存 ${offlinePack.cues.length} 张 CUE · ${offlinePack.tasks.length} 项任务${offlinePendingCount > 0 ? ` · ${offlinePendingCount} 条待回传` : ''}`
+                      : '点击一键同步 Mac 数据到本机，跑步/通勤离线也能背'}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={offlineSyncBusy}
+                    onClick={() => void syncOfflineTakeawayPack(false)}
+                    className="rounded-full bg-indigo-500/25 px-3 py-1.5 text-[11.5px] font-semibold text-indigo-200 active:scale-95 disabled:opacity-50"
+                  >
+                    {offlineSyncBusy ? '同步中…' : (offlinePendingCount > 0 ? `回传(${offlinePendingCount})` : '同步离线包')}
+                  </button>
+                  {offlinePack && offlinePack.cues.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHubOpen(false);
+                        setOfflineCardIdx(0);
+                        setOfflineFlipped(false);
+                        setOfflineRunnerOpen(true);
+                      }}
+                      className="rounded-full bg-emerald-500/25 px-3 py-1.5 text-[11.5px] font-semibold text-emerald-200 active:scale-95"
+                    >
+                      离线背 CUE
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* Complete 4-Column Apple Squircle Grid (All Modules) */}
             <div className="grid grid-cols-4 gap-y-4">
               {HUB_SHORTCUTS.map((item, idx) => {
@@ -641,6 +799,95 @@ export default function DesktopLanMobileDock() {
           </div>
         </div>
       )}
+
+      {/* Full-Screen Hands-Free Offline CUE Flashcard Runner (works 100% away from Mac!) */}
+      {offlineRunnerOpen && offlinePack && (() => {
+        const deck = offlinePack.cues;
+        const card = deck[offlineCardIdx % Math.max(1, deck.length)];
+        return (
+          <div className="fixed inset-0 z-[9998] flex flex-col justify-between bg-[#08090f] p-5 text-white">
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <div>
+                <div className="text-xs font-semibold text-emerald-400">
+                  离线 CUE 复习 · {Math.min(offlineCardIdx + 1, deck.length)} / {deck.length}
+                </div>
+                <div className="text-[11px] text-white/55">
+                  {card?.subjectName || '全部学科'}{card?.unit ? ` · ${card.unit}` : ''} · {offlinePendingCount} 条待回传 Mac
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {card && (
+                  <button
+                    type="button"
+                    onClick={() => speakOfflineText(offlineFlipped ? (card.answer || card.prompt) : card.prompt)}
+                    className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-white active:scale-95"
+                  >
+                    朗读
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    try { window.speechSynthesis?.cancel(); } catch {}
+                    setOfflineRunnerOpen(false);
+                  }}
+                  className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-white/80"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+
+            {card ? (
+              <div
+                onClick={() => setOfflineFlipped((v) => !v)}
+                className="my-4 flex min-h-[260px] flex-1 flex-col justify-center overflow-y-auto rounded-[28px] bg-white/[0.06] p-6 ring-1 ring-white/[0.1]"
+              >
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                  {offlineFlipped ? '参考答案与得分点' : '点击卡片查看答案'}
+                </div>
+                <div className="mt-3 text-lg font-bold leading-relaxed text-white">
+                  {card.prompt}
+                </div>
+                {offlineFlipped && (
+                  <div className="mt-4 space-y-2 border-t border-white/10 pt-4 text-sm leading-relaxed text-white/85">
+                    {card.answer && <div className="whitespace-pre-wrap">{card.answer}</div>}
+                    {Array.isArray(card.markingPoints) && card.markingPoints.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-xs text-emerald-300">
+                        {card.markingPoints.map((mp, i) => (
+                          <li key={i}>• {mp}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="my-auto text-center text-sm text-white/60">暂无离线 CUE 卡片</div>
+            )}
+
+            {card && (
+              <div className="grid grid-cols-4 gap-2 pb-4">
+                {[
+                  { g: 1, label: '不会', cls: 'bg-rose-500/20 text-rose-300' },
+                  { g: 2, label: '模糊', cls: 'bg-amber-500/20 text-amber-300' },
+                  { g: 3, label: '想起', cls: 'bg-sky-500/20 text-sky-300' },
+                  { g: 4, label: '秒过', cls: 'bg-emerald-500/20 text-emerald-300' },
+                ].map((b) => (
+                  <button
+                    key={b.g}
+                    type="button"
+                    onClick={() => gradeOfflineCue(card.id, b.g)}
+                    className={`rounded-2xl py-3.5 text-sm font-bold active:scale-95 ${b.cls}`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Floating Obsidian Glass Bottom Navigation Dock (auto-hides while typing on phone) */}
       {!keyboardOpen && (

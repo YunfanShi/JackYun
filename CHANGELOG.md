@@ -2,9 +2,26 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.1`
+- **Current Desktop Version**: `v0.5.2`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-26
+
+## [v0.5.2] - 2026-12-26
+
+### v0.5.2 Companion v2.9.0 live streaming & model switcher, Mac-to-Mobile offline pack & unified-backup fixes
+
+Upgraded Companion relay to 350ms incremental reply streaming and real ChatGPT Older-models/composer-pill switching; added /__desktop/v1/offline-pack & /push with hands-free TTS CUE runner in desktop-lan-mobile-dock.tsx; fixed offlineStudyData drop & DB handle leaks in unified-backup.cjs; wired npm run test:ci into release-desktop.yml.
+
+#### Added
+- GET /__desktop/v1/offline-pack and POST /__desktop/v1/offline-pack/push endpoints in desktop-guard.cjs
+- Offline Takeaway Pack sync + hands-free TTS CUE flashcard runner with outbox auto-flush in desktop-lan-mobile-dock.tsx
+
+#### Changed
+- Upgraded Companion v2.9.0 (background.js, content.js) & AI Workspace/Quick-Ask to 350ms live streaming and real ChatGPT Older models + composer pill effort switching
+- Wired npm run test:ci into .github/workflows/release-desktop.yml
+
+#### Fixed
+- Preserved offlineStudyData in unified-backup.cjs normalizeArchive() and closed SQLite handles in exportUnifiedBackup finally block
 
 ## [v0.5.1] - 2026-12-26
 

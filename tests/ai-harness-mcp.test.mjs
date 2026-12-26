@@ -210,7 +210,7 @@ test('agent-harness runs sandboxed python calc, blocks unsafe python/SSRF, suppo
 
     // 4. Native multi-tool calling in one step (run_python_calc + get_system_status)
     let multiStepTurn = 0;
-    const multiRes = await harness.runAgentTurn({
+    const multiRequest = {
       sessionId: 'sess-multi',
       modelSpec: 'local::1234::openai::qwen-test',
       sandboxMode: 'workspace-write',
@@ -228,13 +228,21 @@ test('agent-harness runs sandboxed python calc, blocks unsafe python/SSRF, suppo
             ],
           };
         }
+        assert.equal(messages.find(m => m.tool_calls)?.reasoning_content, 'Calling two read tools in parallel.');
         const toolMsgs = messages.filter((m) => m.role === 'tool');
         assert.equal(toolMsgs.length, 2);
         return { content: '7 * 8 = 56，系统运行正常。', reasoning: '' };
       },
-    });
+    };
+    const multiRes = await harness.runAgentTurn(multiRequest);
     assert.equal(multiRes.toolTrace.length, 2);
-    assert.match(multiRes.content, /56/);
+    assert.ok(multiRes.pendingApproval?.approvalId);
+    const multiCompleted = await harness.approveAndContinue({
+      sessionId: multiRequest.sessionId,
+      approvalId: multiRes.pendingApproval.approvalId,
+      chatFn: multiRequest.chatFn,
+    });
+    assert.match(multiCompleted.content, /56/);
 
     // 5. Write-tool approval pause + approveAndContinue resume
     const mockChatWithWrite = async ({ messages }) => {

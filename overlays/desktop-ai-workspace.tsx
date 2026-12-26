@@ -1,5 +1,9 @@
 'use client';
 
+import ChatCollection, { useChatCollection } from './desktop-ai-collection';
+import DesktopAiQuickPrompts from './desktop-ai-quick-prompts';
+import DesktopAiReplyTools from './desktop-ai-reply-tools';
+import ThreadTools from './desktop-ai-thread-tools';
 import HistorySearch from './desktop-ai-history-search';
 import { eligibleHistory, historyWindow } from './desktop-ai-history-window';
 import { rankLocalModelsForTask } from '@/lib/learning/local-model-router';
@@ -778,6 +782,10 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   const [conversations, setConversations] = useState<Conversation[]>(() => [createConversation()]);
   const [activeId, setActiveId] = useState('');
   const tempChatMode = activeId.startsWith('temp-');
+  const collection = useChatCollection(tempChatMode);
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [threadOpen, setThreadOpen] = useState(false);
   const [historySearchOpen, setHistorySearchOpen] = useState(false);
   const [historyPanelOpen, setHistoryPanelOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -913,6 +921,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             ? initialConversationId
             : loadedFromSql[0].id;
           setActiveId(preferred);
+          const initialTurns = loadedFromSql.find(c => c.id === preferred)?.settings?.historyTurns;
+          if (typeof initialTurns === 'number') setHistoryTurns(initialTurns);
         } else {
           let legacyChats: Conversation[] = [];
           try {
@@ -975,7 +985,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             }
           }
           draftsRef.current = normalized;
-          const firstId = loadedFromSql[0]?.id || conversations[0]?.id;
+          const firstId = loadedFromSql.find(c => c.id === initialConversationId)?.id || loadedFromSql[0]?.id || conversations[0]?.id;
           if (firstId && !initialPrompt && normalized[firstId]) {
             if (normalized[firstId].text) setInput(normalized[firstId].text);
             if (normalized[firstId].attachments.length > 0) setAttachments(normalized[firstId].attachments);
@@ -1444,7 +1454,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   // Global ChatGPT-grade keyboard shortcuts: ⌘⇧K Command Palette, ⌘⇧O New Chat, Esc stop streaming / close modals
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (historySearchOpen || e.isComposing || e.defaultPrevented) return;
+      if (historySearchOpen || document.querySelector('dialog[open]') || e.isComposing || e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen(false);
@@ -1526,6 +1536,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
   const slashItems = useMemo(() => {
     const builtins = [
+      { cmd: '/saved', desc: isEn ? 'Saved messages' : '打开消息收藏夹', badge: '收藏', run: () => { setInput(''); setCollectionOpen(true); } },
+      { cmd: '/prompts', desc: isEn ? 'Fill in a prompt template' : '使用带变量的常用指令', badge: '模板', run: () => { setInput(''); setQuickOpen(true); } },
+      { cmd: '/thread', desc: isEn ? 'Questions, code and review' : '问题目录、多选、代码和抽卡复习', badge: '整理', run: () => { setInput(''); setThreadOpen(true); } },
       { cmd: '/canvas', desc: isEn ? 'Toggle ChatGPT/Gemini Split-Screen Canvas' : '开启/打开分屏 Canvas 画布（代码/网页/长文实时预览）', badge: '画布', run: () => { setInput(''); setCanvasMode((v) => !v); const lastAi = [...(active?.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content); if (lastAi) setCanvasDoc(extractCanvasFromMessage(lastAi.content, active?.title)); } },
       { cmd: '/research', desc: isEn ? 'Toggle Gemini Deep Research Mode' : '开启深度研究模式（联网 + 多步推理 + 结构化报告）', badge: '研究', run: () => { setInput(''); setDeepResearchMode((v) => { const n = !v; if (n) { setAllowWebSearch(true); setHarnessMode(true); setHarnessRunMode('agent'); } return n; }); } },
       { cmd: '/rag', desc: isEn ? 'Local Vector + BM25 Knowledge Base RAG' : '打开本地知识库 RAG 向量检索中心', badge: 'RAG', run: () => { setInput(''); setRagModalOpen(true); } },
@@ -2149,6 +2162,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'agent-turn',
+            historyPrepared: true,
             stream: true,
             sessionId: conversationId,
             model: selectedModel.modelSpec,
@@ -2403,7 +2417,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             const timer = window.setTimeout(() => {
               controller.signal.removeEventListener('abort', onAbort);
               resolve();
-            }, 900);
+            }, 350);
             const onAbort = () => {
               window.clearTimeout(timer);
               reject(new DOMException('Aborted', 'AbortError'));
@@ -2430,6 +2444,24 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           const stageText = String(job.detail || '').trim();
           if (stageText) {
             setStatus(`${selectedModel.displayName} · ${stageText}`);
+          }
+          // Live incremental streaming while Companion is receiving tokens from ChatGPT/DeepSeek/Gemini
+          if (job.stage === 'receiving' && typeof job.reply === 'string' && job.reply.length > 0) {
+            const liveSplit = splitThinkTags(job.reply, '');
+            updateConversation(conversationId, (conv) => ({
+              ...conv,
+              messages: conv.messages.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: liveSplit.content,
+                      reasoning: liveSplit.reasoning,
+                      status: 'streaming',
+                      modelName: relayDisplayTitle,
+                    }
+                  : m,
+              ),
+            }));
           }
           if (job.stage === 'complete') {
             const replyText = String(job.reply || '').trim();
@@ -2714,6 +2746,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     updateConversation(active.id, (c) => ({
       ...c,
       title: nextTitle,
+      modelKey: selectedModel.key,
+      settings: { ...c.settings, historyTurns },
       messages: [...history, assistantMsg],
       updatedAt: nowIso,
     }));
@@ -2897,7 +2931,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
   function createNewChat(temporary = tempChatMode) {
     const activeKey = selectedModel?.key || selectedKey || '';
-    const next = { ...createConversation(), modelKey: activeKey };
+    const next = { ...createConversation(), modelKey: activeKey, settings: { historyTurns } };
     if (temporary) next.id = 'temp-' + next.id;
     setConversations((list) => [next, ...list]);
     if (activeProjectId && !temporary) {
@@ -2946,8 +2980,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       } else if (typeof target.settings.enableThinking === 'boolean') {
         setThinkingEffort(target.settings.enableThinking ? 'medium' : 'off');
       }
-      if (typeof target.settings.historyTurns === 'number') setHistoryTurns(target.settings.historyTurns);
     }
+    setHistoryTurns(target?.settings?.historyTurns ?? 16);
     if (!skipModelSwitch && target?.modelKey && modelOptions.some((m) => m.key === target.modelKey)) {
       setSelectedKey(target.modelKey);
     }
@@ -3371,12 +3405,39 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     ))
   ), [groupedConversations, isEn, active?.id, renamingId, renameText]);
 
+  function jumpToChat(target: Conversation, messageId: string | null) {
+    setInChatSearch('');
+    setInChatSearchOpen(false);
+    if (!conversations.some(c => c.id === target.id)) {
+      setConversations(list => [target, ...list.filter(c => c.id !== target.id)]);
+    }
+    if (target.id !== activeId) switchConversation(target.id, false, target);
+    if (window.innerWidth < 768) setSidebarOpen(false);
+    userScrolledUpRef.current = Boolean(messageId);
+  }
+
+  function insertDraft(text: string) {
+    setInput(prev => prev.trim() ? prev + '\n\n' + text : text);
+    requestAnimationFrame(() => {
+      const field = composerTextareaRef.current;
+      field?.focus();
+      if (field) field.setSelectionRange(field.value.length, field.value.length);
+    });
+  }
+
   const chatMessagesNode = useMemo(() => {
     if (!active?.messages.length) return null;
     const q = inChatSearch.trim().toLowerCase();
     const filtered = q
       ? active.messages.filter((m) => (m.content || '').toLowerCase().includes(q) || (m.reasoning || '').toLowerCase().includes(q))
       : active.messages;
+    const previousQuestion = new Map<string, string>();
+    let question = '';
+    for (const msg of active.messages) {
+      if (msg.isContextDivider) question = '';
+      else if (msg.role === 'user') question = stripLegacyAttachmentDump(msg.content);
+      else previousQuestion.set(msg.id, question);
+    }
     return filtered.map((m) => {
       if (m.isContextDivider) {
         return (
@@ -3397,9 +3458,17 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           </div>
         );
       }
+      const saved = collection.isSaved(active.id, m.id);
+      const bookmark = !tempChatMode && m.status !== 'streaming' && m.content.trim() && (
+        <button type="button" onClick={() => collection.toggle(active, m)} aria-pressed={saved}
+          title={saved ? (isEn ? 'Remove bookmark' : '取消收藏') : (isEn ? 'Save message' : '收藏消息')}
+          className={'inline-flex h-7 items-center rounded-lg px-1 hover:bg-white/10 ' + (saved ? 'text-amber-400' : '')}>
+          <span className="material-icons-round text-[16px]">{saved ? 'bookmark' : 'bookmark_border'}</span>
+        </button>
+      );
       const cleanUserText = m.role === 'user' ? stripLegacyAttachmentDump(m.content) : '';
       return (
-        <div key={m.id} data-history-message={m.id} className={`jy-msg-in ${m.role === 'user' ? 'flex flex-col items-end gap-1' : 'group flex gap-3'}`}>
+        <div key={m.id} data-history-message={m.id} className={`jy-msg-in ${m.role === 'user' ? 'group flex flex-col items-end gap-1' : 'group flex gap-3'}`}>
           {m.role === 'user' ? (
             <div className="group flex max-w-[86%] flex-col items-end gap-1">
               {editingMsgId === m.id ? (
@@ -3483,7 +3552,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   )}
                 </div>
               )}
-              <div className="flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 text-[11px] text-[var(--muted-foreground)]">
+              <div className="flex items-center gap-2 sm:opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 text-[11px] text-[var(--muted-foreground)]">
+                {bookmark}
                 <button type="button" onClick={() => uiActionsRef.current.copyMessage(m)} className="hover:text-[var(--foreground)]">
                   {copiedId === m.id ? (isEn ? 'Copied ✓' : '已复制 ✓') : (isEn ? 'Copy' : '复制')}
                 </button>
@@ -3800,9 +3870,13 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   className={`mt-2 flex flex-wrap items-center gap-1 text-[var(--muted-foreground)] transition-opacity duration-150 ${
                     active?.messages?.[active.messages.length - 1]?.id === m.id
                       ? 'opacity-100'
-                      : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                      : 'sm:opacity-0 group-hover:opacity-100 focus-within:opacity-100'
                   }`}
                 >
+                  {bookmark}
+                  {m.content.trim() && !m.failed && m.status !== 'streaming' && (
+                    <DesktopAiReplyTools content={m.content} title={active.title} previousQuestion={previousQuestion.get(m.id)} isEn={isEn} onDraft={insertDraft} />
+                  )}
                   <button
                     type="button"
                     onClick={() => uiActionsRef.current.copyMessage(m)}
@@ -3953,7 +4027,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         </div>
       );
     });
-  }, [active?.messages, active?.title, inChatSearch, editingMsgId, editingText, isEn, copiedId, active?.settings?.companionUrl, selectedModel?.kind, selectedModel?.displayName, approvingToolKey, loading, maxTokens, selectedStudyItems, speakingMsgId, toggleReadAloud]);
+  }, [collection, tempChatMode, active?.id, active?.messages, active?.title, inChatSearch, editingMsgId, editingText, isEn, copiedId, active?.settings?.companionUrl, selectedModel?.kind, selectedModel?.displayName, approvingToolKey, loading, maxTokens, selectedStudyItems, speakingMsgId, toggleReadAloud]);
 
   return (
     <div
@@ -5100,12 +5174,6 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
               </div>
 
-              <button type="button" onClick={() => setHistorySearchOpen(true)}
-                className="mb-2 flex h-9 w-full items-center gap-2 rounded-xl bg-white/[0.07] px-3 text-xs text-white/85 hover:bg-white/15">
-                <span className="material-icons-round text-[16px]">manage_search</span>
-                {isEn ? 'Search all messages' : '全局搜索消息'}
-                <kbd className="ml-auto text-white/50">⌘ K</kbd>
-              </button>
               <div className="mb-2 flex items-center gap-1.5">
                 <div className="relative flex-1">
                   <span className="material-icons-round pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-white/40">search</span>
@@ -5336,14 +5404,26 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           {/* Center Chat Thread (Clean Single-Header Layout) */}
           <section className="relative flex min-w-0 flex-1 flex-col">
 
+            <nav aria-label={isEn ? 'Chat tools' : '对话工具'} className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] px-3 py-1.5 text-[12px] text-[var(--muted-foreground)]">
+              {([
+                ['manage_search', isEn ? 'Search' : '搜索', () => setHistorySearchOpen(true)],
+                ['auto_awesome', isEn ? 'Templates' : '常用指令', () => setQuickOpen(true)],
+                ['bookmarks', (isEn ? 'Saved' : '收藏夹') + (collection.count ? ' · ' + collection.count : ''), () => setCollectionOpen(true)],
+                ...(active?.messages.length ? [['view_list', isEn ? 'Organize & review' : '目录与复习', () => setThreadOpen(true)] as const] : []),
+              ] as const).map(([icon, label, run]) => (
+                <button key={icon} type="button" onClick={run} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 transition hover:bg-[var(--foreground)]/[0.07] hover:text-[var(--foreground)]">
+                  <span className="material-icons-round text-[15px]">{icon}</span>{label}
+                </button>
+              ))}
+            </nav>
             {tempChatMode && (
               <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-[11px] text-amber-400">
                 <span className="flex items-center gap-1.5">
                   <span className="material-icons-round text-sm">visibility_off</span>
                   <span>
                     {isEn
-                      ? 'Temporary Chat active — messages will not be saved to local SQLite history or use persistent memory.'
-                      : '当前为临时无痕对话（Temporary Chat）：本次对话不会写入本地 SQLite 历史记录，也不会注入长期记忆。'}
+                      ? 'Temporary chat stays in this window until reload. No local history or memory. Providers may retain prompts.'
+                      : '临时聊天仅在本窗口刷新前保留，不写入本地对话历史、不注入长期记忆。模型服务商可能保留请求。'}
                   </span>
                 </span>
                 <button type="button" onClick={() => toggleTemporaryChat()} className="shrink-0 rounded-md border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold hover:bg-amber-500/15">
@@ -6884,17 +6964,16 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             isEn={isEn}
             conversations={conversations}
             onClose={() => setHistorySearchOpen(false)}
-            onJump={(target, messageId) => {
-              setInChatSearch('');
-              setInChatSearchOpen(false);
-              if (!conversations.some(c => c.id === target.id)) {
-                setConversations(list => [target, ...list.filter(c => c.id !== target.id)]);
-              }
-              if (target.id !== activeId) switchConversation(target.id, false, target);
-              if (window.innerWidth < 768) setSidebarOpen(false);
-              userScrolledUpRef.current = Boolean(messageId);
-            }}
+            onJump={jumpToChat}
           />
+          <ChatCollection open={collectionOpen} onClose={() => setCollectionOpen(false)} isEn={isEn}
+            collection={collection} conversations={conversations} onInsert={insertDraft} onJump={jumpToChat} />
+          {quickOpen && <DesktopAiQuickPrompts isEn={isEn} onInsert={insertDraft} onClose={() => setQuickOpen(false)} />}
+          {threadOpen && active && <ThreadTools key={active.id} chat={active} isEn={isEn} onClose={() => setThreadOpen(false)}
+            onInsert={insertDraft} onJump={id => {
+              jumpToChat(active, id);
+              requestAnimationFrame(() => document.querySelector('[data-history-message="' + CSS.escape(id) + '"]')?.scrollIntoView({ block: 'center' }));
+            }} />}
           <CommandPaletteModal
             open={commandPaletteOpen}
             onClose={() => setCommandPaletteOpen(false)}
@@ -6936,6 +7015,10 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               }));
             }}
             quickActions={[
+              { id: 'history-search', label: isEn ? 'Search all messages' : '搜索所有消息', sub: '⌘K', icon: 'manage_search', run: () => setHistorySearchOpen(true) },
+              { id: 'saved-messages', label: isEn ? 'Saved messages' : '消息收藏夹', sub: '/saved', icon: 'bookmarks', run: () => setCollectionOpen(true) },
+              { id: 'quick-prompts', label: isEn ? 'Prompt templates' : '常用指令模板', sub: '/prompts', icon: 'auto_awesome', run: () => setQuickOpen(true) },
+              { id: 'thread-tools', label: isEn ? 'Organize & review' : '目录与复习', sub: '/thread', icon: 'view_list', run: () => setThreadOpen(true) },
               { id: 'new-chat', label: isEn ? 'New Chat' : '新建空白对话', sub: '⌘⇧O', icon: 'add_comment', run: () => createNewChat() },
               { id: 'temp-chat', label: isEn ? (tempChatMode ? 'Exit Temporary Chat' : 'Start Temporary Chat') : (tempChatMode ? '退出临时无痕对话' : '开启临时无痕对话'), sub: isEn ? 'No history saved' : '不写入历史与记忆', icon: 'visibility_off', run: () => toggleTemporaryChat() },
               { id: 'study-mode', label: isEn ? (studyLearnMode ? 'Disable Study & Learn Mode' : 'Enable Study & Learn Mode') : (studyLearnMode ? '关闭苏格拉底学习模式' : '开启苏格拉底学习模式'), sub: isEn ? 'Socratic guided hints' : '分步引导、不直接剧透答案', icon: 'school', run: () => setStudyLearnMode((v) => !v) },

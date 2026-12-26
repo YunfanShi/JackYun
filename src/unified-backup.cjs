@@ -55,6 +55,7 @@ function exportUnifiedBackup(dataDir) {
   const workspaceStore = openWorkspace(dataDir);
   const learningDb = openLearningDb(dataDir);
   const focusDb = openFocusDb(dataDir);
+  const aiChatDb = openAiChatDb(dataDir);
   const cueBackup = cueStore.backup();
   const snapshots = workspaceStore.list();
   const latestSnapshotRaw = snapshots.length ? workspaceStore.read(snapshots[0].id) : null;
@@ -65,7 +66,7 @@ function exportUnifiedBackup(dataDir) {
     rules: focusDb.listRules(),
     settings: focusDb.getSettings(),
   };
-  const aiChatsData = openAiChatDb(dataDir).exportAllJson();
+  const aiChatsData = aiChatDb.exportAllJson();
   const offlineStudyData = collectOfflineStudyData(dataDir);
   return {
     format: BACKUP_FORMAT,
@@ -95,6 +96,7 @@ function normalizeArchive(archive) {
       learningDbRaw: typeof archive.learningDbRaw === 'string' ? archive.learningDbRaw : null,
       focusData: archive.focusData && typeof archive.focusData === 'object' ? archive.focusData : null,
       aiChatsData: archive.aiChatsData && typeof archive.aiChatsData === 'object' ? archive.aiChatsData : null,
+      offlineStudyData: archive.offlineStudyData && typeof archive.offlineStudyData === 'object' ? archive.offlineStudyData : null,
       moduleData: archive.moduleData && typeof archive.moduleData === 'object' ? archive.moduleData : {},
     };
   }

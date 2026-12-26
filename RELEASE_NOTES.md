@@ -2,8 +2,18 @@
 
 > 面向日常使用者的版本亮点记录，用通俗语言说明每次更新带来的实际改善。如需查看模块、接口与代码级变更，请查阅 [`CHANGELOG.md`](./CHANGELOG.md)。
 
-- **当前版本**：`v0.5.1`
+- **当前版本**：`v0.5.2`
 - **最近更新**：2026-12-26
+
+## v0.5.2 · 2026-12-26
+
+### Companion v2.9.0 真流式网页 AI 中转 & 真模型/思考切换 + 离开 Mac 离线复习包（Mac/Web/Android 同步）
+
+本次更新打通 Companion v2.9.0 350ms 实时流式输出与 ChatGPT 新版组合菜单（含 Older models 子菜单与真实思考深度切换），新增「离开 Mac 离线复习包」让手机/平板（LAN Web 与 Android）同步后脱离 Mac 离线背 CUE（含语音朗读）并在回到 Mac 后自动回传进度，同时修复统一备份 offlineStudyData 恢复丢失与句柄泄漏并补全发版 CI 门禁测试。
+
+- **Companion v2.9.0 真流式传输 + 真实 ChatGPT 模型/思考切换**：网页 AI 中转由整段等待升级为 350ms 实时流式逐字回传至 JackYun AI 工作台与悬浮快问；支持自动展开 ChatGPT Older models 子菜单及新版底部组合胶囊（如 6.2 Sol Medium）真实切换模型与思考深度。
+- **离开 Mac 离线复习包（手机/平板/Android 统一体验）**：新增 /__desktop/v1/offline-pack 与 /push 接口：连着 Mac 一键将 CUE 错题、任务与课表打包缓存到本机，跑步/通勤离开 Mac 后直接离线翻卡复习（支持语音朗读），回到 Mac 自动回传评分进度。
+- **统一备份完整性修复 + CI 发布门禁加固**：修复 unified-backup.cjs 恢复时丢弃 offlineStudyData 的 BUG 与导出阶段 SQLite 句柄未关闭问题；release-desktop.yml 正式接入完整 test:ci 门禁。
 
 ## v0.5.1 · 2026-12-26
 

@@ -18,8 +18,8 @@ export function historyWindow(messages: Message[], turns: number, harness: boole
   let start = 0;
   for (let i = eligible.length - 1; i >= 0; i--) {
     if (eligible[i].role !== 'user') continue;
-    if (++count > limit) return eligible.slice(start);
+    if (++count > limit) return eligible.slice(start).slice(-60);
     start = i;
   }
-  return eligible;
+  return eligible.slice(-60);
 }

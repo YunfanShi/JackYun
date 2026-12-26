@@ -1179,6 +1179,87 @@ http.Server.prototype.emit = function (event, ...args) {
       version: resolvedDesktopVersion,
     });
   }
+  if (url.pathname === '/__desktop/v1/offline-pack' || url.pathname === '/__desktop/v1/offline-pack/push') {
+    const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || join(homedir(), 'Library', 'Application Support', 'JackYun Desktop');
+    if (url.pathname === '/__desktop/v1/offline-pack' && request.method === 'GET') {
+      try {
+        const ldb = openLearningDb(dataDir);
+        const fdb = openFocusDb(dataDir);
+        const rawCues = typeof ldb.listCues === 'function' ? ldb.listCues({ limit: 1500 }) : [];
+        const rawTasks = typeof ldb.listTasks === 'function' ? ldb.listTasks({ limit: 400 }) : [];
+        let timetable = { today: [], all: [] };
+        try {
+          const live = fdb.getLiveTimetableStatus();
+          timetable = {
+            today: Array.isArray(live?.todayEntries) ? live.todayEntries : [],
+            all: typeof fdb.listTimetable === 'function' ? fdb.listTimetable() : [],
+          };
+        } catch {}
+        const cues = rawCues.map((c) => ({
+          id: String(c.id || ''),
+          subjectName: String(c.subjectName || c.subject || ''),
+          unit: String(c.unit || ''),
+          prompt: String(c.prompt || '').slice(0, 600),
+          answer: String(c.answer || '').slice(0, 1200),
+          markingPoints: Array.isArray(c.markingPoints) ? c.markingPoints.slice(0, 12) : [],
+          dueDate: String(c.dueDate || c.nextReviewDate || ''),
+          rating: Number(c.rating || c.lastRating || 0),
+        }));
+        const tasks = rawTasks.map((t) => ({
+          id: String(t.id || ''),
+          title: String(t.title || ''),
+          subject: String(t.subject || ''),
+          status: String(t.status || 'todo'),
+          priority: String(t.priority || 'P2'),
+          dueDate: String(t.dueDate || ''),
+        }));
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, packedAt: new Date().toISOString(), cues, tasks, timetable }));
+      } catch (err) {
+        response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '打包离线数据失败' }));
+      }
+      return true;
+    }
+    if (url.pathname === '/__desktop/v1/offline-pack/push' && request.method === 'POST') {
+      const chunks = [];
+      let bytes = 0;
+      request.on('data', (c) => {
+        bytes += c.length;
+        if (bytes <= 2 * 1024 * 1024) chunks.push(c);
+      });
+      request.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const cueReviews = Array.isArray(body.cueReviews) ? body.cueReviews : [];
+          const taskUpdates = Array.isArray(body.taskUpdates) ? body.taskUpdates : [];
+          const ldb = openLearningDb(dataDir);
+          let appliedCues = 0;
+          let appliedTasks = 0;
+          for (const rev of cueReviews) {
+            if (!rev?.cueId || !(rev.grade >= 1 && rev.grade <= 4)) continue;
+            if (typeof ldb.recordCueReview === 'function') {
+              ldb.recordCueReview(String(rev.cueId), Number(rev.grade));
+              appliedCues += 1;
+            }
+          }
+          for (const upd of taskUpdates) {
+            if (!upd?.taskId) continue;
+            if (typeof ldb.updateTask === 'function') {
+              ldb.updateTask(String(upd.taskId), { status: upd.done ? 'done' : 'todo' });
+              appliedTasks += 1;
+            }
+          }
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: true, appliedCues, appliedTasks }));
+        } catch (err) {
+          response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '离线回传同步失败' }));
+        }
+      });
+      return true;
+    }
+  }
   if (url.pathname === '/__desktop/v1/mesh' || url.pathname.startsWith('/__desktop/v1/mesh/')) {
     const { getDefaultPlatformMesh, handlePlatformMeshApi } = require('./platform-mesh.cjs');
     const mesh = getDefaultPlatformMesh({ version: resolvedDesktopVersion });

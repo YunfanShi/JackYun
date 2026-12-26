@@ -59,3 +59,22 @@ test('only official DeepSeek endpoint receives native thinking switches', () => 
   assert.deepEqual(deepSeekOptions(api, 'high'), { thinking: { type: 'enabled' }, reasoning_effort: 'high' });
   assert.deepEqual(deepSeekOptions(new URL('https://example.com'), 'high'), {});
 });
+
+import { indexThread, formatSelection } from '../overlays/desktop-ai-thread-index.ts';
+
+test('thread tools pair complete answers, isolate dividers and collect code as inert text', () => {
+  const q = {id:'q',role:'user',content:'test?'};
+  const a = {id:'a',role:'assistant',content:'one\n```js\nalert(1)\n```\n```python\nprint(42)\n```'};
+  const reset = {id:'r',isContextDivider:true,role:'assistant',content:''};
+  const { cards, code } = indexThread([q,reset,{...a,content:'summary'},q,a,{...q,id:'q2'},{...a,status:'streaming'}]);
+  assert.deepEqual(cards,[{question:q,answer:a}]);
+  assert.deepEqual(code.map(c => [c.language,c.body]), [['js','alert(1)'],['python','print(42)']]);
+  assert.equal(formatSelection([q,reset,a],new Set(['a','r','q']),false), '### 我\n\ntest?\n\n### AI\n\n'+a.content);
+});
+
+test('agent and preview cap history at 30 complete prior turns', () => {
+  const long = Array.from({length:80}, (_,i) => ({id:String(i), role:i % 2 ? 'assistant' : 'user', content:'item'}));
+  const selected = ids(long,30);
+  assert.equal(selected.length,60);
+  assert.equal(selected[0],'20');
+});

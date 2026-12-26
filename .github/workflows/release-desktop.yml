@@ -48,6 +48,7 @@ jobs:
         run: |
           npm run adapt:portal
           npm run version:check
+          npm run test:ci
           node --test \
             tests/adblock-engine.test.mjs \
             tests/atomic-updater.test.mjs \

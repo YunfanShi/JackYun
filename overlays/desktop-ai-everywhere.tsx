@@ -953,7 +953,7 @@ export default function DesktopAiEverywhere({
               const timer = window.setTimeout(() => {
                 controller.signal.removeEventListener('abort', onAbort);
                 resolve();
-              }, 900);
+              }, 350);
               const onAbort = () => {
                 window.clearTimeout(timer);
                 reject(new DOMException('Aborted', 'AbortError'));
@@ -972,6 +972,22 @@ export default function DesktopAiEverywhere({
             }
             const detailText = String(job.detail || '').trim();
             if (detailText) setRelayStage(`${model.id} · ${detailText}`);
+            if (job.stage === 'receiving' && typeof job.reply === 'string' && job.reply.length > 0) {
+              const parsedLive = splitThinking(job.reply);
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === asstId
+                    ? {
+                        ...m,
+                        content: parsedLive.answer,
+                        thinking: parsedLive.thinking,
+                        agentStatus: parsedLive.answer ? '' : `${model.id} · ${detailText || '流式接收中…'}`,
+                        status: 'streaming',
+                      }
+                    : m,
+                ),
+              );
+            }
             if (job.stage === 'complete') {
               const replyText = String(job.reply || '').trim();
               const nextUrl = typeof job.conversationUrl === 'string' && job.conversationUrl.trim()

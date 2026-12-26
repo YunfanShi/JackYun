@@ -623,6 +623,7 @@ function createDesktopHarness(dataDirProvider) {
   }
 
   function appendSessionLog(sessionId, event) {
+    if (String(sessionId).startsWith('temp-')) return;
     const dir = getDataDir();
     if (!dir) return;
     const safeId = normalizeSessionId(sessionId);
@@ -2448,6 +2449,7 @@ ${schemaText}
     sessionId = 'default',
     modelSpec,
     messages = [],
+    historyPrepared = false,
     systemPrompt = '',
     temperature = 0.4,
     enableThinking = false,
@@ -2484,7 +2486,7 @@ ${schemaText}
     const fullSystem = `${buildHarnessSystemPrompt(systemPrompt, { allowWebSearch })}\n当前沙箱权限模式：${mode}（${modeHint}）。${routeHint}${guardrailHint}`;
     const workingMessages = [
       { role: 'system', content: fullSystem },
-      ...messages.slice(-18).map((m) => ({
+      ...messages.slice(historyPrepared ? -61 : -18).map((m) => ({
         role: m.role,
         content: Array.isArray(m.content) ? m.content : String(m.content || ''),
       })),
@@ -2839,6 +2841,7 @@ function handleHarnessApi(request, response) {
               sessionId: body.sessionId,
               modelSpec: body.model,
               messages: body.messages,
+              historyPrepared: body.historyPrepared === true,
               systemPrompt: body.systemPrompt,
               temperature: body.temperature,
               enableThinking: body.enable_thinking === true,
@@ -2872,6 +2875,7 @@ function handleHarnessApi(request, response) {
           sessionId: body.sessionId,
           modelSpec: body.model,
           messages: body.messages,
+          historyPrepared: body.historyPrepared === true,
           systemPrompt: body.systemPrompt,
           temperature: body.temperature,
           enableThinking: body.enable_thinking === true,
