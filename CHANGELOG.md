@@ -2,9 +2,30 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.4.7`
+- **Current Desktop Version**: `v0.4.8`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-25
+- **Last Updated**: 2026-12-26
+
+## [v0.4.8] - 2026-12-26
+
+### platform-mesh.cjs、/float/feynman、Companion v2.7.0 与全功能响应式移动壳层
+
+新增 src/platform-mesh.cjs 与 docs/PLATFORM_MESH_SPEC.md；新增 overlays/float-feynman-page.tsx 与 companion-cue-quiz.cjs 一键拉起 Chrome/多题波次同步；升级 Companion 至 v2.7.0；修复 native-plugin-host.cjs 全盘发现与 CueStudyPage 半屏顶栏排版。
+
+#### Added
+- src/platform-mesh.cjs & docs/PLATFORM_MESH_SPEC.md & tests/platform-mesh.test.mjs：统一跨设备与插件底座（Device Registry、/__svc/*、SSE Replay、Bidirectional RPC、CAS KV）。
+- overlays/float-feynman-page.tsx & src/companion-cue-quiz.cjs (launch-split / sync-state / send-message)：专属窄屏分屏伴读页，支持一键拉起 Chrome ChatGPT 与多题波次自动跟随。
+- src/lan-host-gateway.cjs (/__lan_events & /__scan/* & /__svc/* & /__mesh/events)：统一局域网 SSE 事件总线与 Scanner 反向代理。
+
+#### Changed
+- overlays/companion-extension (v2.7.0)：改用 A/B/C/D 字母档位防串分、加入 OWTE 意译评分、1–3 轮苏格拉底追问、错题讲透刹车，以及「在浏览器打开 JackYun 分屏/LAN」快捷入口。
+- overlays/desktop-lan-mobile-dock.tsx & overlays/desktop-design-system.css：手机/平板直达全功能工作台并叠加专属响应式 UI。
+- overlays/desktop-products-panel.tsx：新增独立 JackYun Watch v3.4.0 卡片并统一指向在线 https://jackyun.top/products。
+
+#### Fixed
+- 修复 src/native-plugin-host.cjs 仅查找 /Applications 导致无法识别非默认目录 JackYun Scanner.app 的问题。
+- 修复 src/desktop-guard.cjs 拦截 Scanner 本机回环注册接口（403）导致无法呼叫已连手机的问题。
+- 修复 CueStudyPage 半屏分窗下顶栏挤压成竖排单字及 /m AI 回复 [object Object] 的问题。
 
 ## [v0.4.7] - 2026-12-25
 

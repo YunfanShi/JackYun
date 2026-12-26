@@ -315,6 +315,7 @@ http.Server.prototype.emit = function (event, ...args) {
     url.pathname === '/__desktop/v1/companion/capture' ||
     url.pathname === '/__desktop/v1/companion/cue-direct-rate' ||
     url.pathname === '/__desktop/v1/companion/open-app' ||
+    url.pathname === '/__desktop/v1/companion/lan-web-url' ||
     url.pathname === '/__desktop/v1/companion/clip' ||
     url.pathname === '/__desktop/v1/companion/activity-sync' ||
     url.pathname.startsWith('/__desktop/v1/companion/cue-quiz/') ||
@@ -376,6 +377,45 @@ http.Server.prototype.emit = function (event, ...args) {
     }
     if (url.pathname.startsWith('/__desktop/v1/companion/web-ai/')) {
       return handleCompanionWebAi(request, response, url);
+    }
+    if (url.pathname === '/__desktop/v1/companion/lan-web-url') {
+      const corsHeaders = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        ...(reqOrigin ? { 'Access-Control-Allow-Origin': reqOrigin, Vary: 'Origin' } : {}),
+        'Access-Control-Allow-Private-Network': 'true',
+      };
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204, { ...corsHeaders, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-JackYun-Companion' });
+        response.end();
+        return true;
+      }
+      void (async () => {
+        try {
+          const { getDefaultGateway, DEFAULT_LAN_HOST_PORT } = require('./lan-host-gateway.cjs');
+          const gw = getDefaultGateway({ upstreamPort: port, desktopSecret: secret, version: resolvedDesktopVersion });
+          let status = gw.getStatus();
+          if (!status?.running) {
+            status = await gw.start({ port: DEFAULT_LAN_HOST_PORT });
+          }
+          const primary = Array.isArray(status?.endpoints) && status.endpoints.length > 0 ? status.endpoints[0] : null;
+          const baseUrl = primary?.baseUrl || status?.url || `http://127.0.0.1:${DEFAULT_LAN_HOST_PORT}`;
+          const joinUrl = primary?.joinUrl || status?.joinUrl || `${baseUrl}/dashboard`;
+          response.writeHead(200, corsHeaders);
+          response.end(JSON.stringify({
+            ok: true,
+            lanRunning: Boolean(status?.running),
+            baseUrl,
+            joinUrl,
+            pin: status?.pin || '',
+          }));
+        } catch (err) {
+          response.writeHead(500, corsHeaders);
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '启动 LAN 失败' }));
+        }
+      })();
+      return true;
     }
     if (url.pathname === '/__desktop/v1/companion/focus-action') {
       const corsHeaders = {
