@@ -2,9 +2,25 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.6`
+- **Current Desktop Version**: `v0.5.7`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.7] - 2026-12-27
+
+### Fix explicit A/B/C/D letter-grade downgrade bug in Companion v2.10.1 and overhaul bilingual English-exam CUE prompts
+
+Restricted raw-mark Guard 1/2 in content.js to legacy numeric ratings only so explicit letter grades (A/B/C/D) are never downgraded; updated schedule-control.tsx, companion-cue-quiz.cjs, and content.js prompts with bilingual English-exam questioning, Mark Scheme English definitions, strict user-transcript fidelity, and out-of-syllabus fairness.
+
+#### Added
+- Mandatory bilingual English-exam questioning and Mark Scheme English definitions/keywords across all CUE AI prompts
+- Out-of-syllabus vs forgotten distinction and strict anti-misattribution rule in CUE AI prompts
+
+#### Changed
+- Bumped Companion extension to v2.10.1
+
+#### Fixed
+- Fixed parseBatchRatingsFromText Guard 2 forcibly downgrading explicit letter grade A to grade 2 (模糊) when missedPoints was non-empty
 
 ## [v0.5.6] - 2026-12-27
 

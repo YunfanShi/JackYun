@@ -1,10 +1,58 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.5.6",
+  "currentVersion": "0.5.7",
   "portalBaseVersion": "3.86.2",
   "updatedAt": "2026-12-27",
   "releases": [
+    {
+      "version": "0.5.7",
+      "date": "2026-12-27",
+      "channel": "stable",
+      "user": {
+        "title": "修复 Companion 将字母 A 强降为「模糊」的评分 Bug，全面重写英文学科双语提问与考场英文定义提示词",
+        "summary": "修复当 ChatGPT 输出 [[JY: B1-5=A|M+1|M-2,3]] 时旧版 Guard 误将显式字母 A 强降为「模糊」的严重 Bug；同步升级桌面端 Schedule 与 Companion v2.10.1 全套提示词：强制英文学科保留英文原题干/专业术语发问、讲错必给「中文原理 + 英文考场标准定义与关键词」、严禁曲解原话反诬答对的观点、未学/超纲内容按已学范围通过不扣分。",
+        "categories": [
+          "Companion 扩展",
+          "CUE 费曼复习"
+        ],
+        "highlights": [
+          {
+            "label": "修复显式字母档位 A 被错误降级为「模糊」的 Bug",
+            "detail": "Companion v2.10.1 仅对旧数字评分（1–4）启用防串分校正，遇到显式字母 A/B/C/D（如按已学范围通过或用户指定档位）100% 忠实保留原档位。"
+          },
+          {
+            "label": "英文学科强制双语提问 + Mark Scheme 级英文标准定义",
+            "detail": "A-Level / IAL 等英文学科发问必须保留英文原题与关键术语，严禁纯中文提问；讲解错题时同步给出中文白话原理 + 英文考场标准答案与核心关键词。"
+          },
+          {
+            "label": "逐句核对原话 + 区分未学内容与遗忘",
+            "detail": "禁止把用户已说对的观点反诬为“误区”；老师未教的超纲点不计遗忘、按已学范围通过，并可发起 [[JY_EDIT]] 提议移出超纲采分点。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Fix explicit A/B/C/D letter-grade downgrade bug in Companion v2.10.1 and overhaul bilingual English-exam CUE prompts",
+        "summary": "Restricted raw-mark Guard 1/2 in content.js to legacy numeric ratings only so explicit letter grades (A/B/C/D) are never downgraded; updated schedule-control.tsx, companion-cue-quiz.cjs, and content.js prompts with bilingual English-exam questioning, Mark Scheme English definitions, strict user-transcript fidelity, and out-of-syllabus fairness.",
+        "categories": [
+          "Companion",
+          "CUE"
+        ],
+        "changes": {
+          "added": [
+            "Mandatory bilingual English-exam questioning and Mark Scheme English definitions/keywords across all CUE AI prompts",
+            "Out-of-syllabus vs forgotten distinction and strict anti-misattribution rule in CUE AI prompts"
+          ],
+          "changed": [
+            "Bumped Companion extension to v2.10.1"
+          ],
+          "fixed": [
+            "Fixed parseBatchRatingsFromText Guard 2 forcibly downgrading explicit letter grade A to grade 2 (模糊) when missedPoints was non-empty"
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.5.6",
       "date": "2026-12-27",

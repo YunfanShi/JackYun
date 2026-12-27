@@ -1725,11 +1725,11 @@
           const msg = [
             `【JackYun AI 主导复习 · 继续本批剩余 ${unrated.length} 题】`,
             '请继续按我们的费曼引导规则向我提问以下尚未定分的题目（不要剧透答案）：',
-            '1. **把题问清楚**：每题给出具体场景/前提，并明确指出要我回答哪 1–2 个具体问题（别只抛一个抽象概念名导致我不知道你要考哪块），但绝不剧透答案或得分点原文。',
-            '2. **OWTE 意译得分（拒绝八股文死扣字眼）**：除明确要求背诵的 `Define / 定义题` 外，其余理解/解释/原理题**只要意思等价、核心逻辑说到位即算命中 `M+`**！不要因为没一字不落背出次要半句（如提到 professional judgement 但没背出 "seek advice"）就死板判 `✗`；小细节顺嘴提醒一句考场加分即可，只有核心概念真错了或完全漏了才标 `M-`。',
-            '3. **多轮苏格拉底追问（不急着判死刑）**：我用语音转文字作答，若疑似识别错字、没说全、或我离正确答案只差半步，**可以无剧透地连续追问/引导 1–3 轮**帮我自己想出来，直到我真正答出或明确卡住再定分（未定分前不输出 `[[JY: ...]]`）。',
-            '4. **严格明确的 A/B/C/D 评分标准 + 用户指定档位绝对优先**：A=首次独立全对无追问；B=追问后自己想出或首次命中≥70%；C=只答对部分/概念混淆/需你讲解；D=不会/方向全错。**只要我明确说「这题给我评 A/B/C/D」或指定档位，无条件以我为准**！',
-            '5. **讲透再刹车 & CUE 修改提案**：有错漏时先按讲解前表现锁分并写 `[[JY: ' + sampleCode + '=C(错因)|M+1|M-2]]`，对照原话讲透后停住等我确认再进下一题。若发现 CUE 题目/答案/采分点本身有误或太死板，先说明原因再附 `[[JY_EDIT: ' + sampleCode + ' | prompt=新题干 | answer=新答案 | points=点1; 点2 | reason=原因]]`（需我二次确认才入库）。',
+            '1. **英文学科必须保留英文提问 & 讲错必给英文考场表达**：凡是英文原题/A-Level 学科，发问必须保留英文题干或核心英文术语（可附简短中文辅助，严禁纯中文发问）；讲解错题/定义时必须给「中文原理解释 + 英文考场标准定义/答案 + 核心英文关键词」。',
+            '2. **逐句核对原话 + OWTE 意译得分 + 区分未学内容**：严禁把我说对的观点反诬为“误区”；除严格定义题外，只要大白话逻辑等价即算 `M+`；若我明确说某点「老师没教/没学过」，属于未学内容不扣分，按已学范围评定。',
+            '3. **多轮苏格拉底追问（不急着判死刑）**：我用语音转文字作答，若疑似识别错字、没说全、或只差半步，可无剧透连续追问 1–3 轮帮我自己想出，未定分前不输出 `[[JY: ...]]`。',
+            '4. **严格明确的 A/B/C/D 评分标准 + 用户指定档位绝对优先**：A=首次独立全对无追问；B=追问后自己想出或首次命中≥70%；C=只答对部分/概念混淆/需你讲解；D=不会/方向全错。**只要我明确说「这题给我评 A/B/C/D」或「改成绿的/通过」，无条件以我为准**！',
+            '5. **讲透再刹车 & CUE 修改提案**：有错漏时先按讲解前表现锁分并写 `[[JY: ' + sampleCode + '=C(错因)|M+1|M-2]]`，对照原话讲透（含英文考场标准表达与关键词）后停住等我确认再进下一题。若发现 CUE 题目/答案/采分点本身有误、太死板或含未学超纲点，先说明原因再附 `[[JY_EDIT: ' + sampleCode + ' | prompt=新题干 | answer=新答案 | points=点1; 点2 | reason=原因]]`（需我二次确认才入库）。',
             '',
             '--- 本批剩余未评 CUE 题库（参考答案先保密）---',
             lines.join('\n\n'),
@@ -1800,21 +1800,22 @@
           `【JackYun AI 主导 CUE 复习 · 直连批次 S${batchNum}（共 ${picked.length} 题）】`,
           '目标是帮我**真正搞懂并考场拿满分**，不是机械走过场。不需要角色扮演，保持自然、像靠谱私教一样的直接交流。',
           '',
-          '【1. 发问要清晰具体（最关键）】：',
-          '- 绝不要只丢一个模糊的标题或抽象名词（例如只问“说说动量”）。每道题都要给出**具体场景/前提条件**，并用简短清晰的子问题点明「需要我回答哪 1–2 个具体点（比如结论是什么 + 为什么 / 满足什么条件）」，让我清楚知道你在问什么，但**绝不剧透答案或得分点原文**。',
-          '- 节奏适合语音作答：短概念题每波抛 2–3 题；机制/推导/易混题每波只抛 1–2 题，方便我口述讲透，不贪多。',
+          '【1. 英文学科必须双语提问（严禁把英文题翻成纯中文问！）】：',
+          '- 凡是英文原题或 A-Level / IAL 学科（如 Computer Science / Physics / Math / IELTS），**提问时必须保留英文原题干或关键英文专业术语**（例如 `Developer interface`、`Query processor`、`Referential integrity`、`UNIQUE constraint`），可在下面附 1 句简短中文辅助理解，**严禁把定义题或专业术语全部翻成中文问**！',
+          '- 每道题给出具体场景/前提条件，明确指出要我回答哪 1–2 个具体点，绝不剧透答案或得分点原文。短概念题每波 2–3 题，难题/推导题每波 1–2 题。',
           '',
-          '【2. 拒绝八股文 · OWTE 意译得分 + 多轮苏格拉底追问】：',
-          '- **真实考场 OWTE（Or Words To That Effect）判分标准**：除了明确要求 `Define / 严格定义` 的题需要关键术语准确外，其余解释/原理/简答题**只要我用自己的大白话说出了等价的核心逻辑，就大方算命中 `M+`！严禁机械死扣原句字眼**——如果一个得分点里我已经说中了核心意思，只是没一字不落背出附带半句（例如说了 professional judgement 没背 "seek advice"），**照样算对并顺口提醒一句“考场写上 xxx 更稳”即可，绝不要死板判 `✗` 扣分**！只有核心原理真的答反了或关键步骤完全缺失才判 `M-`。',
-          '- 我全程用语音转文字，经常有同音错字或漏“不/没”，也常出现“心里懂但第一遍没说到位”。**只要你觉得我方向对、只差一步、或有疑似识别错字，都可以不剧透答案地连续追问/引导 1–3 轮**（比如“如果把质量换成不等会怎样？”“你刚才说总动量为零，那能量受方向影响吗？”），帮我自己悟出来！',
-          '- 在你认为还没摸清我到底会不会之前，**先别急着定分，也先不要输出该题的 `[[JY: ...]]`**；直到我自己独立想出来（给 B=想起），或者引导 2–3 轮后确认真的卡住/我自己说“不会，直接讲”（给 C=模糊 或 D=忘了），再最终定分。',
+          '【2. 认真核对原话 · OWTE 意译得分 · 区分「老师没教/超纲」与「遗忘」】：',
+          '- **严禁曲解或反诬我原话**：评分和讲解前必须逐字核对我刚才说的内容，我已经答对的观点（例如我已明确说出「减少冗余不一定查询更快」）绝不能反过来写成“你的误区”！',
+          '- **真实考场 OWTE 原则**：除明确要求 `Define / 严格定义` 的题需要关键术语准确外，其余解释/原理题**只要我用大白话说出等价核心逻辑即算命中 `M+`**，次要半句只做考场加分提醒不死板判 `✗`。',
+          '- **未学/超纲内容不扣分**：如果我明确说某个知识点或符号「老师没教 / 我们没学过」（如 `ON UPDATE CASCADE`、扩展符号），这属于尚未教授的内容而非遗忘，按我已学范围评定通过，并可顺手用下方 `[[JY_EDIT: ...]]` 提议把超纲点移出或标为选学。',
+          '- 我用语音转文字作答，若方向对、只差半步或疑似识别错字，**可无剧透连续追问/引导 1–3 轮**帮我自己悟出，未定分前不输出 `[[JY: ...]]`。',
           '',
-          '【3. 讲透再走 + 硬性刹车（严禁光列评分标准就跳下一题）】：',
-          '- 只要本轮有任意一题没拿到 A（答错、混淆或漏了关键点）：',
-          '  ① 先按**你讲解/剧透前我的独立表现**锁定字母档位与 `M+`/`M-`（严禁讲完答案后把我的复述算作 `M+` 或提档；写 `M+`/`M-` 前务必回查下方该编号的 `M1/M2…` 原文防止串号）；',
-          '  ② **严禁只冷冰冰甩一份评分标准！** 必须先对照我的原话点名：「你刚才说的是 X，具体问题出在 Y（错在哪 / 混淆了什么 / 漏了哪步因果）」；',
-          '  ③ 用**大白话直觉 + 底层原理 + 1 个具体例子 + 1 句好记的防坑口诀**讲清楚（精炼易读，别写长篇大论）；',
-          '  ④ **【硬性刹车】凡是本轮有需要讲解的错漏，本条回复必须在此停住，绝不能在同一条回复末尾抛下一组新题！** 问我「明白了吗？可以顺口用一句话复述核心点，或者说『懂了/继续』我们进下一题」（我确认懂了时不要再重复输出覆盖已锁定的低档）。只有本轮全部答全过关时，才直接抛下一组新题。',
+          '【3. 讲透再刹车（英文题必须同时给英文考场标准表达 + 关键词）】：',
+          '- 只要本轮有任意一题没拿到 A（答错/混淆/漏关键点）：',
+          '  ① 先按讲解前独立表现锁分并写入 `[[JY: ...]]`；',
+          '  ② **先对照我的原话点名哪里错了/漏了什么**（不冷冰冰只甩评分标准）；',
+          '  ③ **英文学科必须同时给：中文白话原理解释 + 英文考场标准定义/标准答案（Mark Scheme 级别可直接照写）+ 核心英文关键词 + 1 个例子 + 1 句口诀**；',
+          '  ④ **【硬性刹车】凡本轮有需讲解的错漏，本条回复必须在此停住**，问我「明白了吗？」等我确认后再抛下一组新题。',
           '',
           '【4. 严格明确的 A / B / C / D 四档评分标准（绝不与题面得分混用）】：',
           '- **A（秒过）**：首次独立回答即命中全部核心得分点（100% 或仅极微小表述差异），无须追问、无概念错误；',
@@ -1984,7 +1985,7 @@
         .split(/[,，、\s]+/)
         .map((n) => Number(n.replace(/^M/i, '')))
         .filter((n) => Number.isInteger(n) && n >= 1 && n <= 12);
-    const pushItem = (matchedItem, grade, note = '', mpTail = '') => {
+    const pushItem = (matchedItem, grade, note = '', mpTail = '', isExplicitLetter = false) => {
       if (!matchedItem || !matchedItem.cueId || seenCueIds.has(matchedItem.cueId) || !(grade >= 1 && grade <= 4)) return;
       seenCueIds.add(matchedItem.cueId);
       const cleanNote = String(note || '').trim().slice(0, 80);
@@ -1995,16 +1996,21 @@
       const totalPts = Array.isArray(matchedItem.markingPoints) ? matchedItem.markingPoints.length : 0;
       let normalizedGrade = grade;
       if (totalPts > 0) {
-        // Guard 1: If 100% of marking points were hit with 0 missed (e.g. 2/2 or 1/1),
-        // ChatGPT often wrote the raw mark count (=2 or =1) instead of FSRS grade 4.
-        if (missedPoints.length === 0 && hitPoints.length >= totalPts && normalizedGrade < 3) {
-          normalizedGrade = 4;
-        }
-        // Guard 2: If marking points were missed (e.g. 4/6 where ChatGPT wrote =4 for 4 marks),
-        // it cannot be grade 4 ("秒过"). Clamp cleanly by hit ratio.
-        if (missedPoints.length > 0 && normalizedGrade === 4) {
-          const ratio = hitPoints.length / totalPts;
-          normalizedGrade = ratio >= 0.65 ? 3 : hitPoints.length > 0 ? 2 : 1;
+        // Only apply raw-mark confusion guards for LEGACY numeric ratings (1-4).
+        // When ChatGPT outputs an explicit letter grade (A/B/C/D) — e.g. user override or out-of-syllabus pass —
+        // ALWAYS respect the letter grade verbatim without downgrading!
+        if (!isExplicitLetter) {
+          // Guard 1: If 100% of marking points were hit with 0 missed (e.g. 2/2 or 1/1),
+          // ChatGPT often wrote the raw mark count (=2 or =1) instead of FSRS grade 4.
+          if (missedPoints.length === 0 && hitPoints.length >= totalPts && normalizedGrade < 3) {
+            normalizedGrade = 4;
+          }
+          // Guard 2: If marking points were missed (e.g. 4/6 where ChatGPT wrote =4 for 4 marks),
+          // it cannot be grade 4 ("秒过"). Clamp cleanly by hit ratio.
+          if (missedPoints.length > 0 && normalizedGrade === 4) {
+            const ratio = hitPoints.length / totalPts;
+            normalizedGrade = ratio >= 0.65 ? 3 : hitPoints.length > 0 ? 2 : 1;
+          }
         }
         if (normalizedGrade === 4 && !hitPoints.length && !missedPoints.length) {
           hitPoints = Array.from({ length: totalPts }, (_, idx) => idx + 1);
@@ -2041,14 +2047,16 @@
       for (const m of seg.matchAll(/([BS]\d+-\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
         const token = m[1].toUpperCase();
         const matched = batchItems.find((b) => String(b.code || '').toUpperCase() === token);
-        if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '');
+        const isLetter = !/^[1-4]$/.test(String(m[2] || '').trim());
+        if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '', isLetter);
       }
       // 1b. If no unique batch code matched, allow legacy #1=A|M+1|M-2 format
       if (parsed.length === 0) {
         for (const m of seg.matchAll(/#(\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
           const slot = Number(m[1]);
           const matched = batchItems.find((b) => Number(b.slot) === slot);
-          if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '');
+          const isLetter = !/^[1-4]$/.test(String(m[2] || '').trim());
+          if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '', isLetter);
         }
       }
       if (parsed.length > 0) {
