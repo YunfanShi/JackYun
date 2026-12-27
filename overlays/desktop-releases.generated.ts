@@ -88,7 +88,8 @@ export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
           "MainActivity.kt: eliminate overlapping dialogs, 30s black screen on unreachable LAN IPs, and 45818/45820 PIN mismatch errors."
         ]
       }
-    }
+    },
+    "breaking": false
   },
   {
     "version": "0.5.10",
