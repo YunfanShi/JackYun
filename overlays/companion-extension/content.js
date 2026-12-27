@@ -1460,6 +1460,7 @@
 
   let cueHudSuggestedGrade = 0;
   let cueHudUpgradedPoints = [];
+  let cueHudLastSyncedSummary = null; // { count, items: [{ code, grade, label }], syncedAt }
   let cueHudLastScannedReply = '';
   let cueHudBatchDraft = null; // { sig, items: [{ slot, cueId, grade }], countdown, paused }
   let cueHudEditProposals = []; // [{ sig, cueId, code, reason, before, patch }]
@@ -1541,6 +1542,16 @@
       };
       renderBatchHud();
     }
+    const GRADE_NAMES = { 1: '忘了', 2: '模糊', 3: '想起', 4: '秒过' };
+    cueHudLastSyncedSummary = {
+      count: valid.length,
+      items: items.filter((it) => it.grade >= 1 && it.grade <= 4).map((it) => ({
+        code: it.code || `#${it.slot}`,
+        grade: it.grade,
+        label: GRADE_NAMES[it.grade] || '',
+      })),
+      syncedAt: Date.now(),
+    };
     if (isStandalone) {
       chrome.runtime.sendMessage({ type: 'CUE_DIRECT_RATE', payload: { ratings: valid } })
         .then(() => {
@@ -1555,6 +1566,7 @@
       `✓ 已同步 ${valid.length} 题评分到 JackYun`,
       false,
     );
+    broadcastCueStateToWorkspace();
   }
 
   function syncFloatingHudOverlap() {
@@ -1572,6 +1584,7 @@
           draft: cueHudBatchDraft ? { ...cueHudBatchDraft, items: cueHudBatchDraft.items.map((x) => ({ ...x })) } : null,
           editProposals: cueHudEditProposals.map((p) => ({ ...p, patch: { ...p.patch }, before: { ...p.before } })),
           syncDelaySec: cueHudSyncDelaySec,
+          lastSynced: cueHudLastSyncedSummary,
         },
       }));
     } catch { /* ignore */ }

@@ -637,13 +637,50 @@
         .slot-card.g2 .s-dot { background: #f59e0b; }
         .slot-card.g1 .s-dot { background: #ef4444; }
 
-        .sync-box {
-          margin-top: 12px; padding-top: 12px;
-          border-top: 1px solid rgba(255, 255, 255, 0.08);
-          display: flex; flex-direction: column; gap: 9px;
-          animation: jySlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        @keyframes jyScorePulse {
+          0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.42); }
+          70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
+          100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
         }
-        .workspace.light .sync-box { border-top-color: rgba(0, 0, 0, 0.07); }
+        .sync-box {
+          margin: 0 0 11px 0; padding: 11px 12px; border-radius: 13px;
+          background: linear-gradient(135deg, rgba(34, 197, 94, 0.14), rgba(56, 189, 248, 0.1));
+          border: 1.5px solid rgba(34, 197, 94, 0.5);
+          display: flex; flex-direction: column; gap: 9px;
+          animation: jySlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1), jyScorePulse 1.6s ease 2;
+        }
+        .workspace.light .sync-box {
+          background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(59, 130, 246, 0.08));
+          border-color: rgba(16, 185, 129, 0.55);
+        }
+        .score-synced-banner {
+          margin: 0 0 10px 0; padding: 9px 11px; border-radius: 11px;
+          background: rgba(34, 197, 94, 0.12);
+          border: 1px solid rgba(34, 197, 94, 0.35);
+          color: #86efac; font-size: 11.5px; line-height: 1.45;
+          display: flex; flex-direction: column; gap: 4px;
+        }
+        .workspace.light .score-synced-banner {
+          background: rgba(16, 185, 129, 0.1);
+          border-color: rgba(16, 185, 129, 0.35);
+          color: #065f46;
+        }
+        .score-pop-toast {
+          position: fixed; top: 18px; right: 20px; z-index: 2147483647;
+          pointer-events: auto; cursor: pointer;
+          display: none; align-items: center; gap: 9px;
+          padding: 11px 16px; border-radius: 999px;
+          background: rgba(15, 18, 28, 0.96); color: #f8fafc;
+          border: 1.5px solid rgba(52, 211, 153, 0.72);
+          box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), 0 0 0 3px rgba(34, 197, 94, 0.16);
+          font-size: 13px; font-weight: 700; letter-spacing: -0.01em;
+          animation: jySlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .score-pop-toast.show { display: inline-flex; }
+        .score-pop-dot {
+          width: 9px; height: 9px; border-radius: 50%; background: #34d399;
+          box-shadow: 0 0 10px #34d399; flex-shrink: 0;
+        }
         .sync-tag {
           display: inline-flex; align-items: center; gap: 5px;
           font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 8px;
@@ -705,6 +742,11 @@
         .workspace.light .ck-toast { background: #18181b; color: #ffffff; }
         .ck-toast.show { display: block; }
       </style>
+
+      <div class="score-pop-toast" role="alert">
+        <span class="score-pop-dot"></span>
+        <span class="score-pop-text"></span>
+      </div>
 
       <button type="button" class="dock-handle" title="展开 JackYun 分屏工作台 (Alt+J)">
         <span class="j-mark">J</span>
@@ -1126,6 +1168,63 @@
           <span>${ratedCount} / ${items.length}</span>
         </div>
       `;
+
+      // Pinned Interactive Sync Draft Box AT THE VERY TOP so incoming grades are impossible to miss!
+      const draft = liveCueBridge.draft;
+      if (draft && draft.items?.length) {
+        const box = document.createElement('div');
+        box.className = 'sync-box';
+        const delaySec = liveCueBridge.syncDelaySec;
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-weight:800;';
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = delaySec === 0
+          ? `⚡ 收到 ${draft.items.length} 题新评分（点标签可改档）`
+          : draft.paused
+            ? `⚡ 收到 ${draft.items.length} 题评分 · 已暂停自动同步`
+            : `⚡ 收到 ${draft.items.length} 题新评分 · ${draft.countdown}s 后自动同步`;
+        const delayBtn = document.createElement('button');
+        delayBtn.type = 'button';
+        delayBtn.className = 'btn';
+        delayBtn.style.cssText = 'padding:2px 7px;font-size:10px;';
+        delayBtn.textContent = delaySec === 0 ? '手动确认' : `${delaySec}s自动`;
+        delayBtn.addEventListener('click', () => dispatchCueAction({ action: 'cycle-delay' }));
+        head.append(titleSpan, delayBtn);
+        box.appendChild(head);
+
+        const tags = document.createElement('div');
+        tags.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+        draft.items.forEach((entry) => {
+          const t = document.createElement('button');
+          t.type = 'button';
+          t.className = `sync-tag g${entry.grade}`;
+          t.textContent = `${entry.code || `#${entry.slot}`} ${GRADE_LABELS[entry.grade]}${entry.note ? ` · ${entry.note}` : ''}`;
+          t.addEventListener('click', () => dispatchCueAction({ action: 'cycle-tag', slot: entry.slot }));
+          tags.appendChild(t);
+        });
+        box.appendChild(tags);
+
+        const acts = document.createElement('div');
+        acts.style.cssText = 'display:grid;grid-template-columns:1fr auto;gap:6px;';
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button'; okBtn.className = 'btn primary'; okBtn.textContent = '✓ 立即同步到 JackYun';
+        okBtn.addEventListener('click', () => { dispatchCueAction({ action: 'commit' }); showToast('✓ 已批量同步评分到 JackYun'); });
+        const canBtn = document.createElement('button');
+        canBtn.type = 'button'; canBtn.className = 'btn center'; canBtn.textContent = '取消';
+        canBtn.addEventListener('click', () => dispatchCueAction({ action: 'cancel' }));
+        acts.append(okBtn, canBtn);
+        box.appendChild(acts);
+        card.appendChild(box);
+      } else if (liveCueBridge.lastSynced && liveCueBridge.lastSynced.count > 0) {
+        const ls = liveCueBridge.lastSynced;
+        const ts = new Date(ls.syncedAt || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const summary = (ls.items || []).slice(0, 6).map((x) => `${x.code} ${x.label}`).join(' · ');
+        const banner = document.createElement('div');
+        banner.className = 'score-synced-banner';
+        banner.innerHTML = `<div style="font-weight:700;">✓ ${escapeHtml(ts)} 已同步 ${ls.count} 题评分到 JackYun</div><div style="opacity:0.88;">${escapeHtml(summary)}${(ls.items || []).length > 6 ? ' …' : ''}</div>`;
+        card.appendChild(banner);
+      }
+
       const slots = document.createElement('div');
       slots.className = 'slot-row';
       const draftMap = new Map((liveCueBridge.draft?.items || []).map((d) => [d.cueId, d]));
@@ -1291,53 +1390,7 @@
         });
       }
 
-      // Interactive Sync Draft Box
-      const draft = liveCueBridge.draft;
-      if (draft && draft.items?.length) {
-        const box = document.createElement('div');
-        box.className = 'sync-box';
-        const delaySec = liveCueBridge.syncDelaySec;
-        const head = document.createElement('div');
-        head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:700;';
-        const titleSpan = document.createElement('span');
-        titleSpan.textContent = delaySec === 0
-          ? `识别到 ${draft.items.length} 题评分（点标签改档）`
-          : draft.paused
-            ? '已暂停倒计时 · 改档后点同步'
-            : `识别到 ${draft.items.length} 题 · ${draft.countdown}s 自动同步`;
-        const delayBtn = document.createElement('button');
-        delayBtn.type = 'button';
-        delayBtn.className = 'btn';
-        delayBtn.style.cssText = 'padding:2px 7px;font-size:10px;';
-        delayBtn.textContent = delaySec === 0 ? '手动确认' : `${delaySec}s自动`;
-        delayBtn.addEventListener('click', () => dispatchCueAction({ action: 'cycle-delay' }));
-        head.append(titleSpan, delayBtn);
-        box.appendChild(head);
-
-        const tags = document.createElement('div');
-        tags.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
-        draft.items.forEach((entry) => {
-          const t = document.createElement('button');
-          t.type = 'button';
-          t.className = `sync-tag g${entry.grade}`;
-          t.textContent = `${entry.code || `#${entry.slot}`} ${GRADE_LABELS[entry.grade]}${entry.note ? ` · ${entry.note}` : ''}`;
-          t.addEventListener('click', () => dispatchCueAction({ action: 'cycle-tag', slot: entry.slot }));
-          tags.appendChild(t);
-        });
-        box.appendChild(tags);
-
-        const acts = document.createElement('div');
-        acts.style.cssText = 'display:grid;grid-template-columns:1fr auto;gap:6px;';
-        const okBtn = document.createElement('button');
-        okBtn.type = 'button'; okBtn.className = 'btn primary'; okBtn.textContent = '立即同步到 JackYun';
-        okBtn.addEventListener('click', () => { dispatchCueAction({ action: 'commit' }); showToast('✓ 已批量同步评分到 JackYun'); });
-        const canBtn = document.createElement('button');
-        canBtn.type = 'button'; canBtn.className = 'btn center'; canBtn.textContent = '取消';
-        canBtn.addEventListener('click', () => dispatchCueAction({ action: 'cancel' }));
-        acts.append(okBtn, canBtn);
-        box.appendChild(acts);
-        card.appendChild(box);
-      }
+      // (Interactive Sync Draft Box is now pinned at the TOP of the CUE card so it is never hidden below the fold)
 
       const navRow = document.createElement('div');
       navRow.className = 'grid3';
@@ -1775,6 +1828,50 @@
     body.appendChild(outWrap);
   }
 
+  let lastNotifiedDraftSig = '';
+  let lastNotifiedSyncedAt = 0;
+  let scorePopTimer = null;
+
+  function playScoreChime(kind = 'detect') {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const now = ctx.currentTime;
+      const notes = kind === 'synced' ? [587.33, 880] : [523.25, 659.25];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.09);
+        gain.gain.setValueAtTime(0.001, now + i * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.06, now + i * 0.09 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.22);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.09);
+        osc.stop(now + i * 0.09 + 0.24);
+      });
+      window.setTimeout(() => { try { ctx.close(); } catch {} }, 600);
+    } catch {}
+  }
+
+  function showScorePopToast(text) {
+    const pop = cockpitShadow?.querySelector('.score-pop-toast');
+    const txt = cockpitShadow?.querySelector('.score-pop-text');
+    if (!pop || !txt) return;
+    txt.textContent = text;
+    pop.classList.add('show');
+    pop.onclick = () => {
+      pop.classList.remove('show');
+      setWorkspaceOpen(true);
+      activeTab = 'cue';
+      renderActiveTab();
+    };
+    if (scorePopTimer) window.clearTimeout(scorePopTimer);
+    scorePopTimer = window.setTimeout(() => pop.classList.remove('show'), 4800);
+  }
+
   // Listen to live AI-batch state & feedback toasts from content.js
   window.addEventListener('jy-cue-toast', (ev) => {
     const msg = ev?.detail?.msg;
@@ -1788,11 +1885,37 @@
       draft: d.draft,
       editProposals: Array.isArray(d.editProposals) ? d.editProposals : [],
       syncDelaySec: d.syncDelaySec ?? 8,
+      lastSynced: d.lastSynced || liveCueBridge.lastSynced || null,
     };
+
+    // High-visibility notification when new scores are detected or synced
+    const draftSig = d.draft?.items?.length ? (d.draft.sig || d.draft.items.map((x) => `${x.slot}:${x.grade}`).join(',')) : '';
+    if (draftSig && draftSig !== lastNotifiedDraftSig) {
+      lastNotifiedDraftSig = draftSig;
+      const preview = d.draft.items.slice(0, 3).map((x) => `${x.code || `#${x.slot}`}=${GRADE_LABELS[x.grade] || ''}`).join(' · ');
+      showScorePopToast(`⚡ 收到 ${d.draft.items.length} 题评分：${preview}`);
+      playScoreChime('detect');
+      // Smoothly scroll CUE panel back to top so the pinned score card is immediately visible
+      const bodyEl = cockpitShadow?.querySelector('.body');
+      if (bodyEl && isOpen && activeTab === 'cue') bodyEl.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    if (d.lastSynced?.syncedAt && d.lastSynced.syncedAt !== lastNotifiedSyncedAt) {
+      lastNotifiedSyncedAt = d.lastSynced.syncedAt;
+      showScorePopToast(`✓ 已同步 ${d.lastSynced.count} 题评分到 JackYun`);
+      playScoreChime('synced');
+    }
+
+    const dockBadge = cockpitShadow?.querySelector('.dock-badge');
+    if (dockBadge) {
+      const n = d.draft?.items?.length || 0;
+      dockBadge.textContent = n > 0 ? `+${n}` : '';
+      dockBadge.style.display = n > 0 ? 'inline-flex' : 'none';
+    }
+
     try {
       if (d.state?.active && Array.isArray(d.state.batchItems) && d.state.batchItems.length > 0) {
         chrome.storage.local.set({
-          jy_cockpit_cached_cue_v1: { state: d.state, draft: d.draft, syncDelaySec: d.syncDelaySec ?? 8, savedAt: Date.now() },
+          jy_cockpit_cached_cue_v1: { state: d.state, draft: d.draft, syncDelaySec: d.syncDelaySec ?? 8, lastSynced: liveCueBridge.lastSynced, savedAt: Date.now() },
         });
       }
     } catch {}
