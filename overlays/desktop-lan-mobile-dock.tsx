@@ -85,53 +85,172 @@ export default function DesktopLanMobileDock() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Offline "Take-With-You" Pack (Mac -> Phone/Tablet offline CUE & tasks + auto-flush queue)
+  // Offline "Take-With-You" Pack (IndexedDB + Idempotent Outbox + Android Native Mirror)
   interface OfflineCueItem {
     id: string;
     subjectName: string;
     unit: string;
     prompt: string;
+    subtitle?: string;
     answer: string;
     markingPoints: string[];
     dueDate: string;
     rating: number;
   }
+  interface OfflineTaskItem {
+    id: string;
+    title: string;
+    subject: string;
+    status: string;
+    priority: string;
+    dueDate: string;
+  }
   interface OfflinePack {
     packedAt: string;
     cues: OfflineCueItem[];
-    tasks: Array<{ id: string; title: string; subject: string; status: string; priority: string; dueDate: string }>;
+    tasks: OfflineTaskItem[];
   }
+  interface OfflineOutbox {
+    cueReviews: Array<{ opId: string; cueId: string; grade: number; reviewedAt: string }>;
+    taskUpdates: Array<{ opId: string; taskId: string; done: boolean; updatedAt: string }>;
+    createdTasks: Array<{ opId: string; title: string; date: string; priorityTier: string; durationMinutes: number }>;
+  }
+  const OFFLINE_IDB_NAME = 'jackyun_offline_takeaway_v2';
+  const OFFLINE_IDB_STORE = 'kv';
   const OFFLINE_PACK_KEY = 'jackyun_offline_takeaway_v1';
   const OFFLINE_OUTBOX_KEY = 'jackyun_offline_outbox_v1';
-  const [offlinePack, setOfflinePack] = useState<OfflinePack | null>(() => {
-    if (typeof window === 'undefined') return null;
+
+  const idbGet = useCallback(<T,>(key: string): Promise<T | null> => {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined') return resolve(null);
+        const req = indexedDB.open(OFFLINE_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(OFFLINE_IDB_STORE)) db.createObjectStore(OFFLINE_IDB_STORE);
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction(OFFLINE_IDB_STORE, 'readonly');
+          const getReq = tx.objectStore(OFFLINE_IDB_STORE).get(key);
+          getReq.onsuccess = () => resolve((getReq.result as T) ?? null);
+          getReq.onerror = () => resolve(null);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }, []);
+
+  const idbSet = useCallback((key: string, val: unknown): Promise<void> => {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined') return resolve();
+        const req = indexedDB.open(OFFLINE_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(OFFLINE_IDB_STORE)) db.createObjectStore(OFFLINE_IDB_STORE);
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+          tx.objectStore(OFFLINE_IDB_STORE).put(val, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        };
+        req.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }, []);
+
+  const readOutbox = useCallback(async (): Promise<OfflineOutbox> => {
+    const empty: OfflineOutbox = { cueReviews: [], taskUpdates: [], createdTasks: [] };
     try {
-      const raw = window.localStorage.getItem(OFFLINE_PACK_KEY);
-      return raw ? (JSON.parse(raw) as OfflinePack) : null;
-    } catch { return null; }
-  });
-  const [offlinePendingCount, setOfflinePendingCount] = useState<number>(() => {
-    if (typeof window === 'undefined') return 0;
+      const bridge = (window as unknown as { JackYunAndroid?: { loadOfflineOutbox?: () => string } }).JackYunAndroid;
+      if (bridge?.loadOfflineOutbox) {
+        const raw = bridge.loadOfflineOutbox();
+        if (raw) {
+          const p = JSON.parse(raw) as Partial<OfflineOutbox>;
+          return {
+            cueReviews: Array.isArray(p.cueReviews) ? p.cueReviews : [],
+            taskUpdates: Array.isArray(p.taskUpdates) ? p.taskUpdates : [],
+            createdTasks: Array.isArray(p.createdTasks) ? p.createdTasks : [],
+          };
+        }
+      }
+    } catch {}
+    const fromIdb = await idbGet<Partial<OfflineOutbox>>(OFFLINE_OUTBOX_KEY);
+    if (fromIdb) {
+      return {
+        cueReviews: Array.isArray(fromIdb.cueReviews) ? fromIdb.cueReviews : [],
+        taskUpdates: Array.isArray(fromIdb.taskUpdates) ? fromIdb.taskUpdates : [],
+        createdTasks: Array.isArray(fromIdb.createdTasks) ? fromIdb.createdTasks : [],
+      };
+    }
     try {
       const raw = window.localStorage.getItem(OFFLINE_OUTBOX_KEY);
-      const parsed = raw ? JSON.parse(raw) : null;
-      return (Array.isArray(parsed?.cueReviews) ? parsed.cueReviews.length : 0) + (Array.isArray(parsed?.taskUpdates) ? parsed.taskUpdates.length : 0);
-    } catch { return 0; }
-  });
+      if (raw) {
+        const p = JSON.parse(raw) as Partial<OfflineOutbox>;
+        return {
+          cueReviews: Array.isArray(p.cueReviews) ? p.cueReviews : [],
+          taskUpdates: Array.isArray(p.taskUpdates) ? p.taskUpdates : [],
+          createdTasks: Array.isArray(p.createdTasks) ? p.createdTasks : [],
+        };
+      }
+    } catch {}
+    return empty;
+  }, [idbGet]);
+
+  const writeOutbox = useCallback(async (next: OfflineOutbox) => {
+    await idbSet(OFFLINE_OUTBOX_KEY, next);
+    try {
+      const bridge = (window as unknown as { JackYunAndroid?: { saveOfflineOutbox?: (s: string) => void } }).JackYunAndroid;
+      bridge?.saveOfflineOutbox?.(JSON.stringify(next));
+    } catch {}
+    try { window.localStorage.setItem(OFFLINE_OUTBOX_KEY, JSON.stringify(next)); } catch {}
+    setOfflinePendingCount(next.cueReviews.length + next.taskUpdates.length + next.createdTasks.length);
+  }, [idbSet]);
+
+  const [offlinePack, setOfflinePack] = useState<OfflinePack | null>(null);
+  const [offlinePendingCount, setOfflinePendingCount] = useState<number>(0);
   const [offlineSyncBusy, setOfflineSyncBusy] = useState(false);
   const [offlineRunnerOpen, setOfflineRunnerOpen] = useState(false);
+  const [offlineRunnerTab, setOfflineRunnerTab] = useState<'cue' | 'tasks'>('cue');
   const [offlineCardIdx, setOfflineCardIdx] = useState(0);
   const [offlineFlipped, setOfflineFlipped] = useState(false);
+
+  // Hydrate offline pack & outbox count from IndexedDB / Android native storage on mount
+  useEffect(() => {
+    void (async () => {
+      const fromIdb = await idbGet<OfflinePack>(OFFLINE_PACK_KEY);
+      if (fromIdb && Array.isArray(fromIdb.cues)) {
+        setOfflinePack(fromIdb);
+      } else {
+        try {
+          const raw = window.localStorage.getItem(OFFLINE_PACK_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw) as OfflinePack;
+            setOfflinePack(parsed);
+            await idbSet(OFFLINE_PACK_KEY, parsed);
+          }
+        } catch {}
+      }
+      const ob = await readOutbox();
+      setOfflinePendingCount(ob.cueReviews.length + ob.taskUpdates.length + ob.createdTasks.length);
+    })();
+  }, [idbGet, idbSet, readOutbox]);
 
   const syncOfflineTakeawayPack = useCallback(async (silent = false) => {
     setOfflineSyncBusy(true);
     try {
-      // 1. Flush any queued offline reviews back to Mac first
+      // 1. Flush any queued offline reviews/tasks back to Mac first (idempotent via opId)
       let flushed = 0;
       try {
-        const rawOutbox = window.localStorage.getItem(OFFLINE_OUTBOX_KEY);
-        const outbox = rawOutbox ? JSON.parse(rawOutbox) : null;
-        if (outbox && ((outbox.cueReviews?.length || 0) > 0 || (outbox.taskUpdates?.length || 0) > 0)) {
+        const outbox = await readOutbox();
+        if (outbox.cueReviews.length > 0 || outbox.taskUpdates.length > 0 || outbox.createdTasks.length > 0) {
           const pushRes = await fetch('/__desktop/v1/offline-pack/push', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -139,14 +258,13 @@ export default function DesktopLanMobileDock() {
           });
           if (pushRes.ok) {
             const pj = await pushRes.json().catch(() => null);
-            flushed = Number(pj?.appliedCues || 0) + Number(pj?.appliedTasks || 0);
-            window.localStorage.removeItem(OFFLINE_OUTBOX_KEY);
-            setOfflinePendingCount(0);
+            flushed = Number(pj?.appliedCues || 0) + Number(pj?.appliedTasks || 0) + Number(pj?.createdTasksCount || 0);
+            await writeOutbox({ cueReviews: [], taskUpdates: [], createdTasks: [] });
           }
         }
       } catch {}
 
-      // 2. Pull fresh lightweight offline pack from Mac SQLite
+      // 2. Pull fresh offline pack from Mac SQLite and store in IndexedDB + Android native mirror
       const res = await fetch('/__desktop/v1/offline-pack', { cache: 'no-store' });
       if (!res.ok) throw new Error('无法连接 Mac 主机');
       const data = await res.json();
@@ -156,13 +274,17 @@ export default function DesktopLanMobileDock() {
           cues: data.cues,
           tasks: Array.isArray(data.tasks) ? data.tasks : [],
         };
-        window.localStorage.setItem(OFFLINE_PACK_KEY, JSON.stringify(pack));
+        await idbSet(OFFLINE_PACK_KEY, pack);
+        try {
+          const bridge = (window as unknown as { JackYunAndroid?: { saveOfflinePack?: (s: string) => void } }).JackYunAndroid;
+          bridge?.saveOfflinePack?.(JSON.stringify(pack));
+        } catch {}
         setOfflinePack(pack);
         if (!silent) {
           jyToast(
-            flushed > 0 ? '离线进度已回传并更新' : '离线复习包已就绪',
+            flushed > 0 ? '离线进度已回传并更新' : '离线复习包已就绪（IndexedDB）',
             flushed > 0
-              ? `已回传 ${flushed} 条离线记录，并更新 ${pack.cues.length} 张 CUE 离线包`
+              ? `已回传 ${flushed} 条离线记录，并更新 ${pack.cues.length} 张 CUE · ${pack.tasks.length} 项任务`
               : `${pack.cues.length} 张 CUE · ${pack.tasks.length} 项任务已缓存，离开 Mac 也能背`,
           );
         }
@@ -174,23 +296,51 @@ export default function DesktopLanMobileDock() {
     } finally {
       setOfflineSyncBusy(false);
     }
-  }, []);
+  }, [idbSet, readOutbox, writeOutbox]);
 
   const gradeOfflineCue = useCallback((cueId: string, grade: number) => {
-    try {
-      const raw = window.localStorage.getItem(OFFLINE_OUTBOX_KEY);
-      const outbox = raw ? JSON.parse(raw) : { cueReviews: [], taskUpdates: [] };
+    void (async () => {
+      const outbox = await readOutbox();
+      const opId = `cue-${cueId}-${Date.now().toString(36)}`;
       const nextReviews = [
-        ...(Array.isArray(outbox.cueReviews) ? outbox.cueReviews.filter((r: { cueId: string }) => r.cueId !== cueId) : []),
-        { cueId, grade, reviewedAt: new Date().toISOString() },
+        ...outbox.cueReviews.filter((r) => r.cueId !== cueId),
+        { opId, cueId, grade, reviewedAt: new Date().toISOString() },
       ];
-      const next = { cueReviews: nextReviews, taskUpdates: Array.isArray(outbox.taskUpdates) ? outbox.taskUpdates : [] };
-      window.localStorage.setItem(OFFLINE_OUTBOX_KEY, JSON.stringify(next));
-      setOfflinePendingCount(next.cueReviews.length + next.taskUpdates.length);
-    } catch {}
+      await writeOutbox({ ...outbox, cueReviews: nextReviews });
+    })();
     setOfflineFlipped(false);
     setOfflineCardIdx((i) => i + 1);
-  }, []);
+  }, [readOutbox, writeOutbox]);
+
+  const toggleOfflineTask = useCallback((taskId: string) => {
+    setOfflinePack((prev) => {
+      if (!prev) return prev;
+      const target = prev.tasks.find((t) => t.id === taskId);
+      if (!target) return prev;
+      const nextDone = target.status !== 'done';
+      const updatedPack: OfflinePack = {
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'done' : 'todo' } : t)),
+      };
+      void idbSet(OFFLINE_PACK_KEY, updatedPack);
+      void (async () => {
+        const outbox = await readOutbox();
+        const opId = `task-${taskId}-${Date.now().toString(36)}`;
+        const nextUpdates = [
+          ...outbox.taskUpdates.filter((u) => u.taskId !== taskId),
+          { opId, taskId, done: nextDone, updatedAt: new Date().toISOString() },
+        ];
+        await writeOutbox({ ...outbox, taskUpdates: nextUpdates });
+      })();
+      return updatedPack;
+    });
+  }, [idbSet, readOutbox, writeOutbox]);
+
+  // Auto-flush pending offline records silently when returning to Mac LAN / online
+  useEffect(() => {
+    if (!lanInfo?.isLanClient || offlinePendingCount === 0) return;
+    void syncOfflineTakeawayPack(true);
+  }, [lanInfo?.isLanClient, offlinePendingCount, syncOfflineTakeawayPack]);
 
   const speakOfflineText = useCallback((text: string) => {
     try {
@@ -833,16 +983,24 @@ export default function DesktopLanMobileDock() {
         return (
           <div className="fixed inset-0 z-[9998] flex flex-col justify-between bg-[#08090f] p-5 text-white">
             <div className="flex items-center justify-between gap-2 pt-2">
-              <div>
-                <div className="text-xs font-semibold text-emerald-400">
-                  离线 CUE 复习 · {Math.min(offlineCardIdx + 1, deck.length)} / {deck.length}
-                </div>
-                <div className="text-[11px] text-white/55">
-                  {card?.subjectName || '全部学科'}{card?.unit ? ` · ${card.unit}` : ''} · {offlinePendingCount} 条待回传 Mac
-                </div>
+              <div className="flex items-center gap-1.5 rounded-full bg-white/10 p-1">
+                <button
+                  type="button"
+                  onClick={() => setOfflineRunnerTab('cue')}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${offlineRunnerTab === 'cue' ? 'bg-white text-black' : 'text-white/70'}`}
+                >
+                  背 CUE ({deck.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOfflineRunnerTab('tasks')}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${offlineRunnerTab === 'tasks' ? 'bg-white text-black' : 'text-white/70'}`}
+                >
+                  待办 ({offlinePack.tasks.length})
+                </button>
               </div>
               <div className="flex items-center gap-2">
-                {card && (
+                {offlineRunnerTab === 'cue' && card && (
                   <button
                     type="button"
                     onClick={() => speakOfflineText(offlineFlipped ? (card.answer || card.prompt) : card.prompt)}
@@ -864,7 +1022,34 @@ export default function DesktopLanMobileDock() {
               </div>
             </div>
 
-            {card ? (
+            {offlineRunnerTab === 'tasks' ? (
+              <div className="my-4 flex-1 space-y-2 overflow-y-auto">
+                <div className="text-[11px] text-white/50">离线勾选的待办会在连回 Mac 时自动同步（当前 {offlinePendingCount} 条待回传）</div>
+                {offlinePack.tasks.length === 0 ? (
+                  <div className="py-12 text-center text-sm text-white/55">暂无离线待办</div>
+                ) : (
+                  offlinePack.tasks.map((t) => {
+                    const done = t.status === 'done';
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => toggleOfflineTask(t.id)}
+                        className={`flex w-full items-center gap-3 rounded-2xl bg-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] ${done ? 'opacity-50' : ''}`}
+                      >
+                        <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${done ? 'border-emerald-400 bg-emerald-400 text-black' : 'border-white/35'}`}>
+                          {done ? '✓' : ''}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className={`truncate text-sm font-semibold ${done ? 'line-through' : ''}`}>{t.title}</div>
+                          <div className="text-[11px] text-white/45">{t.subject || '任务'} {t.dueDate ? `· ${t.dueDate}` : ''}</div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            ) : card ? (
               <div
                 onClick={() => setOfflineFlipped((v) => !v)}
                 className="my-4 flex min-h-[260px] flex-1 flex-col justify-center overflow-y-auto rounded-[28px] bg-white/[0.06] p-6 ring-1 ring-white/[0.1]"
@@ -892,7 +1077,7 @@ export default function DesktopLanMobileDock() {
               <div className="my-auto text-center text-sm text-white/60">暂无离线 CUE 卡片</div>
             )}
 
-            {card && (
+            {offlineRunnerTab === 'cue' && card && (
               <div className="grid grid-cols-4 gap-2 pb-4">
                 {[
                   { g: 1, label: '不会', cls: 'bg-rose-500/20 text-rose-300' },

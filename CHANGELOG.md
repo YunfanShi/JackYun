@@ -2,9 +2,26 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.8`
+- **Current Desktop Version**: `v0.5.9`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.9] - 2026-12-27
+
+### True Offline Takeaway Engine: fix offline-pack DB bindings, IndexedDB + idempotent Outbox, and Android offline study shell
+
+Extracted src/offline-pack.cjs with real learning-db bindings, idempotent opId deduplication, and tests/offline-pack.test.mjs in test:ci; migrated desktop-lan-mobile-dock.tsx to IndexedDB + Android native mirror; upgraded Android MainActivity.kt and offline.html for zero-network CUE & task study.
+
+#### Added
+- src/offline-pack.cjs and tests/offline-pack.test.mjs wired into npm run test:ci
+- IndexedDB storage (jackyun_offline_takeaway_v2), idempotent opId outbox, and offline task checklist in desktop-lan-mobile-dock.tsx
+- Android JackYunBridge saveOfflinePack/loadOfflinePack/saveOfflineOutbox/loadOfflineOutbox and built-in offline CUE/task runner in offline.html
+
+#### Changed
+- Replaced shadowed dataDir and broken learning-db method calls in desktop-guard.cjs offline-pack routes
+
+#### Fixed
+- Fixed offline-pack exporting empty cues/tasks and failing to persist offline cue reviews & task updates
 
 ## [v0.5.8] - 2026-12-27
 

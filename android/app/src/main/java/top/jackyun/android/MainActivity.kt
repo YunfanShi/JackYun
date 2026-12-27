@@ -1899,5 +1899,45 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+        @JavascriptInterface
+        fun saveOfflinePack(json: String): Boolean {
+            return try {
+                File(filesDir, "offline_pack.json").writeText(json, Charsets.UTF_8)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun loadOfflinePack(): String {
+            return try {
+                val f = File(filesDir, "offline_pack.json")
+                if (f.exists()) f.readText(Charsets.UTF_8) else ""
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun saveOfflineOutbox(json: String): Boolean {
+            return try {
+                File(filesDir, "offline_outbox.json").writeText(json, Charsets.UTF_8)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun loadOfflineOutbox(): String {
+            return try {
+                val f = File(filesDir, "offline_outbox.json")
+                if (f.exists()) f.readText(Charsets.UTF_8) else ""
+            } catch (_: Exception) {
+                ""
+            }
+        }
     }
 }
