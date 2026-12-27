@@ -2,9 +2,24 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.9`
+- **Current Desktop Version**: `v0.5.10`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.10] - 2026-12-27
+
+### Fix CI portal module sync for unified 3-platform Release & add newer-wins updatedAt guard in offline-pack
+
+Synced missing portal modules (ai-progress-bar.tsx, mic-music-ducking.ts, CUE toolkit/exchange files) into YunfanShi.github.io so GitHub Actions macOS + Web + Android release builds green; added updatedAt timestamp comparison in offline-pack.cjs taskUpdates.
+
+#### Added
+- Newer-wins updatedAt timestamp guard for offline taskUpdates in src/offline-pack.cjs
+
+#### Changed
+- Synced 15 portal modules into YunfanShi/YunfanShi.github.io for green CI release builds
+
+#### Fixed
+- Fixed GitHub Actions Build macOS Desktop failure caused by missing ai-progress-bar and mic-music-ducking in portal repo
 
 ## [v0.5.9] - 2026-12-27
 

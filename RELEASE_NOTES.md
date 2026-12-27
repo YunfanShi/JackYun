@@ -2,8 +2,17 @@
 
 > 面向日常使用者的版本亮点记录，用通俗语言说明每次更新带来的实际改善。如需查看模块、接口与代码级变更，请查阅 [`CHANGELOG.md`](./CHANGELOG.md)。
 
-- **当前版本**：`v0.5.9`
+- **当前版本**：`v0.5.10`
 - **最近更新**：2026-12-27
+
+## v0.5.10 · 2026-12-27
+
+### 全平台统一正式版发布（含离线学习时间戳防覆盖保护 + CI 依赖补齐）
+
+修复 GitHub Actions macOS 发布流水线缺失 Portal 模块导致无法自动发布的问题，并在离线任务回传中加入 updatedAt 时间戳比对（newer-wins），防止旧的离线勾选覆盖 Mac 上更新的状态；现已触发 macOS + Web + Android 三端全绿正式发布。
+
+- **三端全绿 GitHub Release 正式发布**：补齐 Portal 仓库缺失的 ai-progress-bar、mic-music-ducking 与 CUE 扩展模块，macOS DMG + Android APK + Web 自托管包 + Companion v2.10.1 一键发布上线。
+- **离线任务回传时间戳防覆盖（newer-wins）**：offline-pack.cjs 回传任务状态时自动比对 updatedAt，避免过期离线状态覆盖 Mac 最新修改。
 
 ## v0.5.9 · 2026-12-27
 

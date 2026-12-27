@@ -34,11 +34,54 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.5.9";
+export const DESKTOP_CURRENT_VERSION = "0.5.10";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-27";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.10",
+    "date": "2026-12-27",
+    "channel": "stable",
+    "user": {
+      "title": "全平台统一正式版发布（含离线学习时间戳防覆盖保护 + CI 依赖补齐）",
+      "summary": "修复 GitHub Actions macOS 发布流水线缺失 Portal 模块导致无法自动发布的问题，并在离线任务回传中加入 updatedAt 时间戳比对（newer-wins），防止旧的离线勾选覆盖 Mac 上更新的状态；现已触发 macOS + Web + Android 三端全绿正式发布。",
+      "categories": [
+        "正式发布",
+        "离线同步"
+      ],
+      "highlights": [
+        {
+          "label": "三端全绿 GitHub Release 正式发布",
+          "detail": "补齐 Portal 仓库缺失的 ai-progress-bar、mic-music-ducking 与 CUE 扩展模块，macOS DMG + Android APK + Web 自托管包 + Companion v2.10.1 一键发布上线。"
+        },
+        {
+          "label": "离线任务回传时间戳防覆盖（newer-wins）",
+          "detail": "offline-pack.cjs 回传任务状态时自动比对 updatedAt，避免过期离线状态覆盖 Mac 最新修改。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Fix CI portal module sync for unified 3-platform Release & add newer-wins updatedAt guard in offline-pack",
+      "summary": "Synced missing portal modules (ai-progress-bar.tsx, mic-music-ducking.ts, CUE toolkit/exchange files) into YunfanShi.github.io so GitHub Actions macOS + Web + Android release builds green; added updatedAt timestamp comparison in offline-pack.cjs taskUpdates.",
+      "categories": [
+        "Release",
+        "Offline Sync"
+      ],
+      "changes": {
+        "added": [
+          "Newer-wins updatedAt timestamp guard for offline taskUpdates in src/offline-pack.cjs"
+        ],
+        "changed": [
+          "Synced 15 portal modules into YunfanShi/YunfanShi.github.io for green CI release builds"
+        ],
+        "fixed": [
+          "Fixed GitHub Actions Build macOS Desktop failure caused by missing ai-progress-bar and mic-music-ducking in portal repo"
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.5.9",
     "date": "2026-12-27",

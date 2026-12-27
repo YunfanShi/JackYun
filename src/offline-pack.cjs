@@ -161,9 +161,25 @@ function applyOfflinePackPush(dataDir, body = {}) {
     }
   }
 
+  const existingTasksForUpdRes = taskUpdates.length > 0 && typeof ldb.listManualTasks === 'function' ? ldb.listManualTasks() : [];
+  const existingTasksForUpd = Array.isArray(existingTasksForUpdRes)
+    ? existingTasksForUpdRes
+    : Array.isArray(existingTasksForUpdRes?.tasks)
+      ? existingTasksForUpdRes.tasks
+      : [];
+  const taskById = new Map(existingTasksForUpd.map((t) => [String(t.id || ''), t]));
+
   for (const upd of taskUpdates) {
     const taskId = typeof upd?.taskId === 'string' ? upd.taskId.trim() : '';
     if (!taskId) {
+      skipped += 1;
+      continue;
+    }
+    // Newer-wins conflict check: if Mac task was modified AFTER the offline edit, keep Mac's newer state
+    const existingTask = taskById.get(taskId);
+    const updMs = typeof upd?.updatedAt === 'string' ? Date.parse(upd.updatedAt) : NaN;
+    const localMs = existingTask && typeof existingTask.updatedAt === 'string' ? Date.parse(existingTask.updatedAt) : NaN;
+    if (Number.isFinite(updMs) && Number.isFinite(localMs) && localMs > updMs + 1000) {
       skipped += 1;
       continue;
     }
