@@ -35,6 +35,11 @@
       "developer": {
         "title": "Android LAN & Offline Workbench Overhaul + iOS QR Prefetch Fix",
         "summary": "Unifies Android Mac connection on port 45820 with verified IPv4 discovery, /__lan_login cookie injection, 1.8s offline fallback, and a 5-tab offline study workbench; fixes iOS Camera QR prefetch consumption in lan-host-gateway.cjs.",
+        "categories": [
+          "Android",
+          "LAN",
+          "Offline"
+        ],
         "changes": {
           "added": [
             "lan-host-gateway.cjs: advertise lanIp=<primaryIp> in dns-sd TXT record; add HEAD /__lan_join handler and 25s same-IP QR token grace window for iOS prefetch.",
