@@ -1497,6 +1497,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: false };
       }
     }
+    if (message.type === 'CUE_APPLY_PATCH') {
+      try {
+        const res = await fetch(`${DESKTOP_LOCAL_BASE}/companion/cue-quiz/apply-patch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-JackYun-Companion': '1' },
+          body: JSON.stringify(message.payload || {}),
+        });
+        return await res.json().catch(() => ({ ok: res.ok }));
+      } catch (err) {
+        return { ok: false, error: err?.message || '连接 JackYun Desktop 失败' };
+      }
+    }
     if (message.type === 'OPEN_LAN_BROWSER_SPLIT') {
       try {
         const res = await fetch(`${DESKTOP_LOCAL_BASE}/companion/lan-web-url`, {

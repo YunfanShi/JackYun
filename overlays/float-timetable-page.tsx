@@ -177,7 +177,7 @@ type TaskPlannerState = {
 
 type IslandActivity = {
   key: string;
-  kind: 'task-timer' | 'tasks' | 'pomodoro' | 'whisper' | 'lan-drop' | 'focus' | 'ai' | 'lyrics' | 'alert' | 'custom';
+  kind: 'task-timer' | 'tasks' | 'pomodoro' | 'whisper' | 'lan-drop' | 'focus' | 'ai' | 'cue-quiz' | 'lyrics' | 'alert' | 'custom';
   icon: string;
   label: string;
   title: string;
@@ -189,6 +189,22 @@ type IslandActivity = {
   pulse?: boolean;
   waveform?: boolean;
   aiOrb?: boolean;
+};
+
+type CueQuizLiveMeta = {
+  active: boolean;
+  sessionMode?: string;
+  batchNumber?: number;
+  subjectName?: string;
+  unit?: string;
+  total?: number;
+  remainingCount?: number;
+  activeCodes?: string[];
+  pendingPatchCount?: number;
+  lastActivityText?: string;
+  lastActivityAt?: number;
+  updatedAt?: number;
+  batchItems?: Array<{ code?: string; slot?: number; prompt?: string; ratedGrade?: number }>;
 };
 
 type LyricsPrefs = {
@@ -603,6 +619,8 @@ export default function FloatTimetablePage() {
   }, []);
   const [focus, setFocus] = useState<Focus | null>(null);
   const [focusFetchedAt, setFocusFetchedAt] = useState(() => Date.now());
+  const [cueQuizLive, setCueQuizLive] = useState<CueQuizLiveMeta | null>(null);
+  const lastCueQuizJsonRef = useRef('');
   const [lan, setLan] = useState<LanStatus | null>(null);
   const [stopwatch, setStopwatch] = useState<Stopwatch | null>(null);
   const [liveActivities, setLiveActivities] = useState<StoredActivityRecord[]>([]);
@@ -796,7 +814,7 @@ export default function FloatTimetablePage() {
   // Adaptive decoupled polling: focus 2.5s, timetable 5s, lan 5s, alerts 5s (throttled to 15s when hidden)
   useEffect(() => {
     const controller = new AbortController();
-    const timers: Partial<Record<'timetable' | 'focus' | 'lan' | 'alerts' | 'tasks', ReturnType<typeof setTimeout>>> = {};
+    const timers: Partial<Record<'timetable' | 'focus' | 'lan' | 'alerts' | 'tasks' | 'cueQuiz', ReturnType<typeof setTimeout>>> = {};
 
     async function fetchJson(path: string, init?: RequestInit) {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
@@ -962,6 +980,25 @@ export default function FloatTimetablePage() {
       }
     }
 
+    async function pollCueQuiz() {
+      try {
+        const data = await fetchJson('/__desktop/v1/companion/cue-quiz/live');
+        if (controller.signal.aborted) return;
+        const meta: CueQuizLiveMeta | null = data?.sessionMeta ?? null;
+        const serialized = JSON.stringify(meta);
+        if (serialized !== lastCueQuizJsonRef.current) {
+          lastCueQuizJsonRef.current = serialized;
+          setCueQuizLive(meta);
+        }
+      } catch {
+        // Keep last good state.
+      } finally {
+        if (!controller.signal.aborted) {
+          timers.cueQuiz = setTimeout(() => void pollCueQuiz(), document.hidden ? 15_000 : 2500);
+        }
+      }
+    }
+
     triggerTasksPollRef.current = () => {
       if (controller.signal.aborted) return;
       if (timers.tasks) clearTimeout(timers.tasks);
@@ -975,11 +1012,13 @@ export default function FloatTimetablePage() {
       if (timers.lan) clearTimeout(timers.lan);
       if (timers.alerts) clearTimeout(timers.alerts);
       if (timers.tasks) clearTimeout(timers.tasks);
+      if (timers.cueQuiz) clearTimeout(timers.cueQuiz);
       void pollTimetable();
       void pollFocus();
       void pollLan();
       void pollAlerts();
       void pollTasks();
+      void pollCueQuiz();
     }
 
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -988,6 +1027,7 @@ export default function FloatTimetablePage() {
     void pollLan();
     void pollAlerts();
     void pollTasks();
+    void pollCueQuiz();
 
     return () => {
       controller.abort();
@@ -998,6 +1038,7 @@ export default function FloatTimetablePage() {
       if (timers.lan) clearTimeout(timers.lan);
       if (timers.alerts) clearTimeout(timers.alerts);
       if (timers.tasks) clearTimeout(timers.tasks);
+      if (timers.cueQuiz) clearTimeout(timers.cueQuiz);
     };
   }, []);
 
@@ -1367,6 +1408,43 @@ export default function FloatTimetablePage() {
       });
     }
 
+    // Companion ChatGPT CUE Feynman Review Live Activity (Apple Dynamic Island parity)
+    if (cueQuizLive?.active && (!cueQuizLive.updatedAt || now - cueQuizLive.updatedAt < 2 * 60 * 60_000)) {
+      const items = Array.isArray(cueQuizLive.batchItems) ? cueQuizLive.batchItems : [];
+      const total = items.length || Number(cueQuizLive.total || 0);
+      const rated = items.filter((it) => Number(it.ratedGrade || 0) >= 1 && Number(it.ratedGrade || 0) <= 4).length;
+      const activeCodes = Array.isArray(cueQuizLive.activeCodes) ? cueQuizLive.activeCodes : [];
+      const pendingPatches = Number(cueQuizLive.pendingPatchCount || 0);
+      const freshEvent = Boolean(cueQuizLive.lastActivityText && cueQuizLive.lastActivityAt && now - cueQuizLive.lastActivityAt < 18_000);
+      const activeCard = activeCodes.length > 0
+        ? items.find((it) => activeCodes.includes(String(it.code || '').toUpperCase()))
+        : items.find((it) => !(Number(it.ratedGrade || 0) >= 1));
+      const titleText = pendingPatches > 0
+        ? (en ? `${pendingPatches} CUE edit proposal(s) awaiting confirmation` : `AI 建议修改 ${pendingPatches} 张 CUE · 待确认`)
+        : freshEvent
+          ? String(cueQuizLive.lastActivityText)
+          : activeCodes.length > 0
+            ? (en ? `Reviewing ${activeCodes.slice(0, 3).join(' · ')}` : `正在刷 ${activeCodes.slice(0, 3).join(' · ')}`)
+            : (cueQuizLive.subjectName || (en ? 'CUE Feynman Review' : 'CUE 费曼复习'));
+      const subText = activeCard?.prompt
+        ? `${activeCard.code || ''} ${activeCard.prompt}`.trim()
+        : (cueQuizLive.subjectName || (en ? 'ChatGPT Companion Active' : 'ChatGPT 分屏联动中'));
+      list.push({
+        key: 'companion-cue-quiz',
+        kind: 'cue-quiz',
+        icon: pendingPatches > 0 ? 'edit_note' : 'psychology',
+        label: pendingPatches > 0 ? (en ? 'CUE Edit' : 'CUE 修订') : (en ? 'CUE Live' : 'CUE 复习'),
+        title: titleText,
+        subtitle: subText,
+        clock: total > 0 ? `${rated}/${total}` : undefined,
+        progress: total > 0 ? Math.min(1, rated / total) : undefined,
+        accent: pendingPatches > 0 ? '#f59e0b' : (total > 0 && rated >= total ? '#34d399' : '#818cf8'),
+        path: '/review',
+        aiOrb: pendingPatches === 0,
+        pulse: pendingPatches > 0 || freshEvent,
+      });
+    }
+
     const showLyricsItem = Boolean(lyricsEnabled && lyrics?.active && lyrics.track && (!lyricsHiddenByPause || expandedView === 'activity'));
     if (showLyricsItem && lyrics?.track) {
       const trackLabel = lyrics.track.artist
@@ -1490,7 +1568,7 @@ export default function FloatTimetablePage() {
     }
 
     return list;
-  }, [surfaceAlerts, shouldSurfaceAlerts, alertCarouselTick, taskCarouselTick, reminderTasks, isNewAlertFlashing, stopwatch, now, lyricsEnabled, lyrics, lyricsHiddenByPause, expandedView, liveLyrics, lyricsPrefs, musicToast, liveActivities, lan, focus, liveFocusRemainingSec, tasksState, en]);
+  }, [surfaceAlerts, shouldSurfaceAlerts, alertCarouselTick, taskCarouselTick, reminderTasks, isNewAlertFlashing, stopwatch, now, cueQuizLive, lyricsEnabled, lyrics, lyricsHiddenByPause, expandedView, liveLyrics, lyricsPrefs, musicToast, liveActivities, lan, focus, liveFocusRemainingSec, tasksState, en]);
 
   const visibleActivities = allActivities.filter(item => !mutedKinds.includes(item.kind));
   const canCarousel = expandedView === 'none' && !islandHovered && !selectedActivityKey && !visibleActivities.some(item => item.kind === pinnedKind) && (visibleActivities.length > 1 || reminderTasks.length > 1 || (visibleActivities.some(item => item.kind === 'alert') && surfaceAlerts.length > 1));

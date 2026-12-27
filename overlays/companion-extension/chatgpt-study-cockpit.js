@@ -12,7 +12,7 @@
   let selectedWeakIds = new Set();
   let expandedCueIds = new Map(); // cueId -> boolean (manual expand/collapse override)
   let captureKind = 'cue'; // 'cue' | 'note' | 'task'
-  let liveCueBridge = { state: null, draft: null, syncDelaySec: 8 };
+  let liveCueBridge = { state: null, draft: null, editProposals: [], syncDelaySec: 8 };
   let cockpitHost = null;
   let cockpitShadow = null;
   let selBarHost = null;
@@ -909,7 +909,7 @@
       btn.classList.toggle('active', btn.getAttribute('data-tab') === activeTab);
     });
     const dot = cockpitShadow.querySelector('.cue-dot');
-    if (dot) dot.classList.toggle('show', Boolean(liveCueBridge.draft?.items?.length));
+    if (dot) dot.classList.toggle('show', Boolean(liveCueBridge.draft?.items?.length || liveCueBridge.editProposals?.length));
     renderStatusStrip();
     if (activeTab === 'cue') renderCueTab();
     else if (activeTab === 'context') renderContextTab();
@@ -1227,6 +1227,69 @@
         slots.appendChild(cardEl);
       });
       card.appendChild(slots);
+
+      // AI CUE Edit Proposals (2-Step User Confirmation Diff Cards)
+      const editProposals = Array.isArray(liveCueBridge.editProposals) ? liveCueBridge.editProposals : [];
+      if (editProposals.length > 0) {
+        editProposals.forEach((prop) => {
+          const box = document.createElement('div');
+          box.className = 'sync-box';
+          box.style.cssText = 'border:1px solid rgba(245,158,11,0.42);background:rgba(245,158,11,0.08);margin-top:8px;';
+          const head = document.createElement('div');
+          head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;font-weight:700;color:#d97706;';
+          head.innerHTML = `<span>✎ AI 建议修改 ${escapeHtml(prop.code)}（需二次确认）</span>`;
+          box.appendChild(head);
+
+          if (prop.reason) {
+            const r = document.createElement('div');
+            r.style.cssText = 'font-size:11px;opacity:0.78;line-height:1.45;';
+            r.textContent = `理由：${prop.reason}`;
+            box.appendChild(r);
+          }
+
+          const addDiffRow = (label, beforeText, afterText) => {
+            if (!afterText) return;
+            const wrap = document.createElement('div');
+            wrap.style.cssText = 'font-size:11px;line-height:1.45;padding:6px 8px;border-radius:8px;background:rgba(0,0,0,0.06);display:grid;gap:3px;';
+            wrap.innerHTML =
+              `<div style="font-weight:700;opacity:0.65;font-size:10px;">${escapeHtml(label)}</div>`
+              + (beforeText ? `<div style="text-decoration:line-through;opacity:0.55;color:#ef4444;">旧：${escapeHtml(beforeText)}</div>` : '')
+              + `<div style="color:#059669;font-weight:600;">新：${escapeHtml(afterText)}</div>`;
+            box.appendChild(wrap);
+          };
+
+          if (prop.patch?.prompt) addDiffRow('题干', prop.before?.prompt || '', prop.patch.prompt);
+          if (prop.patch?.answer) addDiffRow('参考答案', prop.before?.answer || '', prop.patch.answer);
+          if (Array.isArray(prop.patch?.markingPoints) && prop.patch.markingPoints.length) {
+            addDiffRow(
+              '采分点',
+              Array.isArray(prop.before?.markingPoints) ? prop.before.markingPoints.join('；') : '',
+              prop.patch.markingPoints.join('；'),
+            );
+          }
+
+          const acts = document.createElement('div');
+          acts.style.cssText = 'display:grid;grid-template-columns:1fr auto;gap:6px;margin-top:2px;';
+          const okBtn = document.createElement('button');
+          okBtn.type = 'button';
+          okBtn.className = 'btn primary';
+          okBtn.textContent = `确认修改 ${prop.code}`;
+          okBtn.addEventListener('click', () => {
+            dispatchCueAction({ action: 'confirm-edit-proposal', sig: prop.sig });
+            showToast(`正在写入 ${prop.code} 的修改…`);
+          });
+          const noBtn = document.createElement('button');
+          noBtn.type = 'button';
+          noBtn.className = 'btn center';
+          noBtn.textContent = '忽略';
+          noBtn.addEventListener('click', () => {
+            dispatchCueAction({ action: 'dismiss-edit-proposal', sig: prop.sig });
+          });
+          acts.append(okBtn, noBtn);
+          box.appendChild(acts);
+          card.appendChild(box);
+        });
+      }
 
       // Interactive Sync Draft Box
       const draft = liveCueBridge.draft;
@@ -1720,7 +1783,12 @@
   window.addEventListener('jy-cue-state-sync', (ev) => {
     const d = ev?.detail;
     if (!d) return;
-    liveCueBridge = { state: d.state, draft: d.draft, syncDelaySec: d.syncDelaySec ?? 8 };
+    liveCueBridge = {
+      state: d.state,
+      draft: d.draft,
+      editProposals: Array.isArray(d.editProposals) ? d.editProposals : [],
+      syncDelaySec: d.syncDelaySec ?? 8,
+    };
     try {
       if (d.state?.active && Array.isArray(d.state.batchItems) && d.state.batchItems.length > 0) {
         chrome.storage.local.set({
@@ -1729,7 +1797,7 @@
       }
     } catch {}
     const dot = cockpitShadow?.querySelector('.cue-dot');
-    if (dot) dot.classList.toggle('show', Boolean(liveCueBridge.draft?.items?.length));
+    if (dot) dot.classList.toggle('show', Boolean(liveCueBridge.draft?.items?.length || liveCueBridge.editProposals?.length));
     if (isOpen && activeTab === 'cue') renderCueTab();
   });
 

@@ -34,11 +34,62 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.5.5";
+export const DESKTOP_CURRENT_VERSION = "0.5.6";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-27";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.6",
+    "date": "2026-12-27",
+    "channel": "stable",
+    "user": {
+      "title": "灵动岛全面适配 CUE 费曼实况胶囊、严格 A/B/C/D 评分标准（用户指定优先）与 Companion CUE 修改提案二次确认",
+      "summary": "Mac 顶部灵动岛现已实时联动 ChatGPT Companion CUE 复习（进度条、当前在刷题号、实时评分动态与修订提醒）；同时升级 Companion v2.10.0：明确 A/B/C/D 四档分级标准并确立「用户指定档位绝对优先」铁律，支持 ChatGPT 在发现题目/答案/采分点有误时发起修改提案，经右侧对比卡片二次确认后一键写入题库。",
+      "categories": [
+        "课表灵动岛",
+        "Companion 扩展",
+        "CUE 费曼复习"
+      ],
+      "highlights": [
+        {
+          "label": "灵动岛实时 CUE 费曼实况活动（Apple Live Activity 风格）",
+          "detail": "在 Chrome ChatGPT 刷 CUE 时，顶部灵动岛实时展示当前题号、批次进度（如 5/10）、最新同步评分动态及待确认修改提醒。"
+        },
+        {
+          "label": "清晰无歧义的 A/B/C/D 评分标准 + 用户绝对优先铁律",
+          "detail": "明确界定 A（首次独立全对）/ B（引导后想出或≥70%）/ C（部分对或需讲解）/ D（不会）四档边界，且只要用户指定档位即无条件以用户为准。"
+        },
+        {
+          "label": "AI 发现错题瑕疵可发起 CUE 修改提案（二次确认安全写入）",
+          "detail": "ChatGPT 发现题干/参考答案/采分点有误或过于死板时，可输出 [[JY_EDIT: ...]] 提案，右侧面板弹出旧/新 Diff 对比卡片，经你点击「确认修改」后才写入 SQLite。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Dynamic Island CUE Live Activity, explicit A/B/C/D rubric with user-override, and Companion v2.10.0 2-step CUE edit proposals",
+      "summary": "Added read-only /companion/cue-quiz/live and /apply-patch endpoints in companion-cue-quiz.cjs, wired CUE Live Activity pill into float-timetable-page.tsx, and upgraded Companion v2.10.0 with [[JY_EDIT:...]] parser, diff confirmation cards, and bulletproof ChatGPT DOM scanning.",
+      "categories": [
+        "Dynamic Island",
+        "Companion",
+        "CUE"
+      ],
+      "changes": {
+        "added": [
+          "GET /__desktop/v1/companion/cue-quiz/live read-only endpoint and POST /apply-patch SQLite update endpoint",
+          "Dynamic Island CUE Feynman Review Live Activity pill with progress bar, live rating toast, and amber pending-patch indicator",
+          "Companion v2.10.0 [[JY_EDIT: ...]] proposal parser and before/after Diff 2-step confirmation cards in chatgpt-study-cockpit.js"
+        ],
+        "changed": [
+          "Clarified A/B/C/D grading rubric with mandatory User Override Rule across Desktop and Companion prompts"
+        ],
+        "fixed": [
+          "Fixed ChatGPT new-UI DOM scanning so [[JY: ...]] and [[JY_EDIT: ...]] tags are reliably detected without rescan loops"
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.5.5",
     "date": "2026-12-27",

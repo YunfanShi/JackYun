@@ -2,9 +2,26 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.5`
+- **Current Desktop Version**: `v0.5.6`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.6] - 2026-12-27
+
+### Dynamic Island CUE Live Activity, explicit A/B/C/D rubric with user-override, and Companion v2.10.0 2-step CUE edit proposals
+
+Added read-only /companion/cue-quiz/live and /apply-patch endpoints in companion-cue-quiz.cjs, wired CUE Live Activity pill into float-timetable-page.tsx, and upgraded Companion v2.10.0 with [[JY_EDIT:...]] parser, diff confirmation cards, and bulletproof ChatGPT DOM scanning.
+
+#### Added
+- GET /__desktop/v1/companion/cue-quiz/live read-only endpoint and POST /apply-patch SQLite update endpoint
+- Dynamic Island CUE Feynman Review Live Activity pill with progress bar, live rating toast, and amber pending-patch indicator
+- Companion v2.10.0 [[JY_EDIT: ...]] proposal parser and before/after Diff 2-step confirmation cards in chatgpt-study-cockpit.js
+
+#### Changed
+- Clarified A/B/C/D grading rubric with mandatory User Override Rule across Desktop and Companion prompts
+
+#### Fixed
+- Fixed ChatGPT new-UI DOM scanning so [[JY: ...]] and [[JY_EDIT: ...]] tags are reliably detected without rescan loops
 
 ## [v0.5.5] - 2026-12-27
 

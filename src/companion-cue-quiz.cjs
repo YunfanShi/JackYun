@@ -40,6 +40,9 @@ let sessionMeta = {
   batchItems: [],
   activeCodes: [],
   remainingCount: 0,
+  pendingPatchCount: 0,
+  lastActivityText: '',
+  lastActivityAt: 0,
   updatedAt: 0,
 };
 let pendingCommands = [];
@@ -165,6 +168,9 @@ function buildPublicMeta() {
     batchItems: Array.isArray(sessionMeta.batchItems) ? sessionMeta.batchItems : [],
     activeCodes: Array.isArray(sessionMeta.activeCodes) ? sessionMeta.activeCodes : [],
     remainingCount: Number.isFinite(sessionMeta.remainingCount) ? sessionMeta.remainingCount : 0,
+    pendingPatchCount: Number.isFinite(sessionMeta.pendingPatchCount) ? sessionMeta.pendingPatchCount : 0,
+    lastActivityText: typeof sessionMeta.lastActivityText === 'string' ? sessionMeta.lastActivityText : '',
+    lastActivityAt: Number.isFinite(sessionMeta.lastActivityAt) ? sessionMeta.lastActivityAt : 0,
     updatedAt: sessionMeta.updatedAt,
   };
 }
@@ -201,8 +207,19 @@ function buildSplitFeynmanPrompt(picked, batchNum, remainingAfter) {
     '【3. 讲透再刹车（严禁光列评分标准就跳下一题）】：',
     '- 只要本轮有任意一题没拿到 A（答错/混淆/漏关键点）：① 按讲解前独立表现锁分；② 对照我原话指出「哪里错了/漏了什么」；③ 用白话原理 + 1 个例子 + 1 句防坑口诀讲透；④ **在本条回复停住问我“明白了吗？”**，绝不在同条回复末尾直接抛下一组新题！',
     '',
-    `【4. 机器同步协议（统一字母档位 A/B/C/D，绝不与题面得分混用）】：A=秒过、B=想起、C=模糊、D=忘了。每轮有最终定分的题时，最后一行写入：`,
+    '【4. 严格明确的 A / B / C / D 四档评分标准（绝不与题面得分混用）】：',
+    '- **A（秒过）**：首次独立回答即命中全部核心得分点（100% 或仅极微表述差异），无须追问、无概念错误；',
+    '- **B（想起）**：经过 1–2 轮追问/提示后自己独立想出全部核心点，或首次独立回答命中 ≥ 70% 核心得分点（只漏 1 个次要细节）；',
+    '- **C（模糊）**：只答对部分（约 30%–65%）、存在明显概念混淆，或需要你拆解讲解后才明白；',
+    '- **D（忘了）**：完全答不上来、方向全错或直接说“不会”，需你完整从零讲解。',
+    '- **【最高铁律 · 用户指定档位绝对优先】**：只要我明确说「这题给我评 A/B/C/D」或「我觉得这题算秒过/想起/模糊/忘了」，**无条件以我指定的档位为准**，立刻按我要求的档位输出 `[[JY: ...]]`！',
+    '- 每轮有最终定分的题时，在回复最后一行写入（仍在追问未定分则不写）：',
     `[[JY: B${batchNum}-1=A|M+1,2, B${batchNum}-2=C(错因)|M+1|M-2]]`,
+    '',
+    '【5. 发现 CUE 题目/答案/采分点本身有误或太死板时（可提议修改，需我二次确认）】：',
+    '- 如果讨论中发现某张 CUE 的**题干表述不清、参考答案有误/过时、或采分点过于死板/缺失**，先在正文跟我说明问题与修改建议；',
+    '- 并在回复末尾附上修改提案标签（只写需要修改的字段，多项采分点用英文分号 `;` 隔开），右侧工作台会弹出**二次确认对比卡片**等我点同意后才会写入数据库：',
+    `[[JY_EDIT: B${batchNum}-1 | prompt=改进后的题干 | answer=改进后的参考答案 | points=采分点1; 采分点2; 采分点3 | reason=原题干歧义/采分点补全]]`,
     '',
     '--- 本批 CUE 题库（参考答案先保密）---',
     cardsBlock,
@@ -555,11 +572,14 @@ function handleCompanionCueQuiz(request, response, url) {
       }
       if (type === 'batch-rate' && ratings && ratings.length && Array.isArray(sessionMeta.batchItems)) {
         const ratingMap = new Map(ratings.map((r) => [r.cueId, r]));
+        const gradeLabels = { 1: '忘了', 2: '模糊', 3: '想起', 4: '秒过' };
+        const summaryTags = [];
         sessionMeta = {
           ...sessionMeta,
           batchItems: sessionMeta.batchItems.map((item) => {
             const matched = ratingMap.get(item.cueId);
             if (!matched) return item;
+            summaryTags.push(`${item.code || `#${item.slot}`} ${gradeLabels[matched.grade] || ''}`);
             return {
               ...item,
               ratedGrade: matched.grade,
@@ -567,6 +587,8 @@ function handleCompanionCueQuiz(request, response, url) {
               ...(matched.missedPoints ? { missedPoints: matched.missedPoints } : {}),
             };
           }),
+          lastActivityText: summaryTags.length ? `已同步 ${summaryTags.slice(0, 3).join(' · ')}` : sessionMeta.lastActivityText,
+          lastActivityAt: Date.now(),
           updatedAt: Date.now(),
         };
       }
@@ -597,6 +619,67 @@ function handleCompanionCueQuiz(request, response, url) {
         queued: pendingCommands.length,
         sessionMeta: buildPublicMeta(),
       });
+    });
+    return true;
+  }
+
+  // Read-only live snapshot for Dynamic Island / HUDs (NEVER consumes pendingCommands!)
+  if (sub === 'live' && request.method === 'GET') {
+    return sendJson(request, response, 200, {
+      ok: true,
+      serverBootId,
+      companionOnline: isCompanionOnline(now),
+      sessionMeta: buildPublicMeta(),
+    });
+  }
+
+  // Apply a user-confirmed AI CUE edit patch (prompt / answer / markingPoints / subtitle) directly to SQLite
+  if (sub === 'apply-patch' && request.method === 'POST') {
+    readJsonBody(request, (err, body) => {
+      if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
+      const cueId = typeof body.cueId === 'string' ? body.cueId.trim() : '';
+      const rawPatch = body.patch && typeof body.patch === 'object' ? body.patch : {};
+      if (!cueId) return sendJson(request, response, 400, { ok: false, error: '缺少 cueId' });
+      const cleanPatch = {};
+      if (typeof rawPatch.prompt === 'string' && rawPatch.prompt.trim()) cleanPatch.prompt = rawPatch.prompt.trim().slice(0, 1200);
+      if (typeof rawPatch.answer === 'string' && rawPatch.answer.trim()) cleanPatch.answer = rawPatch.answer.trim().slice(0, 4000);
+      if (typeof rawPatch.subtitle === 'string' && rawPatch.subtitle.trim()) cleanPatch.subtitle = rawPatch.subtitle.trim().slice(0, 400);
+      if (Array.isArray(rawPatch.markingPoints) && rawPatch.markingPoints.length > 0) {
+        const pts = rawPatch.markingPoints
+          .filter((p) => typeof p === 'string' && p.trim().length >= 1)
+          .map((p) => p.trim().slice(0, 240))
+          .slice(0, 10);
+        if (pts.length > 0) cleanPatch.markingPoints = pts;
+      }
+      if (Object.keys(cleanPatch).length === 0) {
+        return sendJson(request, response, 400, { ok: false, error: '没有可应用的修改字段' });
+      }
+      try {
+        const { openLearningDb } = require('./learning-db.cjs');
+        const db = openLearningDb();
+        const updated = db.updateCue(cueId, cleanPatch);
+        if (Array.isArray(sessionMeta.batchItems)) {
+          sessionMeta.batchItems = sessionMeta.batchItems.map((it) =>
+            it.cueId === cueId
+              ? {
+                  ...it,
+                  ...(cleanPatch.prompt ? { prompt: cleanPatch.prompt.slice(0, 280) } : {}),
+                  ...(cleanPatch.answer ? { answer: cleanPatch.answer.slice(0, 1200) } : {}),
+                  ...(cleanPatch.subtitle ? { subtitle: cleanPatch.subtitle.slice(0, 280) } : {}),
+                  ...(cleanPatch.markingPoints ? { markingPoints: cleanPatch.markingPoints.slice(0, 8) } : {}),
+                }
+              : it
+          );
+        }
+        const label = typeof body.code === 'string' && body.code.trim() ? body.code.trim() : 'CUE';
+        sessionMeta.lastActivityText = `已更新 ${label} 题卡`;
+        sessionMeta.lastActivityAt = Date.now();
+        sessionMeta.updatedAt = Date.now();
+        savePersistedState();
+        return sendJson(request, response, 200, { ok: true, updated, sessionMeta: buildPublicMeta() });
+      } catch (e) {
+        return sendJson(request, response, 500, { ok: false, error: e?.message || '更新 CUE 失败' });
+      }
     });
     return true;
   }
@@ -649,6 +732,8 @@ function handleCompanionCueQuiz(request, response, url) {
         ...(Number.isInteger(body.remainingCount) && body.remainingCount >= 0 ? { remainingCount: body.remainingCount } : {}),
         ...(incomingItems ? { batchItems: incomingItems, total: incomingItems.length, active: true, sessionMode: 'ai-batch' } : {}),
         ...(activeCodes ? { activeCodes } : {}),
+        ...(Number.isInteger(body.pendingPatchCount) && body.pendingPatchCount >= 0 ? { pendingPatchCount: body.pendingPatchCount } : {}),
+        ...(typeof body.lastActivityText === 'string' ? { lastActivityText: body.lastActivityText.trim().slice(0, 120), lastActivityAt: Date.now() } : {}),
         updatedAt: Date.now(),
       };
       savePersistedState();
