@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export interface ExamBoardPaper {
   id: string;
@@ -23,6 +23,8 @@ interface ExamBoardStorage {
   showCentreNumber: boolean;
   showPaperCode: boolean;
   soundEnabled: boolean;
+  voiceAnnounce: boolean;
+  customRingtoneName: string;
   theme: 'obsidian' | 'whiteboard';
   /** Mock mode strict lock — once true, cannot pause or adjust any time/paper */
   mockLocked: boolean;
@@ -34,6 +36,9 @@ interface ExamBoardStorage {
 }
 
 const STORAGE_KEY = 'jackyun_edexcel_exam_board_v2';
+const RINGTONE_DB_NAME = 'jackyun_exam_ringtone_db';
+const RINGTONE_STORE = 'ringtones';
+const RINGTONE_KEY = 'exam_end_bell';
 
 const DURATION_PRESETS = [
   { label: '45m', min: 45 },
@@ -44,6 +49,64 @@ const DURATION_PRESETS = [
   { label: '2h', min: 120 },
   { label: '2h30', min: 150 },
 ];
+
+function openRingtoneDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(RINGTONE_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(RINGTONE_STORE)) {
+        db.createObjectStore(RINGTONE_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB error'));
+  });
+}
+
+async function saveCustomRingtoneBlob(blob: Blob, name: string): Promise<void> {
+  const db = await openRingtoneDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(RINGTONE_STORE, 'readwrite');
+    tx.objectStore(RINGTONE_STORE).put({ blob, name, updatedAt: Date.now() }, RINGTONE_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to save ringtone'));
+  });
+  db.close();
+}
+
+async function loadCustomRingtoneBlob(): Promise<{ blob: Blob; name: string } | null> {
+  try {
+    const db = await openRingtoneDb();
+    const res = await new Promise<{ blob: Blob; name: string } | null>((resolve, reject) => {
+      const tx = db.transaction(RINGTONE_STORE, 'readonly');
+      const req = tx.objectStore(RINGTONE_STORE).get(RINGTONE_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (val && val.blob instanceof Blob) resolve({ blob: val.blob, name: String(val.name || '自定义铃声') });
+        else resolve(null);
+      };
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+async function clearCustomRingtoneBlob(): Promise<void> {
+  try {
+    const db = await openRingtoneDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(RINGTONE_STORE, 'readwrite');
+      tx.objectStore(RINGTONE_STORE).delete(RINGTONE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {}
+}
 
 function pad2(n: number): string {
   return String(Math.max(0, Math.floor(n))).padStart(2, '0');
@@ -91,26 +154,67 @@ function formatDurationHMS(ms: number): string {
   return h > 0 ? `${pad2(h)}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
 }
 
-function playExamBell() {
+let sharedAudioCtx: AudioContext | null = null;
+
+function unlockAudioContext(): AudioContext | null {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const tones = [880, 660, 880];
-    tones.forEach((freq, i) => {
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/** Loud, unmistakable school/exam-hall triple bell chime */
+function playLoudBuiltInExamBell() {
+  try {
+    const ctx = unlockAudioContext();
+    if (!ctx) return;
+    const notes = [
+      { freq: 1046.5, offset: 0.0, dur: 0.35 },
+      { freq: 1318.5, offset: 0.28, dur: 0.35 },
+      { freq: 1568.0, offset: 0.56, dur: 0.65 },
+      { freq: 1046.5, offset: 1.3, dur: 0.35 },
+      { freq: 1318.5, offset: 1.58, dur: 0.35 },
+      { freq: 1568.0, offset: 1.86, dur: 0.75 },
+    ];
+    for (const n of notes) {
       const osc = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const start = ctx.currentTime + i * 0.24;
-      gain.gain.setValueAtTime(0.001, start);
-      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+      osc.type = 'triangle';
+      osc2.type = 'sine';
+      osc.frequency.value = n.freq;
+      osc2.frequency.value = n.freq * 2;
+      const t0 = ctx.currentTime + n.offset;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.85, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + n.dur);
       osc.connect(gain);
+      osc2.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.24);
-    });
+      osc.start(t0);
+      osc2.start(t0);
+      osc.stop(t0 + n.dur + 0.02);
+      osc2.stop(t0 + n.dur + 0.02);
+    }
+  } catch {}
+}
+
+function announceExamOverVoice(paperName: string) {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(`${paperName} 考试时间到，请立即停笔！Time is up, please stop writing.`);
+    utter.lang = 'zh-CN';
+    utter.rate = 0.96;
+    utter.volume = 1.0;
+    window.speechSynthesis.speak(utter);
   } catch {}
 }
 
@@ -123,6 +227,8 @@ function defaultState(): ExamBoardStorage {
     showCentreNumber: false,
     showPaperCode: false,
     soundEnabled: true,
+    voiceAnnounce: true,
+    customRingtoneName: '',
     theme: 'obsidian',
     mockLocked: false,
     mockStartedAtMs: null,
@@ -165,6 +271,8 @@ function loadBoardState(): ExamBoardStorage {
       showCentreNumber: Boolean(parsed.showCentreNumber),
       showPaperCode: Boolean(parsed.showPaperCode),
       soundEnabled: parsed.soundEnabled !== false,
+      voiceAnnounce: parsed.voiceAnnounce !== false,
+      customRingtoneName: typeof parsed.customRingtoneName === 'string' ? parsed.customRingtoneName : '',
       theme: parsed.theme === 'whiteboard' ? 'whiteboard' : 'obsidian',
       mockLocked: Boolean(parsed.mockLocked),
       mockStartedAtMs: typeof parsed.mockStartedAtMs === 'number' ? parsed.mockStartedAtMs : null,
@@ -183,15 +291,39 @@ export default function DesktopExamBoard() {
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [editing, setEditing] = useState(false);
+  const [ringtoneDrawerOpen, setRingtoneDrawerOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newCode, setNewCode] = useState('');
   const [newStart, setNewStart] = useState(() => nowHHMM());
   const [newDuration, setNewDuration] = useState(90);
   const [abortHoldPct, setAbortHoldPct] = useState(0);
+  const [customRingtoneUrl, setCustomRingtoneUrl] = useState<string>('');
+  const [ringingPaper, setRingingPaper] = useState<{ id: string; name: string; endTime: string } | null>(null);
+  const [testingSound, setTestingSound] = useState(false);
+
   const abortTimerRef = useRef<number | null>(null);
   const rungIdsRef = useRef<Set<string>>(new Set());
+  const ringLoopTimerRef = useRef<number | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const ringtoneInputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  // Load saved custom ringtone blob from IndexedDB on mount
+  useEffect(() => {
+    let activeUrl = '';
+    void (async () => {
+      const saved = await loadCustomRingtoneBlob();
+      if (saved?.blob) {
+        activeUrl = URL.createObjectURL(saved.blob);
+        setCustomRingtoneUrl(activeUrl);
+        setBoard((prev) => (prev.customRingtoneName === saved.name ? prev : { ...prev, customRingtoneName: saved.name }));
+      }
+    })();
+    return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 250);
@@ -211,6 +343,115 @@ export default function DesktopExamBoard() {
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+
+  const stopAlarmAudio = useCallback(() => {
+    if (ringLoopTimerRef.current !== null) {
+      window.clearInterval(ringLoopTimerRef.current);
+      ringLoopTimerRef.current = null;
+    }
+    if (audioElRef.current) {
+      try {
+        audioElRef.current.pause();
+        audioElRef.current.currentTime = 0;
+      } catch {}
+    }
+    try { window.speechSynthesis?.cancel(); } catch {}
+    setTestingSound(false);
+  }, []);
+
+  useEffect(() => () => stopAlarmAudio(), [stopAlarmAudio]);
+
+  const playAlarmOnce = useCallback((paperName: string, loopCustom: boolean) => {
+    unlockAudioContext();
+    if (customRingtoneUrl) {
+      try {
+        if (!audioElRef.current) {
+          audioElRef.current = new Audio();
+        }
+        const audio = audioElRef.current;
+        audio.src = customRingtoneUrl;
+        audio.loop = loopCustom;
+        audio.volume = 1.0;
+        audio.currentTime = 0;
+        void audio.play().catch(() => {
+          playLoudBuiltInExamBell();
+        });
+      } catch {
+        playLoudBuiltInExamBell();
+      }
+    } else {
+      playLoudBuiltInExamBell();
+    }
+    if (board.voiceAnnounce && paperName) {
+      announceExamOverVoice(paperName);
+    }
+  }, [customRingtoneUrl, board.voiceAnnounce]);
+
+  const startContinuousAlarm = useCallback((paper: { id: string; name: string; endTime: string }) => {
+    stopAlarmAudio();
+    setRingingPaper(paper);
+    if (!board.soundEnabled) return;
+    playAlarmOnce(paper.name, true);
+    // For built-in chime (or fallback), repeat every 3.2 seconds until user dismisses!
+    if (!customRingtoneUrl) {
+      ringLoopTimerRef.current = window.setInterval(() => {
+        playLoudBuiltInExamBell();
+      }, 3200);
+    }
+    // Also attempt OS Notification if granted
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('考试时间到 · 请立即停笔！', {
+          body: `${paper.name} 已于 ${paper.endTime} 结束`,
+        });
+      }
+    } catch {}
+  }, [board.soundEnabled, customRingtoneUrl, playAlarmOnce, stopAlarmAudio]);
+
+  const dismissAlarmOverlay = useCallback(() => {
+    stopAlarmAudio();
+    setRingingPaper(null);
+  }, [stopAlarmAudio]);
+
+  const handleUploadRingtone = async (file: File | null) => {
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      window.alert('音频文件请控制在 15 MB 以内');
+      return;
+    }
+    try {
+      await saveCustomRingtoneBlob(file, file.name);
+      if (customRingtoneUrl) URL.revokeObjectURL(customRingtoneUrl);
+      const nextUrl = URL.createObjectURL(file);
+      setCustomRingtoneUrl(nextUrl);
+      setBoard((prev) => ({ ...prev, customRingtoneName: file.name, soundEnabled: true }));
+    } catch {
+      window.alert('保存自定义铃声失败，请重试');
+    }
+  };
+
+  const handleClearCustomRingtone = async () => {
+    stopAlarmAudio();
+    await clearCustomRingtoneBlob();
+    if (customRingtoneUrl) URL.revokeObjectURL(customRingtoneUrl);
+    setCustomRingtoneUrl('');
+    setBoard((prev) => ({ ...prev, customRingtoneName: '' }));
+  };
+
+  const handleTestRingtone = () => {
+    if (testingSound) {
+      stopAlarmAudio();
+      return;
+    }
+    unlockAudioContext();
+    setTestingSound(true);
+    playAlarmOnce('', false);
+    if (!customRingtoneUrl) {
+      window.setTimeout(() => setTestingSound(false), 2600);
+    } else if (audioElRef.current) {
+      audioElRef.current.onended = () => setTestingSound(false);
+    }
+  };
 
   const isMockStrict = board.runMode === 'mock' && board.mockLocked;
   const effectiveNowMs = board.runMode === 'practice' && board.practicePaused && board.practicePausedAtMs
@@ -250,17 +491,16 @@ export default function DesktopExamBoard() {
     });
   }, [board.papers, isMockStrict, effectiveNowMs, nowDate, nowMs]);
 
-  // Trigger end-of-exam bell once per paper
+  // Trigger unmissable full-screen alarm + continuous loud ringtone when any paper reaches Finish Time
   useEffect(() => {
-    if (!board.soundEnabled) return;
     if (board.runMode === 'practice' && board.practicePaused) return;
     for (const ps of paperStates) {
-      if (ps.status === 'ended' && !rungIdsRef.current.has(ps.paper.id) && ps.remainingMs > -5000) {
+      if (ps.status === 'ended' && !rungIdsRef.current.has(ps.paper.id) && ps.remainingMs > -15_000) {
         rungIdsRef.current.add(ps.paper.id);
-        playExamBell();
+        startContinuousAlarm({ id: ps.paper.id, name: ps.paper.name, endTime: ps.paper.endTime });
       }
     }
-  }, [paperStates, board.soundEnabled, board.runMode, board.practicePaused]);
+  }, [paperStates, board.runMode, board.practicePaused, startContinuousAlarm]);
 
   const anyCritical = paperStates.some((p) => p.status === 'critical5');
   const anyEnded = paperStates.some((p) => p.status === 'ended');
@@ -278,9 +518,12 @@ export default function DesktopExamBoard() {
 
   const startStrictMockExam = () => {
     if (board.papers.length === 0) return;
+    unlockAudioContext();
     const startedMs = Date.now();
     rungIdsRef.current.clear();
+    dismissAlarmOverlay();
     setEditing(false);
+    setRingtoneDrawerOpen(false);
     setBoard((prev) => ({
       ...prev,
       runMode: 'mock',
@@ -303,6 +546,7 @@ export default function DesktopExamBoard() {
 
   const finishStrictMockExam = () => {
     setAbortHoldPct(0);
+    dismissAlarmOverlay();
     setBoard((prev) => ({
       ...prev,
       mockLocked: false,
@@ -338,11 +582,11 @@ export default function DesktopExamBoard() {
 
   const togglePracticePause = () => {
     if (isMockStrict) return;
+    unlockAudioContext();
     setBoard((prev) => {
       if (!prev.practicePaused) {
         return { ...prev, practicePaused: true, practicePausedAtMs: Date.now() };
       }
-      // Shift end times forward by paused minutes so practice time isn't lost
       const pausedDeltaMin = prev.practicePausedAtMs
         ? Math.max(0, Math.round((Date.now() - prev.practicePausedAtMs) / 60_000))
         : 0;
@@ -358,7 +602,8 @@ export default function DesktopExamBoard() {
   };
 
   const switchRunMode = (nextMode: BoardRunMode) => {
-    if (isMockStrict) return; // Locked in strict mock exam — cannot switch mode!
+    if (isMockStrict) return;
+    unlockAudioContext();
     setBoard((prev) => ({
       ...prev,
       runMode: nextMode,
@@ -412,8 +657,10 @@ export default function DesktopExamBoard() {
 
   const startAllNowPractice = () => {
     if (isMockStrict) return;
+    unlockAudioContext();
     const start = nowHHMM();
     rungIdsRef.current.clear();
+    dismissAlarmOverlay();
     setBoard((prev) => ({
       ...prev,
       practicePaused: false,
@@ -445,7 +692,7 @@ export default function DesktopExamBoard() {
   return (
     <div
       ref={rootRef}
-      className={`flex min-h-[calc(100dvh-8.5rem)] w-full flex-col justify-between overflow-y-auto rounded-[24px] p-5 transition-colors duration-300 md:p-8 ${
+      className={`relative flex min-h-[calc(100dvh-8.5rem)] w-full flex-col justify-between overflow-y-auto rounded-[24px] p-5 transition-colors duration-300 md:p-8 ${
         isWhite
           ? anyCritical && isMockStrict
             ? 'bg-[#fff5f5] text-[#0f172a] ring-2 ring-rose-500/40'
@@ -457,10 +704,49 @@ export default function DesktopExamBoard() {
             : 'bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.14),transparent_60%),linear-gradient(180deg,rgba(12,14,24,0.94),rgba(8,10,18,0.97))] text-[#f8fafc]'
       }`}
     >
+      {/* Hidden Custom Ringtone File Picker */}
+      <input
+        ref={ringtoneInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadRingtone(e.target.files?.[0] || null);
+          e.target.value = '';
+        }}
+      />
+
+      {/* UNMISSABLE Full-Board Crimson Alarm Overlay when an exam reaches Finish Time */}
+      {ringingPaper && (
+        <div className="fixed inset-0 z-[200] flex flex-col items-center justify-center bg-rose-950/92 p-6 text-center text-white backdrop-blur-xl">
+          <div className="mb-6 flex h-24 w-24 animate-bounce items-center justify-center rounded-full bg-rose-500/30 ring-4 ring-rose-400">
+            <span className="material-icons-round text-[52px] text-white">notifications_active</span>
+          </div>
+          <div className="text-sm font-bold tracking-[0.3em] text-rose-200 uppercase">
+            TIME IS UP · 考试时间到
+          </div>
+          <h2 className="mt-3 text-4xl font-black tracking-tight md:text-6xl">
+            请立即停笔！
+          </h2>
+          <p className="mt-4 text-lg font-semibold text-rose-100 md:text-2xl">
+            {ringingPaper.name} · 已于 {ringingPaper.endTime} 结束
+          </p>
+          <p className="mt-2 text-xs text-rose-200/80">
+            {board.customRingtoneName ? `正在循环播放自定义铃声：${board.customRingtoneName}` : '正在持续响铃提醒，点击下方按钮停止响铃'}
+          </p>
+          <button
+            type="button"
+            onClick={dismissAlarmOverlay}
+            className="mt-8 rounded-full bg-white px-10 py-4 text-base font-extrabold text-rose-950 shadow-[0_20px_60px_rgba(0,0,0,0.5)] transition-transform hover:scale-105 active:scale-95"
+          >
+            停止响铃 · 确认停笔
+          </button>
+        </div>
+      )}
+
       {/* Top Bar: Mode Switch + Strict Lock Banner + Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Mock vs Practice Sub-mode Switcher (disabled while strict mock is locked) */}
           <div
             className={`inline-flex items-center gap-0.5 rounded-full p-0.5 text-[11px] font-semibold ${
               isWhite ? 'bg-slate-200/80' : 'bg-white/[0.08]'
@@ -594,6 +880,27 @@ export default function DesktopExamBoard() {
             </>
           )}
 
+          {/* Ringtone Settings & Custom Upload Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudioContext();
+              setRingtoneDrawerOpen((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+              ringtoneDrawerOpen
+                ? 'bg-amber-500 text-black'
+                : isWhite
+                  ? 'bg-slate-200/80 text-slate-800 hover:bg-slate-300/80'
+                  : 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
+            }`}
+          >
+            <span className="material-icons-round text-[14px]">
+              {board.soundEnabled ? 'notifications_active' : 'notifications_off'}
+            </span>
+            <span>{board.customRingtoneName ? '自定义铃声' : '铃声设置'}</span>
+          </button>
+
           {!isMockStrict && (
             <button
               type="button"
@@ -639,6 +946,64 @@ export default function DesktopExamBoard() {
         </div>
       </div>
 
+      {/* Ringtone & Custom Audio Upload Panel */}
+      {ringtoneDrawerOpen && (
+        <div
+          className={`mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[18px] px-4 py-3 text-xs ${
+            isWhite ? 'bg-white ring-1 ring-slate-200' : 'bg-white/[0.06] ring-1 ring-white/[0.1]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={board.soundEnabled}
+                onChange={(e) => setBoard((p) => ({ ...p, soundEnabled: e.target.checked }))}
+              />
+              <span>到点循环响铃</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={board.voiceAnnounce}
+                onChange={(e) => setBoard((p) => ({ ...p, voiceAnnounce: e.target.checked }))}
+              />
+              <span>语音播报「考试结束，请停笔」</span>
+            </label>
+            <span className="opacity-70">
+              当前铃声：{board.customRingtoneName ? `自定义 (${board.customRingtoneName})` : '内置高音量考场三连铃'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleTestRingtone}
+              className="rounded-full bg-indigo-500 px-3 py-1 font-semibold text-white hover:bg-indigo-400"
+            >
+              {testingSound ? '停止试听' : '试听铃声'}
+            </button>
+            <button
+              type="button"
+              onClick={() => ringtoneInputRef.current?.click()}
+              className={`rounded-full px-3 py-1 font-semibold ${
+                isWhite ? 'bg-slate-200 text-slate-900 hover:bg-slate-300' : 'bg-white/[0.12] text-white hover:bg-white/[0.2]'
+              }`}
+            >
+              上传自定义音频 (MP3/WAV/M4A)
+            </button>
+            {board.customRingtoneName && (
+              <button
+                type="button"
+                onClick={() => void handleClearCustomRingtone()}
+                className="rounded-full bg-rose-500/15 px-3 py-1 font-medium text-rose-400 hover:bg-rose-500/25"
+              >
+                恢复默认铃声
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Giant High-Pressure Real-Time Wall Clock (Edexcel Style) */}
       <div className="my-5 flex flex-col items-center justify-center text-center md:my-8">
         <div
@@ -671,14 +1036,14 @@ export default function DesktopExamBoard() {
           }`}
         >
           <span>{dateStr}</span>
-          {isMockStrict && anyCritical && (
-            <span className="animate-pulse rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+          {anyCritical && (
+            <span className="animate-pulse rounded-full bg-rose-600 px-3 py-0.5 text-xs font-bold text-white">
               最后 5 分钟 · 准备停笔
             </span>
           )}
-          {isMockStrict && anyEnded && !anyCritical && (
-            <span className="rounded-full bg-rose-600/20 px-2.5 py-0.5 text-[11px] font-bold text-rose-400">
-              已有科目到点 · 请立即停笔
+          {anyEnded && !anyCritical && (
+            <span className="animate-pulse rounded-full bg-rose-600 px-3 py-0.5 text-xs font-bold text-white">
+              时间到 · 请立即停笔
             </span>
           )}
         </div>
@@ -723,7 +1088,7 @@ export default function DesktopExamBoard() {
                       status === 'ended'
                         ? isWhite
                           ? 'bg-rose-50/80'
-                          : 'bg-rose-950/25'
+                          : 'bg-rose-950/30'
                         : status === 'critical5'
                           ? isWhite
                             ? 'bg-rose-50/50'
@@ -837,7 +1202,7 @@ export default function DesktopExamBoard() {
                             删除
                           </button>
                         ) : status === 'ended' ? (
-                          <span className="rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white">
+                          <span className="animate-pulse rounded-full bg-rose-600 px-3 py-1 text-xs font-bold text-white shadow-[0_0_20px_rgba(225,29,72,0.5)]">
                             时间到 · 停笔
                           </span>
                         ) : status === 'upcoming' ? (
@@ -864,7 +1229,7 @@ export default function DesktopExamBoard() {
 
                     {/* Crisp thin pressure progress rail under each running paper */}
                     {!canEditRow && (status === 'running' || status === 'warning15' || status === 'critical5' || status === 'ended') && (
-                      <div className={`mt-3 h-1 w-full overflow-hidden rounded-full ${isWhite ? 'bg-slate-200' : 'bg-white/[0.08]'}`}>
+                      <div className={`mt-3 h-1.5 w-full overflow-hidden rounded-full ${isWhite ? 'bg-slate-200' : 'bg-white/[0.08]'}`}>
                         <div
                           className={`h-full transition-all duration-300 ${
                             status === 'ended' || status === 'critical5'
@@ -957,14 +1322,6 @@ export default function DesktopExamBoard() {
                 />
                 <span>显示考场号 (Centre No.)</span>
               </label>
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={board.soundEnabled}
-                  onChange={(e) => setBoard((p) => ({ ...p, soundEnabled: e.target.checked }))}
-                />
-                <span>到点铃声提醒</span>
-              </label>
               {board.showCentreNumber && (
                 <input
                   value={board.centreNumber}
@@ -991,8 +1348,8 @@ export default function DesktopExamBoard() {
         }`}
       >
         {isMockStrict
-          ? 'STRICT MOCK MODE · 考场已锁定：不可暂停、不可改时、刷新保持进度（≤15m 琥珀预警 · ≤5m 红色警报 · 到点铃声）'
-          : 'Edexcel Exam Hall Board · 支持「模考模式（开考即锁死）」与「练习模式（可暂停与微调）」'}
+          ? 'STRICT MOCK MODE · 考场已锁定：不可暂停、不可改时、到点全屏强提醒并持续响铃（可在「铃声设置」上传自定义音频）'
+          : 'Edexcel Exam Hall Board · 支持「模考模式（开考即锁死）」与「练习模式」· 点击「铃声设置」可试听或上传自定义铃声'}
       </div>
     </div>
   );

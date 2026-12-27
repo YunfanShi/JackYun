@@ -1,10 +1,51 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.5.2",
+  "currentVersion": "0.5.3",
   "portalBaseVersion": "3.86.2",
-  "updatedAt": "2026-12-26",
+  "updatedAt": "2026-12-27",
   "releases": [
+    {
+      "version": "0.5.3",
+      "date": "2026-12-27",
+      "channel": "stable",
+      "user": {
+        "title": "Edexcel 考场看板升级：全屏强提醒遮罩、高音量循环响铃、语音播报与自定义铃声上传",
+        "summary": "彻底解决考试到点提示太小、听不见声音的问题：到点瞬间弹出全屏深红「时间到 · 请立即停笔」强提醒遮罩并持续循环响铃 + 中英文语音播报，支持上传本地 MP3/WAV/M4A/OGG 音频作为自定义考场铃声（IndexedDB 持久化）并提供一键试听。",
+        "categories": [
+          "Edexcel 考试看板",
+          "自定义铃声"
+        ],
+        "highlights": [
+          {
+            "label": "全屏不可忽视到点遮罩 + 持续循环响铃",
+            "detail": "任意科目到达结束时间立刻弹出全屏深红停笔遮罩，循环播放高音量考场三连铃与语音播报，直到手动点击「停止响铃 · 确认停笔」。"
+          },
+          {
+            "label": "支持上传自定义音频铃声 + 一键试听",
+            "detail": "顶栏新增「铃声设置」面板，支持上传任意 MP3/WAV/M4A/OGG 音频（最大 15 MB，本地 IndexedDB 持久保存）并随时试听与恢复默认。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Add full-screen stop-writing alarm overlay, loud looping chime, TTS voice & IndexedDB custom ringtone upload",
+        "summary": "Upgraded overlays/desktop-exam-board.tsx with IndexedDB custom audio storage, unlocked AudioContext loud triple-chime loop, speechSynthesis announcement, and full-screen dismissal overlay.",
+        "categories": [
+          "Exam Board"
+        ],
+        "changes": {
+          "added": [
+            "Custom ringtone audio upload (MP3/WAV/M4A/OGG up to 15 MB stored in IndexedDB) with test preview and reset in DesktopExamBoard",
+            "Full-screen crimson TIME IS UP overlay with continuous looping alarm and bilingual TTS voice announcement"
+          ],
+          "changed": [],
+          "fixed": [
+            "Unlocked WebKit AudioContext on user interaction and boosted built-in exam bell volume so end-of-exam alerts are never silent"
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.5.2",
       "date": "2026-12-26",

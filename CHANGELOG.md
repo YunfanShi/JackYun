@@ -2,9 +2,22 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.2`
+- **Current Desktop Version**: `v0.5.3`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-26
+- **Last Updated**: 2026-12-27
+
+## [v0.5.3] - 2026-12-27
+
+### Add full-screen stop-writing alarm overlay, loud looping chime, TTS voice & IndexedDB custom ringtone upload
+
+Upgraded overlays/desktop-exam-board.tsx with IndexedDB custom audio storage, unlocked AudioContext loud triple-chime loop, speechSynthesis announcement, and full-screen dismissal overlay.
+
+#### Added
+- Custom ringtone audio upload (MP3/WAV/M4A/OGG up to 15 MB stored in IndexedDB) with test preview and reset in DesktopExamBoard
+- Full-screen crimson TIME IS UP overlay with continuous looping alarm and bilingual TTS voice announcement
+
+#### Fixed
+- Unlocked WebKit AudioContext on user interaction and boosted built-in exam bell volume so end-of-exam alerts are never silent
 
 ## [v0.5.2] - 2026-12-26
 
