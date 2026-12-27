@@ -122,6 +122,7 @@ class MainActivity : AppCompatActivity() {
     private var nsdManager: NsdManager? = null
     private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
     private val discoveredLanHosts = linkedMapOf<String, String>() // serviceName -> "http://ip:port"
+    private var activeHubDialog: AlertDialog? = null
 
     private val prefs by lazy {
         getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
@@ -351,6 +352,64 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
     }
 
+    private fun isUsableLanIpv4(raw: String?): Boolean {
+        val ip = raw?.trim().orEmpty()
+        if (ip.isEmpty() || ip.contains(":")) return false
+        val parts = ip.split(".")
+        if (parts.size != 4) return false
+        val nums = parts.map { it.toIntOrNull() ?: return false }
+        if (nums.any { it !in 0..255 }) return false
+        if (nums[0] == 127 || nums[0] == 0) return false
+        if (nums[0] == 169 && nums[1] == 254) return false
+        if (nums[0] == 198 && (nums[1] == 18 || nums[1] == 19)) return false
+        if (nums[0] == 100 && nums[1] in 64..127) return false
+        return true
+    }
+
+    private fun probeLanPing(baseUrl: String, timeoutMs: Int = 1200): JSONObject? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("${baseUrl.trimEnd('/')}/__lan_ping").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                useCaches = false
+            }
+            if (conn.responseCode == 200) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                if (json.optBoolean("ok", false)) json else null
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun recordVerifiedLanHost(serviceName: String, baseUrl: String) {
+        val cleanBase = baseUrl.trimEnd('/')
+        val isNew: Boolean
+        synchronized(discoveredLanHosts) {
+            // Remove any older entry pointing to the same baseUrl to avoid duplicates
+            val dupKeys = discoveredLanHosts.entries.filter { it.value == cleanBase && it.key != serviceName }.map { it.key }
+            for (k in dupKeys) discoveredLanHosts.remove(k)
+            isNew = !discoveredLanHosts.containsKey(serviceName)
+            discoveredLanHosts[serviceName] = cleanBase
+        }
+        if (isNew) {
+            runOnUiThread {
+                Toast.makeText(
+                    this@MainActivity,
+                    "已发现可用 Mac 主机：$serviceName",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun startLanHostDiscovery() {
         if (nsdDiscoveryListener != null) return
@@ -377,22 +436,27 @@ class MainActivity : AppCompatActivity() {
                         mgr.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
                             override fun onServiceResolved(info: NsdServiceInfo) {
-                                val hostAddr = info.host?.hostAddress ?: return
-                                val hostPort = info.port
-                                if (hostPort <= 0) return
-                                val url = "http://$hostAddr:$hostPort"
-                                val isNew: Boolean
-                                synchronized(discoveredLanHosts) {
-                                    isNew = !discoveredLanHosts.containsKey(info.serviceName)
-                                    discoveredLanHosts[info.serviceName] = url
+                                val hostPort = if (info.port > 0) info.port else 45820
+                                val txtLanIp = try {
+                                    info.attributes?.get("lanIp")?.let { String(it, Charsets.UTF_8).trim() }
+                                } catch (_: Exception) {
+                                    null
                                 }
-                                if (isNew) {
-                                    runOnUiThread {
-                                        Toast.makeText(
-                                            this@MainActivity,
-                                            "发现局域网主机：${info.serviceName}（Mac 互联中心可一键直连）",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                val resolvedAddr = info.host?.hostAddress?.substringBefore("%")?.trim()
+                                val candidates = linkedSetOf<String>()
+                                if (isUsableLanIpv4(txtLanIp)) candidates.add(txtLanIp!!)
+                                if (isUsableLanIpv4(resolvedAddr)) candidates.add(resolvedAddr!!)
+                                if (candidates.isEmpty()) return
+                                val svcName = info.serviceName.ifBlank { "Mac 主机" }
+                                ioExecutor.execute {
+                                    for (ip in candidates) {
+                                        val url = "http://$ip:$hostPort"
+                                        val ping = probeLanPing(url, 1500)
+                                        if (ping != null) {
+                                            val displayName = ping.optString("hostName", svcName).ifBlank { svcName }
+                                            recordVerifiedLanHost(displayName, url)
+                                            break
+                                        }
                                     }
                                 }
                             }
@@ -413,15 +477,12 @@ class MainActivity : AppCompatActivity() {
     private fun probeHotspotLanHosts(onDone: (() -> Unit)? = null) {
         ioExecutor.execute {
             val candidates = linkedSetOf<String>()
-            val savedMac = prefs.getString(KEY_MAC_LAN_URL, "").orEmpty().trim()
-            if (savedMac.isNotEmpty()) {
-                val hostOnly = savedMac.removePrefix("http://").removePrefix("https://").substringBefore("/").substringBefore(":")
-                if (hostOnly.isNotBlank()) candidates.add("http://$hostOnly:45820")
-            }
+            val savedMac = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+            if (savedMac.isNotEmpty()) candidates.add(savedMac)
             val savedServer = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim()
             if (savedServer.contains(":45820")) {
-                val base = savedServer.substringBefore("/dashboard").substringBefore("/m").trimEnd('/')
-                if (base.startsWith("http://")) candidates.add(base)
+                val base = normalizeLanHostBaseUrl(savedServer)
+                if (base.isNotEmpty()) candidates.add(base)
             }
             // Mac Internet Sharing gateway + common Personal Hotspot subnets
             candidates.add("http://192.168.2.1:45820")
@@ -431,24 +492,11 @@ class MainActivity : AppCompatActivity() {
                 candidates.add("http://192.168.137.$i:45820")
             }
             for (baseUrl in candidates) {
-                try {
-                    val conn = (URL("$baseUrl/__lan_ping").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 650
-                        readTimeout = 650
-                    }
-                    if (conn.responseCode == 200) {
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
-                        val json = JSONObject(body)
-                        if (json.optBoolean("ok", false)) {
-                            val name = json.optString("hostName", "Mac 主机")
-                            synchronized(discoveredLanHosts) {
-                                discoveredLanHosts["$name (热点/直连)"] = baseUrl
-                            }
-                        }
-                    }
-                    conn.disconnect()
-                } catch (_: Exception) {}
+                val json = probeLanPing(baseUrl, 650)
+                if (json != null) {
+                    val name = json.optString("hostName", "Mac 主机").ifBlank { "Mac 主机" }
+                    recordVerifiedLanHost(name, baseUrl)
+                }
             }
             if (onDone != null) {
                 runOnUiThread { onDone() }
@@ -1015,13 +1063,78 @@ class MainActivity : AppCompatActivity() {
         return if (isValidHttpUrl(custom)) custom else defaultPortalUrl
     }
 
-    private fun loadPortalUrl(url: String) {
-        webView.settings.cacheMode = if (isNetworkAvailable()) {
-            WebSettings.LOAD_DEFAULT
-        } else {
-            WebSettings.LOAD_CACHE_ELSE_NETWORK
+    private fun isPrivateLanHost(host: String): Boolean {
+        val h = host.lowercase()
+        if (h == "localhost" || h == "127.0.0.1" || h.endsWith(".local")) return true
+        if (h.startsWith("192.168.") || h.startsWith("10.")) return true
+        if (h.startsWith("172.")) {
+            val second = h.split(".").getOrNull(1)?.toIntOrNull() ?: -1
+            if (second in 16..31) return true
         }
-        webView.loadUrl(url)
+        return false
+    }
+
+    private fun normalizeLanHostBaseUrl(raw: String): String {
+        val clean = raw.trim().trimEnd('/')
+        if (clean.isEmpty()) return ""
+        val withScheme = if (isValidHttpUrl(clean)) clean else "http://$clean"
+        return try {
+            val uri = Uri.parse(withScheme)
+            val host = uri.host?.trim().orEmpty()
+            if (host.isEmpty()) return ""
+            val scheme = if (uri.scheme == "https") "https" else "http"
+            val port = when {
+                uri.port == 45818 -> 45820 // Migrate legacy LocalDrop port to unified LAN Host port
+                uri.port > 0 -> uri.port
+                else -> 45820
+            }
+            "$scheme://$host:$port"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun loadPortalUrl(url: String) {
+        val target = url.trim()
+        if (target == offlineFallbackUrl) {
+            dismissSplashOverlay()
+            webView.loadUrl(offlineFallbackUrl)
+            return
+        }
+        if (!isNetworkAvailable()) {
+            dismissSplashOverlay()
+            webView.loadUrl(offlineFallbackUrl)
+            return
+        }
+        val uri = try { Uri.parse(target) } catch (_: Exception) { null }
+        val host = uri?.host.orEmpty()
+        val isLanTarget = isPrivateLanHost(host) || target.contains(":45820")
+        if (isLanTarget) {
+            val baseUrl = normalizeLanHostBaseUrl(target)
+            if (baseUrl.isNotEmpty()) {
+                ioExecutor.execute {
+                    val ping = probeLanPing(baseUrl, 1800)
+                    runOnUiThread {
+                        if (ping != null) {
+                            webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                            webView.loadUrl(target)
+                            ioExecutor.execute { syncOfflinePackWithMac(baseUrl) }
+                        } else {
+                            dismissSplashOverlay()
+                            webView.loadUrl(offlineFallbackUrl)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Mac 当前未在线，已切换至本地离线学习工作台",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+                return
+            }
+        }
+        webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+        webView.loadUrl(target)
     }
 
     private fun shouldStayInApp(host: String): Boolean {
@@ -1029,7 +1142,7 @@ class MainActivity : AppCompatActivity() {
         if (h.isEmpty()) return true
         if (h == PORTAL_HOST || h.endsWith(".$PORTAL_HOST")) return true
         if (h == ASSET_HOST) return true
-        if (h == "localhost" || h == "127.0.0.1" || h.startsWith("192.168.") || h.startsWith("10.")) return true
+        if (isPrivateLanHost(h)) return true
 
         val customHost = Uri.parse(prefs.getString(KEY_SERVER_URL, "").orEmpty()).host?.lowercase()
         if (!customHost.isNullOrEmpty() && h == customHost) return true
@@ -1377,8 +1490,191 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun authenticateAndConnectMacLan(
+        rawUrl: String,
+        rawPin: String,
+        onResult: (Boolean, String, String) -> Unit
+    ) {
+        val baseUrl = normalizeLanHostBaseUrl(rawUrl)
+        val pin = rawPin.trim()
+        if (baseUrl.isEmpty()) {
+            onResult(false, "请输入有效的 Mac 局域网 IP（例如 192.168.1.10 或 172.20.10.2）", "")
+            return
+        }
+        ioExecutor.execute {
+            val ping = probeLanPing(baseUrl, 2500)
+            if (ping == null) {
+                onResult(false, "无法连接 $baseUrl，请确认 Mac 已开启「局域网本地服务器」且在同一 Wi-Fi / 热点下", baseUrl)
+                return@execute
+            }
+            if (pin.isNotEmpty()) {
+                if (!Regex("^\\d{6}$").matches(pin)) {
+                    onResult(false, "配对码应为 6 位数字（可在 Mac 局域网弹窗查看）", baseUrl)
+                    return@execute
+                }
+                var conn: HttpURLConnection? = null
+                try {
+                    val payload = JSONObject().put("pin", pin).toString().toByteArray(Charsets.UTF_8)
+                    conn = (URL("$baseUrl/__lan_login").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    conn.outputStream.use { it.write(payload) }
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        val errBody = try {
+                            conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        } catch (_: Exception) { "" }
+                        val errMsg = try {
+                            JSONObject(errBody).optString("error", "")
+                        } catch (_: Exception) { "" }
+                        onResult(
+                            false,
+                            errMsg.ifBlank { "配对码错误（HTTP $code），请核对 Mac「局域网本地服务器」里的 6 位配对码" },
+                            baseUrl
+                        )
+                        return@execute
+                    }
+                    val cookieMgr = CookieManager.getInstance()
+                    cookieMgr.setAcceptCookie(true)
+                    val setCookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"] ?: emptyList()
+                    for (rawCookie in setCookies) {
+                        cookieMgr.setCookie(baseUrl, rawCookie)
+                    }
+                    cookieMgr.flush()
+                } catch (e: Exception) {
+                    onResult(false, "配对登录请求失败：${e.message}", baseUrl)
+                    return@execute
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+            }
+            val landingUrl = "$baseUrl/m"
+            val editor = prefs.edit()
+            editor.putString(KEY_MAC_LAN_URL, baseUrl)
+            if (pin.isNotEmpty()) editor.putString(KEY_MAC_LAN_PIN, pin)
+            editor.putString(KEY_SERVER_URL, landingUrl)
+            editor.apply()
+            val syncSummary = syncOfflinePackWithMac(baseUrl)
+            val syncNote = if (syncSummary.optBoolean("ok", false)) {
+                " · 已缓存 ${syncSummary.optInt("cueCount", 0)} 张错题 / ${syncSummary.optInt("taskCount", 0)} 项待办"
+            } else ""
+            onResult(true, "已连接 Mac 本地服务器$syncNote", landingUrl)
+        }
+    }
+
+    private fun syncOfflinePackWithMac(baseUrl: String): JSONObject {
+        val result = JSONObject()
+        val cleanBase = normalizeLanHostBaseUrl(baseUrl)
+        if (cleanBase.isEmpty()) {
+            return result.put("ok", false).put("error", "未配置 Mac 地址")
+        }
+        val cookie = CookieManager.getInstance().getCookie(cleanBase).orEmpty()
+        var pushedReviews = 0
+        var pushedTasks = 0
+        var pushedNewTasks = 0
+
+        try {
+            val outboxFile = File(filesDir, "offline_outbox.json")
+            if (outboxFile.exists()) {
+                val rawOutbox = outboxFile.readText(Charsets.UTF_8).trim()
+                if (rawOutbox.isNotEmpty()) {
+                    val outboxObj = JSONObject(rawOutbox)
+                    val revLen = outboxObj.optJSONArray("reviews")?.length() ?: 0
+                    val updLen = outboxObj.optJSONArray("taskUpdates")?.length() ?: 0
+                    val newLen = outboxObj.optJSONArray("newTasks")?.length() ?: 0
+                    if (revLen + updLen + newLen > 0) {
+                        val pushConn = (URL("$cleanBase/__desktop/v1/offline-pack/push").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            doOutput = true
+                            connectTimeout = 5000
+                            readTimeout = 8000
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                            if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                        }
+                        pushConn.outputStream.use { it.write(rawOutbox.toByteArray(Charsets.UTF_8)) }
+                        val pushCode = pushConn.responseCode
+                        if (pushCode in 200..299) {
+                            val pushBody = pushConn.inputStream.bufferedReader().use { it.readText() }
+                            val pushJson = JSONObject(pushBody)
+                            pushedReviews = pushJson.optInt("appliedReviews", revLen)
+                            pushedTasks = pushJson.optInt("appliedTaskUpdates", updLen)
+                            pushedNewTasks = pushJson.optInt("createdTasks", newLen)
+                            outboxFile.writeText(
+                                """{"reviews":[],"taskUpdates":[],"newTasks":[]}""",
+                                Charsets.UTF_8
+                            )
+                        }
+                        pushConn.disconnect()
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        var pullConn: HttpURLConnection? = null
+        try {
+            pullConn = (URL("$cleanBase/__desktop/v1/offline-pack").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 10000
+                if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+            }
+            val code = pullConn.responseCode
+            if (code !in 200..299) {
+                return result.put("ok", false).put(
+                    "error",
+                    if (code == 401 || code == 403) "需要输入 Mac 6 位配对码完成认证" else "Mac 返回 HTTP $code"
+                )
+            }
+            val packJsonStr = pullConn.inputStream.bufferedReader().use { it.readText() }
+            val packObj = JSONObject(packJsonStr)
+            File(filesDir, "offline_pack.json").writeText(packJsonStr, Charsets.UTF_8)
+            val cueCount = packObj.optJSONArray("cues")?.length() ?: 0
+            val taskCount = packObj.optJSONArray("tasks")?.length() ?: 0
+            return result
+                .put("ok", true)
+                .put("cueCount", cueCount)
+                .put("taskCount", taskCount)
+                .put("pushedReviews", pushedReviews)
+                .put("pushedTasks", pushedTasks)
+                .put("pushedNewTasks", pushedNewTasks)
+                .put("syncedAt", System.currentTimeMillis())
+        } catch (e: Exception) {
+            return result.put("ok", false).put("error", e.message ?: "同步失败")
+        } finally {
+            try { pullConn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun getOfflineCacheSummary(): String {
+        return try {
+            val f = File(filesDir, "offline_pack.json")
+            if (!f.exists()) return "尚未缓存 Mac 离线数据包（连上 Mac 后自动缓存）"
+            val obj = JSONObject(f.readText(Charsets.UTF_8))
+            val cues = obj.optJSONArray("cues")?.length() ?: 0
+            val tasks = obj.optJSONArray("tasks")?.length() ?: 0
+            val outboxF = File(filesDir, "offline_outbox.json")
+            var pending = 0
+            if (outboxF.exists()) {
+                val ob = JSONObject(outboxF.readText(Charsets.UTF_8))
+                pending = (ob.optJSONArray("reviews")?.length() ?: 0) +
+                    (ob.optJSONArray("taskUpdates")?.length() ?: 0) +
+                    (ob.optJSONArray("newTasks")?.length() ?: 0)
+            }
+            "本地离线库：$cues 张错题 · $tasks 项待办" + if (pending > 0) " · $pending 条待回传" else " · 已同步"
+        } catch (_: Exception) {
+            "本地离线工作台就绪"
+        }
+    }
+
     private fun showMacConnectHubDialog() {
         runOnUiThread {
+            try { activeHubDialog?.dismiss() } catch (_: Exception) {}
+            activeHubDialog = null
+
             val bgCard = GradientDrawable().apply {
                 setColor(Color.parseColor("#11131A"))
                 cornerRadius = dpToPx(20).toFloat()
@@ -1388,14 +1684,14 @@ class MainActivity : AppCompatActivity() {
             }
             val container = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dpToPx(20), dpToPx(18), dpToPx(20), dpToPx(14))
+                setPadding(dpToPx(20), dpToPx(18), dpToPx(20), dpToPx(16))
             }
 
             fun makeLabel(text: String): TextView = TextView(this).apply {
                 this.text = text
                 setTextColor(Color.parseColor("#A1A8BD"))
                 textSize = 12f
-                setPadding(0, dpToPx(10), 0, dpToPx(4))
+                setPadding(0, dpToPx(12), 0, dpToPx(5))
             }
 
             fun makeInput(value: String, hintText: String, inputTypeFlags: Int): EditText = EditText(this).apply {
@@ -1413,15 +1709,16 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            fun makeActionButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+            fun makeActionButton(label: String, primary: Boolean = false, onClick: () -> Unit): Button = Button(this).apply {
                 text = label
                 isAllCaps = false
-                setTextColor(Color.parseColor("#F5F5F7"))
-                textSize = 13f
+                setTextColor(Color.parseColor(if (primary) "#09090D" else "#F5F5F7"))
+                textSize = 13.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, if (primary) Typeface.BOLD else Typeface.NORMAL)
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#1C2030"))
+                    setColor(Color.parseColor(if (primary) "#7C8BFF" else "#1C2030"))
                     cornerRadius = dpToPx(12).toFloat()
-                    setStroke(dpToPx(1), Color.parseColor("#2F364B"))
+                    setStroke(dpToPx(1), Color.parseColor(if (primary) "#99A6FF" else "#2F364B"))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1431,82 +1728,130 @@ class MainActivity : AppCompatActivity() {
             }
 
             val header = TextView(this).apply {
-                text = "JackYun Mac 互联与原生中心"
+                text = "Mac 互联与离线学习中心"
                 setTextColor(Color.parseColor("#F5F5F7"))
                 textSize = 18f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val sub = TextView(this).apply {
-                text = "设备形态：${currentDeviceClass()} (${currentOrientationName()}) · v${BuildConfig.VERSION_NAME}"
-                setTextColor(Color.parseColor("#7D859B"))
+                text = "${getOfflineCacheSummary()} · v${BuildConfig.VERSION_NAME}"
+                setTextColor(Color.parseColor("#8B95B0"))
                 textSize = 12f
-                setPadding(0, dpToPx(4), 0, dpToPx(6))
+                setPadding(0, dpToPx(4), 0, dpToPx(4))
             }
 
             val discoveredSnapshot: List<Pair<String, String>> = synchronized(discoveredLanHosts) {
                 discoveredLanHosts.entries.map { it.key to it.value }
             }
-            val currentConfiguredUrl = prefs.getString(KEY_SERVER_URL, "").orEmpty()
-            val isMacHostMode = currentConfiguredUrl.contains(":45820") || (webView.url?.contains(":45820") == true)
-            val modeSummary = if (isMacHostMode) "当前模式：连接 Mac 主机（全功能 + 本地 AI）" else "当前模式：独立运行（云端 / 离线可用）"
 
             container.addView(header)
             container.addView(sub)
-            container.addView(makeLabel(modeSummary))
-            val lanLandingPath = "/dashboard"
-            container.addView(
-                makeActionButton(if (isMacHostMode) "切回独立运行模式（脱离 Mac 使用）" else "切换至 LAN 本地服务器模式（同 Wi-Fi / 热点全功能）") {
-                    if (isMacHostMode) {
-                        prefs.edit().remove(KEY_SERVER_URL).apply()
-                        loadPortalUrl(defaultPortalUrl)
-                        Toast.makeText(this, "已切换为独立运行模式", Toast.LENGTH_SHORT).show()
-                    } else if (discoveredSnapshot.isNotEmpty()) {
-                        val firstHost = discoveredSnapshot.first().second
-                        prefs.edit().putString(KEY_SERVER_URL, "$firstHost$lanLandingPath").apply()
-                        loadPortalUrl("$firstHost$lanLandingPath")
-                        Toast.makeText(this, "已连接 LAN 本地服务器：$firstHost", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this, "正在扫描个人热点与局域网 Mac 主机…", Toast.LENGTH_SHORT).show()
-                        probeHotspotLanHosts {
-                            val refreshed = synchronized(discoveredLanHosts) { discoveredLanHosts.entries.firstOrNull() }
-                            if (refreshed != null) {
-                                prefs.edit().putString(KEY_SERVER_URL, "${refreshed.value}$lanLandingPath").apply()
-                                loadPortalUrl("${refreshed.value}$lanLandingPath")
-                                Toast.makeText(this, "热点探测成功：${refreshed.value}", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(this, "未自动发现 Mac 主机，请在下方填入 Mac 局域网/热点地址（端口 45820）", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                }
+
+            val savedMacBase = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+                .ifBlank { discoveredSnapshot.firstOrNull()?.second.orEmpty() }
+            val macUrlInput = makeInput(
+                savedMacBase,
+                "例如 192.168.1.10 或 172.20.10.2（自动补 :45820）",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             )
+            val macPinInput = makeInput(
+                prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty(),
+                "Mac「局域网本地服务器」6 位配对码",
+                InputType.TYPE_CLASS_NUMBER
+            )
+
             if (discoveredSnapshot.isNotEmpty()) {
-                container.addView(makeLabel("已发现 LAN 本地服务器（Wi-Fi / 热点）"))
+                container.addView(makeLabel("已验证在线的 Mac 本地服务器（点击直接连接）"))
                 for ((serviceName, hostUrl) in discoveredSnapshot) {
                     container.addView(
-                        makeActionButton("直连 $serviceName ($hostUrl)") {
-                            prefs.edit().putString(KEY_SERVER_URL, "$hostUrl$lanLandingPath").apply()
-                            loadPortalUrl("$hostUrl$lanLandingPath")
+                        makeActionButton("⚡ 直连 $serviceName ($hostUrl)") {
+                            macUrlInput.setText(hostUrl)
+                            val pinNow = macPinInput.text.toString().trim()
+                            Toast.makeText(this, "正在连接 $serviceName…", Toast.LENGTH_SHORT).show()
+                            authenticateAndConnectMacLan(hostUrl, pinNow) { ok, msg, targetUrl ->
+                                runOnUiThread {
+                                    Toast.makeText(this, msg, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                                    if (ok) {
+                                        performHaptic("success")
+                                        activeHubDialog?.dismiss()
+                                        activeHubDialog = null
+                                        webView.loadUrl(targetUrl)
+                                    }
+                                }
+                            }
                         }
                     )
                 }
             }
 
-            val macUrlInput = makeInput(
-                prefs.getString(KEY_MAC_LAN_URL, "").orEmpty(),
-                "例如 192.168.1.10:45818",
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            )
-            val macPinInput = makeInput(
-                prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty(),
-                "Mac 桌面端 6 位配对码",
-                InputType.TYPE_CLASS_NUMBER
-            )
-            val portalUrlInput = makeInput(
-                prefs.getString(KEY_SERVER_URL, "").orEmpty(),
-                "留空默认官方云端 ($defaultPortalUrl)",
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            )
+            container.addView(makeLabel("Mac 局域网 / 热点地址（统一端口 45820）"))
+            container.addView(macUrlInput)
+            container.addView(makeLabel("6 位配对码（Mac 点击底部 LAN 胶囊查看）"))
+            container.addView(macPinInput)
+
+            container.addView(makeActionButton("🚀 验证配对码并直连 Mac（同时缓存离线包）", primary = true) {
+                val inputUrl = macUrlInput.text.toString().trim()
+                val inputPin = macPinInput.text.toString().trim()
+                Toast.makeText(this, "正在校验连通性与配对码…", Toast.LENGTH_SHORT).show()
+                authenticateAndConnectMacLan(inputUrl, inputPin) { ok, msg, targetUrl ->
+                    runOnUiThread {
+                        Toast.makeText(this, msg, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                        if (ok) {
+                            performHaptic("success")
+                            activeHubDialog?.dismiss()
+                            activeHubDialog = null
+                            webView.loadUrl(targetUrl)
+                        } else {
+                            performHaptic("error")
+                        }
+                    }
+                }
+            })
+
+            container.addView(makeActionButton("🔄 仅与 Mac 双向同步离线数据（推进度 + 拉新题）") {
+                val inputUrl = macUrlInput.text.toString().trim()
+                val inputPin = macPinInput.text.toString().trim()
+                Toast.makeText(this, "正在与 Mac 双向同步…", Toast.LENGTH_SHORT).show()
+                authenticateAndConnectMacLan(inputUrl, inputPin) { ok, msg, _ ->
+                    runOnUiThread {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        if (ok) {
+                            performHaptic("success")
+                            activeHubDialog?.dismiss()
+                            activeHubDialog = null
+                            if (webView.url?.startsWith(offlineFallbackUrl) == true) {
+                                webView.reload()
+                            }
+                        }
+                    }
+                }
+            })
+
+            container.addView(makeActionButton("📚 进入本地离线学习工作台（无电脑也能学）") {
+                activeHubDialog?.dismiss()
+                activeHubDialog = null
+                loadPortalUrl(offlineFallbackUrl)
+            })
+
+            container.addView(makeActionButton("🔍 重新扫描局域网与个人热点 Mac") {
+                Toast.makeText(this, "正在探测 Wi-Fi / 热点中的 Mac…", Toast.LENGTH_SHORT).show()
+                probeHotspotLanHosts {
+                    val found = synchronized(discoveredLanHosts) { discoveredLanHosts.entries.firstOrNull() }
+                    if (found != null) {
+                        macUrlInput.setText(found.value)
+                        Toast.makeText(this, "已找到可用 Mac：${found.key} (${found.value})", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "未自动发现 Mac，请直接输入 Mac 显示的 IP", Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
+
+            container.addView(makeActionButton("☁️ 切回官方云端 (jackyun.top)") {
+                prefs.edit().remove(KEY_SERVER_URL).apply()
+                activeHubDialog?.dismiss()
+                activeHubDialog = null
+                loadPortalUrl(defaultPortalUrl)
+            })
 
             val keepAwakeRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1516,7 +1861,7 @@ class MainActivity : AppCompatActivity() {
             val keepAwakeLabel = TextView(this).apply {
                 text = "专注防息屏（保持屏幕常亮）"
                 setTextColor(Color.parseColor("#E4E6EE"))
-                textSize = 13.5f
+                textSize = 13f
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val keepAwakeSwitch = Switch(this).apply {
@@ -1531,103 +1876,28 @@ class MainActivity : AppCompatActivity() {
             }
             keepAwakeRow.addView(keepAwakeLabel)
             keepAwakeRow.addView(keepAwakeSwitch)
-
-            container.addView(makeLabel("1. Mac 局域网 LocalDrop 地址（端口 45818，文件/文字/数据双向互通）"))
-            container.addView(macUrlInput)
-            container.addView(makeLabel("Mac 6 位配对码"))
-            container.addView(macPinInput)
-            container.addView(makeLabel("2. 工作台服务器地址（留空默认官方云端，或填局域网 Web 地址）"))
-            container.addView(portalUrlInput)
             container.addView(keepAwakeRow)
 
-            var dialogRef: AlertDialog? = null
-            container.addView(makeActionButton("📡 测试 Mac LocalDrop 连通性与延迟") {
-                val testUrl = normalizeLanUrl(macUrlInput.text.toString().trim().trimEnd('/'))
-                val testPin = macPinInput.text.toString().trim()
-                if (testUrl.isEmpty() || !Regex("^\\d{6}$").matches(testPin)) {
-                    Toast.makeText(this, "请先填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_SHORT).show()
-                    return@makeActionButton
-                }
-                Toast.makeText(this, "正在测速连接 Mac…", Toast.LENGTH_SHORT).show()
-                ioExecutor.execute {
-                    val started = System.currentTimeMillis()
-                    try {
-                        val conn = (URL("$testUrl/lan/files").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 4000
-                            readTimeout = 4000
-                            setRequestProperty("X-JackYun-Pin", testPin)
-                        }
-                        val code = conn.responseCode
-                        conn.disconnect()
-                        val ms = System.currentTimeMillis() - started
-                        runOnUiThread {
-                            if (code in 200..299) {
-                                performHaptic("success")
-                                Toast.makeText(this, "Mac LocalDrop 已连通 · 延迟 ${ms}ms", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(this, "连接返回 HTTP $code，请核对 6 位配对码", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    } catch (e: Exception) {
-                        runOnUiThread {
-                            Toast.makeText(this, "无法连接 Mac：${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-            })
-            container.addView(makeActionButton("📥 查看 Mac 发来的文件与文字（LocalDrop 收件箱）") {
-                prefs.edit()
-                    .putString(KEY_MAC_LAN_URL, macUrlInput.text.toString().trim().trimEnd('/'))
-                    .putString(KEY_MAC_LAN_PIN, macPinInput.text.toString().trim())
-                    .apply()
-                dialogRef?.dismiss()
-                showMacInboxDialog()
-            })
             container.addView(makeActionButton("🔄 检查 GitHub 最新 APK 更新") {
-                dialogRef?.dismiss()
+                activeHubDialog?.dismiss()
+                activeHubDialog = null
                 checkForUpdatesFromGitHub()
             })
 
             scroll.addView(container)
 
-            dialogRef = AlertDialog.Builder(this)
+            val dlg = AlertDialog.Builder(this)
                 .setView(scroll)
-                .setPositiveButton("保存并应用") { _, _ ->
-                    val newMacUrl = macUrlInput.text.toString().trim().trimEnd('/')
-                    val newMacPin = macPinInput.text.toString().trim()
-                    val newPortalUrl = portalUrlInput.text.toString().trim().trimEnd('/')
-
-                    prefs.edit().apply {
-                        putString(KEY_MAC_LAN_URL, newMacUrl)
-                        putString(KEY_MAC_LAN_PIN, newMacPin)
-                        if (newPortalUrl.isEmpty()) remove(KEY_SERVER_URL)
-                        else if (isValidHttpUrl(newPortalUrl)) putString(KEY_SERVER_URL, newPortalUrl)
-                    }.apply()
-
-                    Toast.makeText(this, "已保存设置", Toast.LENGTH_SHORT).show()
-                    loadPortalUrl(resolveTargetUrl())
+                .setNegativeButton("关闭") { d, _ ->
+                    d.dismiss()
+                    if (activeHubDialog === d) activeHubDialog = null
                 }
-                .setNeutralButton("打开 Mac LocalDrop") { _, _ ->
-                    val rawMac = macUrlInput.text.toString().trim().trimEnd('/')
-                    val rawPin = macPinInput.text.toString().trim()
-                    prefs.edit()
-                        .putString(KEY_MAC_LAN_URL, rawMac)
-                        .putString(KEY_MAC_LAN_PIN, rawPin)
-                        .apply()
-                    val base = normalizeLanUrl(rawMac)
-                    if (base.isEmpty()) {
-                        Toast.makeText(this, "请先输入 Mac 局域网 LocalDrop 地址", Toast.LENGTH_SHORT).show()
-                    } else {
-                        val dest = if (rawPin.isNotEmpty()) "$base/?pin=$rawPin" else base
-                        loadPortalUrl(dest)
-                    }
-                }
-                .setNegativeButton("导出数据到 Mac") { _, _ ->
-                    triggerWebExportToMac()
+                .setOnDismissListener {
+                    if (activeHubDialog === it) activeHubDialog = null
                 }
                 .create()
-            dialogRef.show()
+            activeHubDialog = dlg
+            dlg.show()
         }
     }
 
@@ -1937,6 +2207,45 @@ class MainActivity : AppCompatActivity() {
                 if (f.exists()) f.readText(Charsets.UTF_8) else ""
             } catch (_: Exception) {
                 ""
+            }
+        }
+
+        @JavascriptInterface
+        fun getDiscoveredMacHosts(): String {
+            val arr = JSONArray()
+            synchronized(discoveredLanHosts) {
+                for ((name, url) in discoveredLanHosts) {
+                    arr.put(JSONObject().put("name", name).put("url", url))
+                }
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun triggerMacSync(rawUrl: String, rawPin: String) {
+            val targetUrl = rawUrl.trim().ifBlank {
+                normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+                    .ifBlank { synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull().orEmpty() } }
+            }
+            val targetPin = rawPin.trim().ifBlank { prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty() }
+            authenticateAndConnectMacLan(targetUrl, targetPin) { ok, msg, landingUrl ->
+                val payload = JSONObject()
+                    .put("ok", ok)
+                    .put("message", msg)
+                    .put("landingUrl", landingUrl)
+                    .toString()
+                runOnUiThread {
+                    val escaped = JSONObject.quote(payload)
+                    webView.evaluateJavascript("window.__JACKYUN_SYNC_DONE__ && window.__JACKYUN_SYNC_DONE__(JSON.parse($escaped));", null)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun enterLiveMacUrl(rawUrl: String) {
+            val clean = rawUrl.trim()
+            if (isValidHttpUrl(clean)) {
+                runOnUiThread { loadPortalUrl(clean) }
             }
         }
     }

@@ -1,265 +1,811 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#09090d" />
-  <title>JackYun · 离线学习模式</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <title>JackYun 离线学习工作台</title>
   <style>
+    :root {
+      --bg: #09090d;
+      --surface: #12141e;
+      --surface-2: #191c2a;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f5f5f7;
+      --muted: #8b93ab;
+      --accent: #7c8bff;
+      --accent-soft: rgba(124, 139, 255, 0.16);
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --cyan: #38bdf8;
+    }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
-      margin: 0;
-      min-height: 100dvh;
-      display: grid;
-      place-items: center;
-      background: #09090d;
-      color: #f5f5f7;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Noto Sans SC", sans-serif;
-      padding: 20px;
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
     }
-    .orb { position: fixed; border-radius: 9999px; pointer-events: none; transform: translateZ(0); }
-    .orb1 { width: 460px; height: 460px; left: -160px; top: -160px; background: radial-gradient(circle, rgba(79,70,229,0.34) 0%, transparent 70%); }
-    .orb2 { width: 480px; height: 480px; right: -160px; bottom: -160px; background: radial-gradient(circle, rgba(124,58,237,0.28) 0%, transparent 70%); }
+    .app-shell {
+      display: flex; flex-direction: column; height: 100vh; height: 100dvh;
+      background: radial-gradient(120% 60% at 50% 0%, rgba(124,139,255,0.12), transparent 60%), var(--bg);
+    }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px 10px; border-bottom: 1px solid var(--border);
+      background: rgba(9, 9, 13, 0.85); backdrop-filter: blur(16px);
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-logo {
+      width: 30px; height: 30px; border-radius: 9px;
+      background: linear-gradient(135deg, #f5f5f7, #cfd6ff); color: #09090d;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 16px;
+    }
+    .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .sync-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--accent-soft); border: 1px solid rgba(124,139,255,0.35);
+      color: #c7d0ff; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .sync-pill:active { transform: scale(0.96); }
+    .badge-dot {
+      width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
+    }
+    .badge-dot.pending { background: var(--amber); }
+
+    .main {
+      flex: 1; overflow-y: auto; padding: 14px 16px 24px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px;
+    }
+    .kpi-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 12px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); }
+    .kpi-value { font-size: 20px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
     .card {
-      position: relative;
-      z-index: 1;
-      width: min(440px, 100%);
-      padding: 26px 22px;
-      border-radius: 26px;
-      background: rgba(22, 23, 32, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.11);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
-      text-align: center;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 18px; padding: 14px; margin-bottom: 12px;
     }
-    .badge {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 5px 12px; border-radius: 999px;
-      background: rgba(96, 165, 250, 0.14); border: 1px solid rgba(96, 165, 250, 0.26);
-      color: #bfdbfe; font-size: 11.5px; font-weight: 600; margin-bottom: 14px;
+    .card-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 10px;
     }
-    .dot { width: 7px; height: 7px; border-radius: 999px; background: #60a5fa; }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; }
-    p { margin: 0 0 16px; font-size: 13px; line-height: 1.55; color: rgba(255, 255, 255, 0.6); }
-    .status { margin: 0 0 16px; font-size: 12px; color: #93c5fd; font-variant-numeric: tabular-nums; }
-    .actions { display: flex; flex-direction: column; gap: 9px; }
-    button {
-      width: 100%; min-height: 44px; padding: 11px 14px; border-radius: 15px;
+    .card-title { font-size: 14px; font-weight: 700; }
+    .card-meta { font-size: 11.5px; color: var(--muted); }
+
+    .input-row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .input {
+      flex: 1; background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px 12px; color: var(--text);
+      font-size: 14px; outline: none; width: 100%;
+    }
+    .input:focus { border-color: var(--accent); }
+    .btn {
+      border: 1px solid var(--border-strong); background: var(--surface-2);
+      color: var(--text); border-radius: 12px; padding: 10px 14px;
       font-size: 13.5px; font-weight: 600; cursor: pointer;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      background: rgba(255, 255, 255, 0.07); color: #f5f5f7;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     }
-    button:active { transform: scale(0.98); }
-    button.primary { background: #ffffff; color: #09090d; border-color: transparent; }
-    button.emerald { background: rgba(16, 185, 129, 0.22); border-color: rgba(52, 211, 153, 0.4); color: #a7f3d0; }
-    button.accent { background: rgba(59, 130, 246, 0.2); border-color: rgba(96, 165, 250, 0.35); color: #bfdbfe; }
-    .runner { display: none; text-align: left; }
-    .runner.active { display: block; }
-    .flashcard {
-      margin: 12px 0; padding: 18px; border-radius: 20px; min-height: 180px;
-      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1);
+    .btn:active { transform: scale(0.97); }
+    .btn-primary {
+      background: var(--accent); border-color: var(--accent); color: #09090d;
     }
-    .meta { font-size: 11px; color: #93c5fd; font-weight: 600; margin-bottom: 8px; }
-    .prompt { font-size: 16px; font-weight: 700; line-height: 1.5; white-space: pre-wrap; }
-    .answer { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 13.5px; line-height: 1.55; color: rgba(255,255,255,0.88); white-space: pre-wrap; }
-    .pts { margin: 8px 0 0; padding-left: 16px; font-size: 12px; color: #6ee7b7; }
-    .grades { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
-    .grades button { min-height: 40px; padding: 8px 4px; font-size: 12.5px; border-radius: 12px; }
-    .g1 { background: rgba(244,63,94,0.2); color: #fda4af; }
-    .g2 { background: rgba(245,158,11,0.2); color: #fcd34d; }
-    .g3 { background: rgba(14,165,233,0.2); color: #7dd3fc; }
-    .g4 { background: rgba(16,185,129,0.22); color: #6ee7b7; }
-    .task-item { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-radius: 14px; background: rgba(255,255,255,0.05); margin-bottom: 8px; text-align: left; }
-    .task-item.done { opacity: 0.5; text-decoration: line-through; }
-    .tabs { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-bottom: 10px; }
-    .tabs button { min-height: 36px; padding: 6px 10px; font-size: 12px; border-radius: 12px; }
+    .btn-block { width: 100%; }
+    .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 10px; }
+
+    .task-item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 0; border-bottom: 1px solid var(--border);
+    }
+    .task-item:last-child { border-bottom: none; }
+    .task-check {
+      width: 22px; height: 22px; border-radius: 7px; flex-shrink: 0;
+      border: 1.5px solid var(--border-strong); display: flex;
+      align-items: center; justify-content: center; cursor: pointer;
+      font-size: 13px; color: #09090d;
+    }
+    .task-check.done { background: var(--emerald); border-color: var(--emerald); }
+    .task-title { font-size: 14px; line-height: 1.4; flex: 1; }
+    .task-title.done { text-decoration: line-through; color: var(--muted); }
+    .task-tag {
+      font-size: 11px; padding: 2px 7px; border-radius: 999px;
+      background: rgba(255,255,255,0.06); color: var(--muted);
+    }
+
+    .pills {
+      display: flex; gap: 7px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 8px;
+      scrollbar-width: none;
+    }
+    .pills::-webkit-scrollbar { display: none; }
+    .pill {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      white-space: nowrap; background: var(--surface); border: 1px solid var(--border);
+      color: var(--muted); cursor: pointer;
+    }
+    .pill.active {
+      background: var(--accent-soft); border-color: rgba(124,139,255,0.5); color: #d8dfff;
+    }
+
+    .cue-card {
+      background: linear-gradient(180deg, #161927 0%, #11131d 100%);
+      border: 1px solid var(--border-strong); border-radius: 20px;
+      padding: 18px; min-height: 240px; display: flex; flex-direction: column;
+    }
+    .cue-subject {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11.5px; color: #a7b4ff; font-weight: 600; margin-bottom: 10px;
+    }
+    .cue-question {
+      font-size: 16px; line-height: 1.6; font-weight: 600; white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .cue-answer-box {
+      margin-top: 14px; padding: 12px 14px; border-radius: 14px;
+      background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.25);
+      font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+    }
+    .cue-ms-box {
+      margin-top: 8px; padding: 10px 12px; border-radius: 12px;
+      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.22);
+      font-size: 12.5px; line-height: 1.55; color: #cfefff; white-space: pre-wrap;
+    }
+    .grade-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px;
+    }
+    .grade-btn {
+      padding: 10px 4px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 700;
+      text-align: center; cursor: pointer;
+    }
+    .grade-btn.g1 { border-color: rgba(251,113,133,0.45); color: #fda4af; }
+    .grade-btn.g2 { border-color: rgba(251,191,36,0.45); color: #fde68a; }
+    .grade-btn.g3 { border-color: rgba(56,189,248,0.45); color: #bae6fd; }
+    .grade-btn.g4 { border-color: rgba(52,211,153,0.45); color: #a7f3d0; }
+
+    .timer-display {
+      font-size: 56px; font-weight: 800; letter-spacing: -0.04em;
+      text-align: center; font-variant-numeric: tabular-nums; margin: 18px 0;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .empty-state {
+      text-align: center; padding: 32px 16px; color: var(--muted); font-size: 13.5px; line-height: 1.6;
+    }
+
+    .tabbar {
+      display: grid; grid-template-columns: repeat(5, 1fr);
+      background: rgba(14, 16, 24, 0.94); backdrop-filter: blur(18px);
+      border-top: 1px solid var(--border); padding: 6px 4px calc(8px + env(safe-area-inset-bottom, 0px));
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      background: none; border: none; color: var(--muted);
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      font-size: 10.5px; font-weight: 600; padding: 4px 2px; cursor: pointer;
+    }
+    .tab-btn .icon { font-size: 18px; line-height: 1; }
+    .tab-btn.active { color: #b9c3ff; }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 78px; transform: translateX(-50%);
+      background: rgba(24, 27, 40, 0.96); border: 1px solid var(--border-strong);
+      color: var(--text); padding: 9px 16px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 600; z-index: 999; display: none;
+      max-width: 88vw; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    }
+    .toast.show { display: block; }
   </style>
 </head>
 <body>
-  <div class="orb orb1"></div>
-  <div class="orb orb2"></div>
-  <div class="card">
-    <div id="reconnect-view">
-      <div class="badge"><span class="dot"></span>JackYun · 离线秒开守护</div>
-      <h1>当前处于离线状态</h1>
-      <p>没连 Wi-Fi 也能直接背已缓存的 CUE 与勾选待办；回到 Mac 局域网后自动回传同步。</p>
-      <div class="status" id="retry-status">将在 6 秒后尝试重连…</div>
-      <div class="actions">
-        <button id="btn-offline-study" class="emerald" type="button" style="display:none" onclick="openOfflineStudy()">进入离线学习（背 CUE · 看待办）</button>
-        <button class="primary" type="button" onclick="retryNow()">立即重连</button>
-        <button class="accent" type="button" onclick="probeMac()">探测局域网 / 热点 Mac 服务器</button>
-        <button type="button" onclick="window.JackYunAndroid && window.JackYunAndroid.openMacConnectHub()">Mac 互联中心（手动填地址 / PIN）</button>
-        <button type="button" onclick="window.JackYunAndroid && window.JackYunAndroid.resetToOfficialPortal()">切回云端模式（jackyun.top）</button>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">J</div>
+      <div>
+        <div class="brand-title">JackYun 离线工作台</div>
+        <div class="brand-sub" id="syncStatusSub">本地离线可用 · 连 Mac 一键同步</div>
       </div>
     </div>
+    <button class="sync-pill" onclick="switchTab('mac')">
+      <span class="badge-dot" id="outboxDot"></span>
+      <span id="outboxPillText">连接 Mac</span>
+    </button>
+  </header>
 
-    <div id="offline-runner" class="runner">
-      <div class="tabs">
-        <button id="tab-cue" class="primary" type="button" onclick="switchTab('cue')">背 CUE</button>
-        <button id="tab-tasks" type="button" onclick="switchTab('tasks')">离线待办</button>
-        <button type="button" onclick="closeOfflineStudy()">返回</button>
-      </div>
-      <div id="cue-pane">
-        <div class="flashcard" onclick="toggleReveal()">
-          <div class="meta" id="cue-meta">离线 CUE</div>
-          <div class="prompt" id="cue-prompt">点击加载…</div>
-          <div class="answer" id="cue-answer" style="display:none"></div>
-          <ul class="pts" id="cue-pts" style="display:none"></ul>
+  <main class="main">
+    <!-- TAB 1: TODAY -->
+    <section class="tab-pane active" id="pane-today">
+      <div class="kpi-grid">
+        <div class="kpi-card" onclick="switchTab('cue')">
+          <div class="kpi-label">离线错题</div>
+          <div class="kpi-value" id="kpiCues">0</div>
+          <div class="kpi-sub" id="kpiCuesSub">点击开刷</div>
         </div>
-        <div class="grades">
-          <button class="g1" type="button" onclick="gradeCue(1)">忘了</button>
-          <button class="g2" type="button" onclick="gradeCue(2)">模糊</button>
-          <button class="g3" type="button" onclick="gradeCue(3)">想起</button>
-          <button class="g4" type="button" onclick="gradeCue(4)">秒过</button>
+        <div class="kpi-card">
+          <div class="kpi-label">今日待办</div>
+          <div class="kpi-value" id="kpiTasks">0/0</div>
+          <div class="kpi-sub">离线可勾选</div>
+        </div>
+        <div class="kpi-card" onclick="switchTab('schedule')">
+          <div class="kpi-label">最近考试</div>
+          <div class="kpi-value" id="kpiExam">--</div>
+          <div class="kpi-sub" id="kpiExamSub">查看倒计时</div>
         </div>
       </div>
-      <div id="tasks-pane" style="display:none;max-height:52dvh;overflow-y:auto;"></div>
-      <div class="status" id="outbox-status" style="margin-top:12px;margin-bottom:0;text-align:center;"></div>
-    </div>
-  </div>
-  <script>
-    var left = 6;
-    var studyActive = false;
-    var pack = null;
-    var outbox = { cueReviews: [], taskUpdates: [], createdTasks: [] };
-    var idx = 0;
-    var revealed = false;
-    var el = document.getElementById('retry-status');
 
-    function loadOfflineData() {
-      try {
-        var rawPack = window.JackYunAndroid && window.JackYunAndroid.loadOfflinePack ? window.JackYunAndroid.loadOfflinePack() : '';
-        if (rawPack) pack = JSON.parse(rawPack);
-        var rawOb = window.JackYunAndroid && window.JackYunAndroid.loadOfflineOutbox ? window.JackYunAndroid.loadOfflineOutbox() : '';
-        if (rawOb) {
-          var p = JSON.parse(rawOb);
-          outbox = {
-            cueReviews: Array.isArray(p.cueReviews) ? p.cueReviews : [],
-            taskUpdates: Array.isArray(p.taskUpdates) ? p.taskUpdates : [],
-            createdTasks: Array.isArray(p.createdTasks) ? p.createdTasks : []
-          };
-        }
-      } catch (e) {}
-      var btn = document.getElementById('btn-offline-study');
-      if (btn && pack && ((pack.cues && pack.cues.length) || (pack.tasks && pack.tasks.length))) {
-        btn.style.display = 'block';
-        btn.textContent = '离线秒开学习（' + (pack.cues ? pack.cues.length : 0) + ' 张 CUE · ' + (pack.tasks ? pack.tasks.length : 0) + ' 项待办）';
-      }
-    }
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">今日待办（离线可增删勾选）</div>
+          <div class="card-meta" id="todayPendingMeta">0 待回传</div>
+        </div>
+        <div class="input-row">
+          <input class="input" id="newTaskInput" placeholder="输入新待办，离线自动排队回传 Mac…" />
+          <button class="btn btn-primary" onclick="addOfflineTask()">添加</button>
+        </div>
+        <div id="taskListEl"></div>
+      </div>
+    </section>
 
-    function saveOutbox() {
-      try {
-        if (window.JackYunAndroid && window.JackYunAndroid.saveOfflineOutbox) {
-          window.JackYunAndroid.saveOfflineOutbox(JSON.stringify(outbox));
-        }
-      } catch (e) {}
-      var total = outbox.cueReviews.length + outbox.taskUpdates.length + outbox.createdTasks.length;
-      var os = document.getElementById('outbox-status');
-      if (os) os.textContent = total > 0 ? ('已记录 ' + total + ' 条离线进度，连回 Mac 自动回传') : '点击卡片查看参考答案';
-    }
+    <!-- TAB 2: CUE FLASHCARDS -->
+    <section class="tab-pane" id="pane-cue">
+      <div class="input-row">
+        <input class="input" id="cueSearchInput" placeholder="搜索错题题干、学科或知识点…" oninput="renderCueView()" />
+      </div>
+      <div class="pills" id="cueSubjectPills"></div>
+      <div id="cueDeckEl"></div>
+    </section>
 
-    function renderCue() {
-      var deck = (pack && pack.cues) || [];
-      if (!deck.length) {
-        document.getElementById('cue-prompt').textContent = '暂无已缓存的 CUE，请连 Mac 后在底部「全部」点「同步离线包」。';
-        return;
-      }
-      var card = deck[idx % deck.length];
-      document.getElementById('cue-meta').textContent = (card.subjectName || 'CUE') + (card.unit ? ' · ' + card.unit : '') + ' (' + ((idx % deck.length) + 1) + '/' + deck.length + ')';
-      document.getElementById('cue-prompt').textContent = card.prompt || '';
-      var ansEl = document.getElementById('cue-answer');
-      var ptsEl = document.getElementById('cue-pts');
-      ansEl.textContent = card.answer || '（无文字答案）';
-      ansEl.style.display = revealed ? 'block' : 'none';
-      ptsEl.innerHTML = '';
-      if (revealed && Array.isArray(card.markingPoints) && card.markingPoints.length) {
-        card.markingPoints.forEach(function (pt) {
-          var li = document.createElement('li');
-          li.textContent = pt;
-          ptsEl.appendChild(li);
-        });
-        ptsEl.style.display = 'block';
-      } else {
-        ptsEl.style.display = 'none';
-      }
-      saveOutbox();
-    }
+    <!-- TAB 3: TIMETABLE & EXAMS -->
+    <section class="tab-pane" id="pane-schedule">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">考试倒计时</div>
+          <div class="card-meta" id="examCountMeta">0 项</div>
+        </div>
+        <div id="examListEl"></div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">课程表</div>
+          <div class="card-meta" id="timetableMeta">来自 Mac 缓存</div>
+        </div>
+        <div class="pills" id="weekdayPills"></div>
+        <div id="timetableListEl"></div>
+      </div>
+    </section>
 
-    function renderTasks() {
-      var pane = document.getElementById('tasks-pane');
-      var tasks = (pack && pack.tasks) || [];
-      pane.innerHTML = '';
-      if (!tasks.length) {
-        pane.innerHTML = '<p style="text-align:center;padding:24px 0;">暂无离线待办</p>';
-        return;
-      }
-      tasks.forEach(function (t) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'task-item' + (t.status === 'done' ? ' done' : '');
-        b.textContent = (t.status === 'done' ? '✓ ' : '○ ') + t.title;
-        b.onclick = function () {
-          t.status = t.status === 'done' ? 'todo' : 'done';
-          outbox.taskUpdates = outbox.taskUpdates.filter(function (u) { return u.taskId !== t.id; });
-          outbox.taskUpdates.push({ opId: 'and-t-' + t.id + '-' + Date.now(), taskId: t.id, done: t.status === 'done', updatedAt: new Date().toISOString() });
-          try { if (window.JackYunAndroid && window.JackYunAndroid.saveOfflinePack) window.JackYunAndroid.saveOfflinePack(JSON.stringify(pack)); } catch (e) {}
-          saveOutbox();
-          renderTasks();
+    <!-- TAB 4: FOCUS TIMER -->
+    <section class="tab-pane" id="pane-focus">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">离线专注 / 模考计时器</div>
+          <div class="card-meta" id="timerStateMeta">就绪</div>
+        </div>
+        <div class="timer-display" id="timerDisplay">25:00</div>
+        <div class="row" style="justify-content:center; margin-bottom:14px;">
+          <button class="btn btn-sm" onclick="setTimerMinutes(15)">15m</button>
+          <button class="btn btn-sm" onclick="setTimerMinutes(25)">25m</button>
+          <button class="btn btn-sm" onclick="setTimerMinutes(45)">45m</button>
+          <button class="btn btn-sm" onclick="setTimerMinutes(90)">90m 模考</button>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" style="flex:1;" id="timerToggleBtn" onclick="toggleTimer()">开始专注</button>
+          <button class="btn" onclick="resetTimer()">重置</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: MAC SYNC & CONNECT -->
+    <section class="tab-pane" id="pane-mac">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">与 Mac 同步数据 / 进入实时模式</div>
+          <div class="card-meta">端口 45820</div>
+        </div>
+        <p class="muted" style="margin:0 0 12px;">
+          在电脑端点击底部「LAN」按钮开启局域网模式。连上后会自动把离线复习记录与待办回传给 Mac，并拉取最新题库。
+        </p>
+        <div id="discoveredHostsEl" style="margin-bottom:10px;"></div>
+        <div style="margin-bottom:8px;">
+          <input class="input" id="macIpInput" placeholder="Mac 局域网 IP（如 192.168.1.10 或 172.20.10.2）" />
+        </div>
+        <div style="margin-bottom:12px;">
+          <input class="input" id="macPinInput" type="tel" maxlength="6" placeholder="Mac 6 位配对码" />
+        </div>
+        <div class="row" style="flex-direction:column;">
+          <button class="btn btn-primary btn-block" id="syncMacBtn" onclick="syncWithMac(false)">🔄 立即双向同步离线数据（推回进度 + 拉新题）</button>
+          <button class="btn btn-block" onclick="syncWithMac(true)">⚡ 登录并进入 Mac 实时全功能模式</button>
+          <button class="btn btn-block" onclick="openNativeMacHub()">⚙️ 打开原生 Mac 互联中心</button>
+          <button class="btn btn-block" onclick="switchToCloud()">☁️ 访问官方云端 (jackyun.top)</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button class="tab-btn active" id="tab-today" onclick="switchTab('today')"><span class="icon">✓</span><span>今天</span></button>
+    <button class="tab-btn" id="tab-cue" onclick="switchTab('cue')"><span class="icon">⚡</span><span>错题</span></button>
+    <button class="tab-btn" id="tab-schedule" onclick="switchTab('schedule')"><span class="icon">📅</span><span>课表</span></button>
+    <button class="tab-btn" id="tab-focus" onclick="switchTab('focus')"><span class="icon">⏱</span><span>专注</span></button>
+    <button class="tab-btn" id="tab-mac" onclick="switchTab('mac')"><span class="icon">💻</span><span>同步</span></button>
+  </nav>
+</div>
+
+<div class="toast" id="toastEl"></div>
+
+<script>
+  const bridge = window.JackYunAndroid || null;
+  let pack = { cues: [], tasks: [], timetable: [], exams: [], exportedAt: null };
+  let outbox = { reviews: [], taskUpdates: [], newTasks: [] };
+  let activeSubject = '全部';
+  let cueIndex = 0;
+  let cueAnswerVisible = false;
+  let selectedDay = (new Date().getDay() || 7);
+  if (selectedDay > 5) selectedDay = 1;
+  let enterLiveAfterSync = false;
+
+  // Timer state
+  let timerTotalSec = 25 * 60;
+  let timerRemainSec = 25 * 60;
+  let timerHandle = null;
+
+  function showToast(msg) {
+    const el = document.getElementById('toastEl');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  function haptic(style) {
+    try { bridge && bridge.haptic && bridge.haptic(style || 'light'); } catch (_) {}
+  }
+
+  function loadLocalData() {
+    try {
+      const rawPack = bridge && bridge.loadOfflinePack ? bridge.loadOfflinePack() : localStorage.getItem('jackyun_offline_pack_v2');
+      if (rawPack) {
+        const parsed = JSON.parse(rawPack);
+        pack = {
+          cues: Array.isArray(parsed.cues) ? parsed.cues : [],
+          tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+          timetable: Array.isArray(parsed.timetable) ? parsed.timetable : [],
+          exams: Array.isArray(parsed.exams) ? parsed.exams : [],
+          exportedAt: parsed.exportedAt || parsed.generatedAt || null
         };
-        pane.appendChild(b);
-      });
-    }
-
-    function toggleReveal() { revealed = !revealed; renderCue(); }
-    function gradeCue(g) {
-      var deck = (pack && pack.cues) || [];
-      if (!deck.length) return;
-      var card = deck[idx % deck.length];
-      outbox.cueReviews = outbox.cueReviews.filter(function (r) { return r.cueId !== card.id; });
-      outbox.cueReviews.push({ opId: 'and-c-' + card.id + '-' + Date.now(), cueId: card.id, grade: g, reviewedAt: new Date().toISOString() });
-      revealed = false;
-      idx += 1;
-      renderCue();
-    }
-    function switchTab(tab) {
-      document.getElementById('cue-pane').style.display = tab === 'cue' ? 'block' : 'none';
-      document.getElementById('tasks-pane').style.display = tab === 'tasks' ? 'block' : 'none';
-      document.getElementById('tab-cue').className = tab === 'cue' ? 'primary' : '';
-      document.getElementById('tab-tasks').className = tab === 'tasks' ? 'primary' : '';
-      if (tab === 'tasks') renderTasks();
-    }
-    function openOfflineStudy() {
-      studyActive = true;
-      document.getElementById('reconnect-view').style.display = 'none';
-      document.getElementById('offline-runner').classList.add('active');
-      renderCue();
-    }
-    function closeOfflineStudy() {
-      studyActive = false;
-      document.getElementById('offline-runner').classList.remove('active');
-      document.getElementById('reconnect-view').style.display = 'block';
-    }
-    function retryNow() {
-      if (el) el.textContent = '正在重连…';
-      if (window.JackYunAndroid) window.JackYunAndroid.reloadPortal();
-      else location.reload();
-    }
-    function probeMac() {
-      if (el) el.textContent = '正在探测热点与局域网 Mac…';
-      if (window.JackYunAndroid && window.JackYunAndroid.probeAndConnectMacLan) window.JackYunAndroid.probeAndConnectMacLan();
-      else if (window.JackYunAndroid) window.JackYunAndroid.openMacConnectHub();
-    }
-
-    loadOfflineData();
-    setInterval(function () {
-      if (studyActive) return;
-      left -= 1;
-      if (left <= 0) {
-        left = 10;
-        retryNow();
-      } else if (el) {
-        el.textContent = '将在 ' + left + ' 秒后自动重连…';
       }
+    } catch (_) {}
+
+    try {
+      const rawOutbox = bridge && bridge.loadOfflineOutbox ? bridge.loadOfflineOutbox() : localStorage.getItem('jackyun_offline_outbox_v2');
+      if (rawOutbox) {
+        const parsed = JSON.parse(rawOutbox);
+        outbox = {
+          reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
+          taskUpdates: Array.isArray(parsed.taskUpdates) ? parsed.taskUpdates : [],
+          newTasks: Array.isArray(parsed.newTasks) ? parsed.newTasks : []
+        };
+      }
+    } catch (_) {}
+
+    // Pre-fill saved Mac URL if available
+    try {
+      if (bridge && bridge.getPlatformInfo) {
+        const info = JSON.parse(bridge.getPlatformInfo());
+        if (info.macLanUrl && !document.getElementById('macIpInput').value) {
+          document.getElementById('macIpInput').value = info.macLanUrl;
+        }
+      }
+    } catch (_) {}
+  }
+
+  function saveOutbox() {
+    const str = JSON.stringify(outbox);
+    try {
+      if (bridge && bridge.saveOfflineOutbox) bridge.saveOfflineOutbox(str);
+      localStorage.setItem('jackyun_offline_outbox_v2', str);
+    } catch (_) {}
+    updateHeaderStats();
+  }
+
+  function savePackLocal() {
+    const str = JSON.stringify(pack);
+    try {
+      if (bridge && bridge.saveOfflinePack) bridge.saveOfflinePack(str);
+      localStorage.setItem('jackyun_offline_pack_v2', str);
+    } catch (_) {}
+  }
+
+  function makeOpId(prefix) {
+    return prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  }
+
+  function pendingCount() {
+    return (outbox.reviews.length || 0) + (outbox.taskUpdates.length || 0) + (outbox.newTasks.length || 0);
+  }
+
+  function updateHeaderStats() {
+    const pCount = pendingCount();
+    const dot = document.getElementById('outboxDot');
+    const pillText = document.getElementById('outboxPillText');
+    const sub = document.getElementById('syncStatusSub');
+    if (pCount > 0) {
+      dot.className = 'badge-dot pending';
+      pillText.textContent = `待同步 ${pCount}`;
+    } else {
+      dot.className = 'badge-dot';
+      pillText.textContent = '连接 Mac';
+    }
+    const timeLabel = pack.exportedAt ? new Date(pack.exportedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '尚未同步';
+    sub.textContent = `缓存时间：${timeLabel} · ${pack.cues.length} 错题`;
+    document.getElementById('todayPendingMeta').textContent = pCount > 0 ? `${pCount} 条变更待回传` : '已同步';
+  }
+
+  function switchTab(name) {
+    haptic('light');
+    ['today', 'cue', 'schedule', 'focus', 'mac'].forEach(t => {
+      document.getElementById('pane-' + t).classList.toggle('active', t === name);
+      document.getElementById('tab-' + t).classList.toggle('active', t === name);
+    });
+    if (name === 'mac') renderDiscoveredHosts();
+    if (name === 'cue') renderCueView();
+    if (name === 'schedule') renderScheduleView();
+  }
+
+  function renderToday() {
+    const allTasks = [...pack.tasks, ...outbox.newTasks.map(nt => ({
+      id: nt.opId, title: nt.title, completed: !!nt.completed, subject: nt.subject || '离线新建', _isNew: true
+    }))];
+    const doneCount = allTasks.filter(t => t.completed || t.status === 'done').length;
+    document.getElementById('kpiCues').textContent = pack.cues.length;
+    document.getElementById('kpiTasks').textContent = `${doneCount}/${allTasks.length}`;
+
+    // Nearest exam
+    const upcoming = (pack.exams || [])
+      .map(e => ({ ...e, diff: Math.ceil((new Date(e.examDate || e.date || 0).getTime() - Date.now()) / 86400000) }))
+      .filter(e => Number.isFinite(e.diff) && e.diff >= 0)
+      .sort((a, b) => a.diff - b.diff);
+    if (upcoming.length > 0) {
+      document.getElementById('kpiExam').textContent = upcoming[0].diff + '天';
+      document.getElementById('kpiExamSub').textContent = (upcoming[0].title || upcoming[0].subject || '').slice(0, 10);
+    } else {
+      document.getElementById('kpiExam').textContent = '--';
+      document.getElementById('kpiExamSub').textContent = '暂无考试';
+    }
+
+    const listEl = document.getElementById('taskListEl');
+    if (allTasks.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">暂无离线待办。<br/>你可以在上方直接新建，或在「同步」页连上 Mac 拉取全部数据。</div>';
+      return;
+    }
+    listEl.innerHTML = allTasks.map((t, idx) => {
+      const done = !!(t.completed || t.status === 'done');
+      const safeTitle = escapeHtml(t.title || t.text || '未命名任务');
+      const tag = escapeHtml(t.subject || t.category || '');
+      return `
+        <div class="task-item">
+          <div class="task-check ${done ? 'done' : ''}" onclick="toggleTask(${idx})">${done ? '✓' : ''}</div>
+          <div class="task-title ${done ? 'done' : ''}">${safeTitle}</div>
+          ${tag ? `<span class="task-tag">${tag}</span>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function toggleTask(idx) {
+    haptic('light');
+    if (idx < pack.tasks.length) {
+      const t = pack.tasks[idx];
+      const nextDone = !(t.completed || t.status === 'done');
+      t.completed = nextDone;
+      t.status = nextDone ? 'done' : 'todo';
+      outbox.taskUpdates.push({
+        opId: makeOpId('task'),
+        id: t.id,
+        completed: nextDone,
+        status: nextDone ? 'done' : 'todo',
+        updatedAt: new Date().toISOString()
+      });
+      savePackLocal();
+      saveOutbox();
+    } else {
+      const nt = outbox.newTasks[idx - pack.tasks.length];
+      if (nt) {
+        nt.completed = !nt.completed;
+        saveOutbox();
+      }
+    }
+    renderToday();
+  }
+
+  function addOfflineTask() {
+    const inp = document.getElementById('newTaskInput');
+    const title = inp.value.trim();
+    if (!title) return;
+    haptic('success');
+    outbox.newTasks.push({
+      opId: makeOpId('newtask'),
+      title,
+      completed: false,
+      createdAt: new Date().toISOString()
+    });
+    inp.value = '';
+    saveOutbox();
+    renderToday();
+    showToast('已加入离线待办，连 Mac 后自动同步');
+  }
+
+  function getFilteredCues() {
+    const q = (document.getElementById('cueSearchInput')?.value || '').trim().toLowerCase();
+    return pack.cues.filter(c => {
+      const subj = c.subject || c.subjectName || '未分类';
+      if (activeSubject !== '全部' && subj !== activeSubject) return false;
+      if (!q) return true;
+      const hay = `${c.question || c.prompt || ''} ${c.answer || ''} ${subj} ${c.unit || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function renderCueView() {
+    const subjects = ['全部', ...Array.from(new Set(pack.cues.map(c => c.subject || c.subjectName || '未分类')))];
+    document.getElementById('cueSubjectPills').innerHTML = subjects.map(s => `
+      <button class="pill ${s === activeSubject ? 'active' : ''}" onclick="selectSubject('${escapeAttr(s)}')">${escapeHtml(s)}</button>
+    `).join('');
+
+    const list = getFilteredCues();
+    const deck = document.getElementById('cueDeckEl');
+    if (list.length === 0) {
+      deck.innerHTML = `<div class="card empty-state">当前没有可刷的离线错题。<br/><br/><button class="btn btn-primary" onclick="switchTab('mac')">去连接 Mac 同步题库</button></div>`;
+      return;
+    }
+    if (cueIndex >= list.length) cueIndex = 0;
+    const c = list[cueIndex];
+    const subj = c.subject || c.subjectName || 'CUE';
+    const unit = c.unit ? ` · ${c.unit}` : '';
+    const qText = c.question || c.prompt || c.front || '（无题干）';
+    const aText = c.answer || c.back || '（暂无标准答案）';
+    const msText = c.markScheme || c.markingPoints || c.keyPoints || '';
+
+    deck.innerHTML = `
+      <div class="cue-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="cue-subject">${escapeHtml(subj + unit)}</div>
+          <div class="card-meta">${cueIndex + 1} / ${list.length}</div>
+        </div>
+        <div class="cue-question">${escapeHtml(qText)}</div>
+        <div class="row" style="margin-top:12px;">
+          <button class="btn btn-sm" onclick="speakCue()">🔊 朗读</button>
+          <button class="btn btn-sm" onclick="prevCue()">‹ 上一题</button>
+          <button class="btn btn-sm" onclick="nextCue()">下一题 ›</button>
+        </div>
+        ${cueAnswerVisible ? `
+          <div class="cue-answer-box">${escapeHtml(aText)}</div>
+          ${msText ? `<div class="cue-ms-box">采分点 / MS：\n${escapeHtml(typeof msText === 'string' ? msText : JSON.stringify(msText))}</div>` : ''}
+          <div class="grade-grid">
+            <button class="grade-btn g1" onclick="gradeCue('again')">忘了 D</button>
+            <button class="grade-btn g2" onclick="gradeCue('hard')">模糊 C</button>
+            <button class="grade-btn g3" onclick="gradeCue('good')">想起 B</button>
+            <button class="grade-btn g4" onclick="gradeCue('easy')">秒过 A</button>
+          </div>
+        ` : `
+          <button class="btn btn-primary btn-block" style="margin-top:auto;padding-top:12px;padding-bottom:12px;" onclick="revealCueAnswer()">显示答案与采分点</button>
+        `}
+      </div>
+    `;
+  }
+
+  function selectSubject(s) { activeSubject = s; cueIndex = 0; cueAnswerVisible = false; renderCueView(); }
+  function revealCueAnswer() { haptic('light'); cueAnswerVisible = true; renderCueView(); }
+  function prevCue() { const len = getFilteredCues().length; if (!len) return; cueIndex = (cueIndex - 1 + len) % len; cueAnswerVisible = false; renderCueView(); }
+  function nextCue() { const len = getFilteredCues().length; if (!len) return; cueIndex = (cueIndex + 1) % len; cueAnswerVisible = false; renderCueView(); }
+
+  function speakCue() {
+    try {
+      const list = getFilteredCues();
+      const c = list[cueIndex];
+      if (!c || !window.speechSynthesis) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(c.question || c.prompt || '');
+      u.lang = /[a-zA-Z]{6,}/.test(u.text) ? 'en-GB' : 'zh-CN';
+      window.speechSynthesis.speak(u);
+    } catch (_) {}
+  }
+
+  function gradeCue(grade) {
+    const list = getFilteredCues();
+    const c = list[cueIndex];
+    if (!c) return;
+    haptic('success');
+    const gradeMap = { again: 1, hard: 2, good: 3, easy: 4 };
+    outbox.reviews.push({
+      opId: makeOpId('rev'),
+      cueId: c.id,
+      grade: gradeMap[grade] || 3,
+      rating: grade,
+      reviewedAt: new Date().toISOString()
+    });
+    saveOutbox();
+    cueIndex = (cueIndex + 1) % list.length;
+    cueAnswerVisible = false;
+    renderCueView();
+    showToast('已记录离线复习，连 Mac 后自动入库');
+  }
+
+  function renderScheduleView() {
+    const exams = pack.exams || [];
+    document.getElementById('examCountMeta').textContent = exams.length + ' 项';
+    const examEl = document.getElementById('examListEl');
+    if (exams.length === 0) {
+      examEl.innerHTML = '<div class="muted">暂无缓存考试信息，连 Mac 同步后自动展示。</div>';
+    } else {
+      examEl.innerHTML = exams.map(e => {
+        const diff = Math.ceil((new Date(e.examDate || e.date || 0).getTime() - Date.now()) / 86400000);
+        return `
+          <div class="task-item">
+            <div style="flex:1;">
+              <div style="font-size:14px;font-weight:600;">${escapeHtml(e.title || e.subject || '考试')}</div>
+              <div class="card-meta">${escapeHtml(e.examDate || e.date || '')}</div>
+            </div>
+            <div style="font-size:16px;font-weight:800;color:${diff <= 14 ? '#fb7185' : '#7c8bff'};">${Number.isFinite(diff) ? (diff >= 0 ? diff + ' 天' : '已结束') : '--'}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const days = [{ d: 1, n: '周一' }, { d: 2, n: '周二' }, { d: 3, n: '周三' }, { d: 4, n: '周四' }, { d: 5, n: '周五' }];
+    document.getElementById('weekdayPills').innerHTML = days.map(x => `
+      <button class="pill ${x.d === selectedDay ? 'active' : ''}" onclick="selectedDay=${x.d};renderScheduleView();">${x.n}</button>
+    `).join('');
+
+    const slots = (pack.timetable || []).filter(item => Number(item.dayOfWeek || item.day || 0) === selectedDay);
+    const ttEl = document.getElementById('timetableListEl');
+    if (slots.length === 0) {
+      ttEl.innerHTML = '<div class="muted">当天暂无排课记录。</div>';
+    } else {
+      ttEl.innerHTML = slots.map(s => `
+        <div class="task-item">
+          <div style="min-width:68px;font-size:12px;color:#8b93ab;">${escapeHtml(s.startTime || s.time || '')}</div>
+          <div style="flex:1;">
+            <div style="font-size:14px;font-weight:600;">${escapeHtml(s.courseName || s.title || s.subject || '课程')}</div>
+            <div class="card-meta">${escapeHtml(s.room || s.location || '')}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+  }
+
+  function formatSec(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+  function setTimerMinutes(min) {
+    resetTimer();
+    timerTotalSec = min * 60;
+    timerRemainSec = timerTotalSec;
+    document.getElementById('timerDisplay').textContent = formatSec(timerRemainSec);
+  }
+  function toggleTimer() {
+    const btn = document.getElementById('timerToggleBtn');
+    const meta = document.getElementById('timerStateMeta');
+    if (timerHandle) {
+      clearInterval(timerHandle); timerHandle = null;
+      btn.textContent = '继续专注'; meta.textContent = '已暂停';
+      try { bridge && bridge.setKeepAwake && bridge.setKeepAwake(false); } catch (_) {}
+      return;
+    }
+    try { bridge && bridge.setKeepAwake && bridge.setKeepAwake(true); } catch (_) {}
+    btn.textContent = '暂停'; meta.textContent = '专注中…';
+    timerHandle = setInterval(() => {
+      if (timerRemainSec <= 1) {
+        clearInterval(timerHandle); timerHandle = null;
+        timerRemainSec = 0;
+        document.getElementById('timerDisplay').textContent = '00:00';
+        btn.textContent = '再来一轮'; meta.textContent = '已完成！';
+        haptic('success');
+        try { bridge && bridge.showNotification && bridge.showNotification('JackYun 专注完成', '本轮离线专注已结束，干得漂亮！'); } catch (_) {}
+        return;
+      }
+      timerRemainSec -= 1;
+      document.getElementById('timerDisplay').textContent = formatSec(timerRemainSec);
     }, 1000);
-  </script>
+  }
+  function resetTimer() {
+    if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
+    timerRemainSec = timerTotalSec;
+    document.getElementById('timerDisplay').textContent = formatSec(timerRemainSec);
+    document.getElementById('timerToggleBtn').textContent = '开始专注';
+    document.getElementById('timerStateMeta').textContent = '就绪';
+  }
+
+  function renderDiscoveredHosts() {
+    const el = document.getElementById('discoveredHostsEl');
+    try {
+      const raw = bridge && bridge.getDiscoveredMacHosts ? bridge.getDiscoveredMacHosts() : '[]';
+      const hosts = JSON.parse(raw || '[]');
+      if (!hosts.length) {
+        el.innerHTML = '<div class="muted">暂未自动发现局域网 Mac，可直接输入下方 Mac IP（支持家庭 Wi-Fi 与手机个人热点）。</div>';
+        return;
+      }
+      el.innerHTML = hosts.map(h => `
+        <button class="btn btn-block" style="margin-bottom:6px;justify-content:space-between;" onclick="fillHost('${escapeAttr(h.url)}')">
+          <span>⚡ ${escapeHtml(h.name)}</span>
+          <span class="card-meta">${escapeHtml(h.url)}</span>
+        </button>
+      `).join('');
+    } catch (_) {
+      el.innerHTML = '';
+    }
+  }
+
+  function fillHost(url) {
+    document.getElementById('macIpInput').value = url;
+    showToast('已填入 ' + url + '，输入 6 位配对码即可同步');
+  }
+
+  function syncWithMac(openLive) {
+    const ip = document.getElementById('macIpInput').value.trim();
+    const pin = document.getElementById('macPinInput').value.trim();
+    enterLiveAfterSync = !!openLive;
+    if (bridge && bridge.triggerMacSync) {
+      showToast('正在连接 Mac 并双向同步…');
+      bridge.triggerMacSync(ip, pin);
+    } else {
+      showToast('请在 JackYun Android App 中使用本地同步');
+    }
+  }
+
+  window.__JACKYUN_SYNC_DONE__ = function (res) {
+    if (!res) return;
+    showToast(res.message || (res.ok ? '同步成功' : '同步失败'));
+    if (res.ok) {
+      haptic('success');
+      loadLocalData();
+      updateHeaderStats();
+      renderToday();
+      renderCueView();
+      renderScheduleView();
+      if (enterLiveAfterSync && res.landingUrl && bridge && bridge.enterLiveMacUrl) {
+        bridge.enterLiveMacUrl(res.landingUrl);
+      }
+    } else {
+      haptic('error');
+    }
+  };
+
+  function openNativeMacHub() {
+    if (bridge && bridge.openMacConnectHub) bridge.openMacConnectHub();
+  }
+  function switchToCloud() {
+    if (bridge && bridge.resetToOfficialPortal) bridge.resetToOfficialPortal();
+    else location.href = 'https://jackyun.top/dashboard';
+  }
+
+  function escapeHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+  function escapeAttr(str) {
+    return String(str || '').replace(/['"\\]/g, '');
+  }
+
+  loadLocalData();
+  updateHeaderStats();
+  renderToday();
+</script>
 </body>
 </html>

@@ -117,9 +117,17 @@ function buildOfflinePack(dataDir, options = {}) {
 
 function applyOfflinePackPush(dataDir, body = {}) {
   const ldb = openLearningDb(dataDir);
-  const cueReviews = Array.isArray(body.cueReviews) ? body.cueReviews : [];
+  const cueReviews = Array.isArray(body.cueReviews)
+    ? body.cueReviews
+    : Array.isArray(body.reviews)
+      ? body.reviews
+      : [];
   const taskUpdates = Array.isArray(body.taskUpdates) ? body.taskUpdates : [];
-  const createdTasks = Array.isArray(body.createdTasks) ? body.createdTasks : [];
+  const createdTasks = Array.isArray(body.createdTasks)
+    ? body.createdTasks
+    : Array.isArray(body.newTasks)
+      ? body.newTasks
+      : [];
 
   let appliedCues = 0;
   let appliedTasks = 0;
@@ -170,7 +178,11 @@ function applyOfflinePackPush(dataDir, body = {}) {
   const taskById = new Map(existingTasksForUpd.map((t) => [String(t.id || ''), t]));
 
   for (const upd of taskUpdates) {
-    const taskId = typeof upd?.taskId === 'string' ? upd.taskId.trim() : '';
+    const taskId = typeof upd?.taskId === 'string'
+      ? upd.taskId.trim()
+      : typeof upd?.id === 'string'
+        ? upd.id.trim()
+        : '';
     if (!taskId) {
       skipped += 1;
       continue;
@@ -185,7 +197,7 @@ function applyOfflinePackPush(dataDir, body = {}) {
     }
     const nextStatus = upd.status === 'done' || upd.status === 'todo'
       ? upd.status
-      : upd.done
+      : (upd.done || upd.completed)
         ? 'done'
         : 'todo';
     try {

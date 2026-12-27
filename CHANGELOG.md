@@ -2,9 +2,27 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.10`
+- **Current Desktop Version**: `v0.5.11`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.11] - 2026-12-27
+
+### Android LAN & Offline Workbench Overhaul + iOS QR Prefetch Fix
+
+Unifies Android Mac connection on port 45820 with verified IPv4 discovery, /__lan_login cookie injection, 1.8s offline fallback, and a 5-tab offline study workbench; fixes iOS Camera QR prefetch consumption in lan-host-gateway.cjs.
+
+#### Added
+- lan-host-gateway.cjs: advertise lanIp=<primaryIp> in dns-sd TXT record; add HEAD /__lan_join handler and 25s same-IP QR token grace window for iOS prefetch.
+- offline.html: rebuild into 5-tab Obsidian Glass offline study workbench (Today, CUE Flashcards, Timetable/Exams, Focus Timer, Mac Sync) with zero disruptive auto-reload loops.
+
+#### Changed
+- MainActivity.kt: unify Mac connection on port 45820 with /__lan_login cookie auth, native bidirectional offline pack sync, singleton activeHubDialog guard, and 1.8s LAN pre-flight offline fallback.
+- offline-pack.cjs: accept both cueReviews/reviews, taskId/id, done/completed, and createdTasks/newTasks aliases.
+
+#### Fixed
+- MainActivity.kt: reject IPv6/virtual IPs on NSD discovery and verify /__lan_ping before listing Mac hosts; allow 172.16-31.x iPhone hotspot range in shouldStayInApp.
+- MainActivity.kt: eliminate overlapping dialogs, 30s black screen on unreachable LAN IPs, and 45818/45820 PIN mismatch errors.
 
 ## [v0.5.10] - 2026-12-27
 

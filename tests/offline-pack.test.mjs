@@ -36,12 +36,13 @@ test('offline-pack exports real CUEs + tasks and idempotently applies offline re
     assert.equal(pack.tasks[0].id, taskId);
 
     // 2. Push offline mutations (CUE review + task completion + new offline task)
+    const freshTs = new Date(Date.now() + 60_000).toISOString();
     const pushPayload = {
       cueReviews: [
-        { opId: 'op-rev-1', cueId: createdCue.id, grade: 4, reviewedAt: '2026-12-27T10:00:00.000Z' },
+        { opId: 'op-rev-1', cueId: createdCue.id, grade: 4, reviewedAt: freshTs },
       ],
       taskUpdates: [
-        { opId: 'op-task-1', taskId, done: true, updatedAt: '2026-12-27T10:05:00.000Z' },
+        { opId: 'op-task-1', taskId, done: true, updatedAt: freshTs },
       ],
       createdTasks: [
         { opId: 'op-new-1', title: 'Offline Subway Note Review', date: '2026-12-27', priorityTier: 'should', durationMinutes: 20 },
@@ -53,6 +54,13 @@ test('offline-pack exports real CUEs + tasks and idempotently applies offline re
     assert.equal(res1.appliedCues, 1);
     assert.equal(res1.appliedTasks, 1);
     assert.equal(res1.createdTasksCount, 1);
+
+    // 2b. Stale offline update (older than Mac's updatedAt) must be skipped (newer-wins)
+    const staleRes = applyOfflinePackPush(tmpDir, {
+      taskUpdates: [{ opId: 'op-task-stale', taskId, done: false, updatedAt: '2020-01-01T00:00:00.000Z' }],
+    });
+    assert.equal(staleRes.appliedTasks, 0);
+    assert.equal(staleRes.skipped, 1);
 
     // 3. Re-pushing the exact same opIds must be idempotent (no duplicate review / no duplicate task)
     const res2 = applyOfflinePackPush(tmpDir, pushPayload);

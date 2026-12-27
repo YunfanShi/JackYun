@@ -34,11 +34,57 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.5.10";
+export const DESKTOP_CURRENT_VERSION = "0.5.11";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-27";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.11",
+    "date": "2026-12-27",
+    "channel": "stable",
+    "user": {
+      "title": "Android 端全面重构（统一 45820 互联 + 零黑屏 + 5 标签离线学习工作台）与 Mac 扫码防卡死修复",
+      "summary": "彻底修复 Android 端无法连接 Mac、弹窗重叠、IPv6 错误地址、45818/45820 端口混用报「密码错误」、30 秒黑屏以及 iPhone 扫码预取导致二维码失效等全部核心问题；内置完整的 5 标签离线学习工作台，脱离电脑可独立刷 CUE、勾选/新建待办、看课表倒计时与番茄专注，连上 Mac 后一键双向同步。",
+      "categories": [
+        "Android 重构",
+        "LAN 互联",
+        "离线工作台"
+      ],
+      "highlights": [
+        {
+          "label": "统一 45820 互联与零黑屏体验",
+          "detail": "Android 发现 Mac 时优先读取 Bonjour TXT lanIp 并实测 /__lan_ping 存活校验，彻底杜绝 IPv6/虚拟网卡错误地址；统一以 45820 端口调用 /__lan_login 写入 Cookie 直连 /m，Mac 离线时 1.8 秒内秒切本地离线工作台，告别 30 秒黑屏与弹窗重叠。"
+        },
+        {
+          "label": "iPhone / Apple 扫码防卡死修复",
+          "detail": "Mac 局域网网关新增 HEAD /__lan_join 无消耗响应及 25 秒同 IP 宽限窗口，彻底解决 iOS 相机/Safari 预取链接预览导致扫码卡住或提示二维码过期的问题。"
+        },
+        {
+          "label": "全新 5 标签离线学习工作台（无电脑全功能学）",
+          "detail": "内置「今天待办」「错题闪卡（学科筛选 + 搜索 + 语音朗读 + 4 档评分）」「课表与考试倒计时」「专注计时」「Mac 双向同步」5 大模块，离线操作全部写入幂等 Outbox，回连 Mac 自动双向合流。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Android LAN & Offline Workbench Overhaul + iOS QR Prefetch Fix",
+      "summary": "Unifies Android Mac connection on port 45820 with verified IPv4 discovery, /__lan_login cookie injection, 1.8s offline fallback, and a 5-tab offline study workbench; fixes iOS Camera QR prefetch consumption in lan-host-gateway.cjs.",
+      "changes": {
+        "added": [
+          "lan-host-gateway.cjs: advertise lanIp=<primaryIp> in dns-sd TXT record; add HEAD /__lan_join handler and 25s same-IP QR token grace window for iOS prefetch.",
+          "offline.html: rebuild into 5-tab Obsidian Glass offline study workbench (Today, CUE Flashcards, Timetable/Exams, Focus Timer, Mac Sync) with zero disruptive auto-reload loops."
+        ],
+        "changed": [
+          "MainActivity.kt: unify Mac connection on port 45820 with /__lan_login cookie auth, native bidirectional offline pack sync, singleton activeHubDialog guard, and 1.8s LAN pre-flight offline fallback.",
+          "offline-pack.cjs: accept both cueReviews/reviews, taskId/id, done/completed, and createdTasks/newTasks aliases."
+        ],
+        "fixed": [
+          "MainActivity.kt: reject IPv6/virtual IPs on NSD discovery and verify /__lan_ping before listing Mac hosts; allow 172.16-31.x iPhone hotspot range in shouldStayInApp.",
+          "MainActivity.kt: eliminate overlapping dialogs, 30s black screen on unreachable LAN IPs, and 45818/45820 PIN mismatch errors."
+        ]
+      }
+    }
+  },
   {
     "version": "0.5.10",
     "date": "2026-12-27",

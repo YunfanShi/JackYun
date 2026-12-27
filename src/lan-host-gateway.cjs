@@ -241,6 +241,9 @@ function createLanHostGateway({
   let pin = null;
   let qrToken = null;
   let qrTokenExpiresAt = 0;
+  let lastConsumedQrToken = null;
+  let lastConsumedQrIp = '';
+  let lastConsumedQrAt = 0;
   let bonjourProc = null;
   let bonjourActive = false;
   let lastIpSignature = '';
@@ -470,9 +473,12 @@ function createLanHostGateway({
     if (!enableBonjour || process.platform !== 'darwin') return;
     try {
       const serviceName = `JackYun (${hostName})`;
+      const primaryIp = getRankedLanInterfaces()[0]?.ip || '';
+      const txtRecords = [`version=${version}`, 'path=/dashboard'];
+      if (primaryIp) txtRecords.push(`lanIp=${primaryIp}`);
       bonjourProc = spawn(
         '/usr/bin/dns-sd',
-        ['-R', serviceName, '_jackyun._tcp', 'local', String(port), `version=${version}`, 'path=/dashboard'],
+        ['-R', serviceName, '_jackyun._tcp', 'local', String(port), ...txtRecords],
         { stdio: 'ignore' },
       );
       bonjourActive = true;
@@ -753,16 +759,39 @@ function createLanHostGateway({
       return;
     }
 
-    // 2. QR / One-click token join (strictly one-time: consume & rotate immediately after use)
+    // 2. QR / One-click token join
+    // - Ignore HEAD link-previews without consuming token
+    // - Keep a 25s same-IP grace window on the just-consumed token so iOS Camera/Safari prefetch + real open never fails!
+    if (pathname === '/__lan_join' && request.method === 'HEAD') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end();
+      return;
+    }
     if (pathname === '/__lan_join' && request.method === 'GET') {
       const provided = String(parsedUrl.searchParams.get('token') || '').trim();
-      if (provided && qrToken && Date.now() <= qrTokenExpiresAt && timingSafeStringEqual(provided, qrToken)) {
-        refreshQrToken();
+      const clientIp = String(request.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+      const now = Date.now();
+      const isFreshMatch = Boolean(provided && qrToken && now <= qrTokenExpiresAt && timingSafeStringEqual(provided, qrToken));
+      const isGraceMatch = Boolean(
+        !isFreshMatch &&
+        provided &&
+        lastConsumedQrToken &&
+        now - lastConsumedQrAt <= 25_000 &&
+        (!lastConsumedQrIp || lastConsumedQrIp === clientIp) &&
+        timingSafeStringEqual(provided, lastConsumedQrToken),
+      );
+      if (isFreshMatch || isGraceMatch) {
+        if (isFreshMatch) {
+          lastConsumedQrToken = qrToken;
+          lastConsumedQrIp = clientIp;
+          lastConsumedQrAt = now;
+          refreshQrToken();
+        }
         issueSessionCookie(request, response);
         saveSessionsToDisk();
         recordLanActivity({
           device: summarizeUserAgent(request.headers['user-agent']),
-          ip: String(request.socket?.remoteAddress || '').replace(/^::ffff:/, ''),
+          ip: clientIp,
           action: '扫码接入 LAN 本地服务器',
           detail: '免密认证成功',
         });
