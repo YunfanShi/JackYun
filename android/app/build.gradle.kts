@@ -11,8 +11,8 @@ android {
         applicationId = "top.jackyun.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 503
-        versionName = "0.5.3"
+        versionCode = 504
+        versionName = "0.5.4"
     }
 
     signingConfigs {

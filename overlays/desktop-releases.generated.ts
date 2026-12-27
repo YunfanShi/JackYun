@@ -34,11 +34,47 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.5.3";
+export const DESKTOP_CURRENT_VERSION = "0.5.4";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-27";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.4",
+    "date": "2026-12-27",
+    "channel": "stable",
+    "user": {
+      "title": "优化 Edexcel 考试看板铃声音量（默认适中 55% + 可调滑块）并移除语音播报",
+      "summary": "移除到点语音播报，将内置提示铃调为清晰但不刺耳的柔和三音（默认音量 55%），并在「铃声设置」新增 15%–100% 音量滑块，同时适配自定义上传音频。",
+      "categories": [
+        "Edexcel 考试看板",
+        "自定义铃声"
+      ],
+      "highlights": [
+        {
+          "label": "柔和清晰音量 + 滑块微调（无语音播报）",
+          "detail": "彻底移除语音播报；内置铃声与自定义音频默认 55% 适中音量，可在「铃声设置」自由调节并一键试听。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Remove TTS announcement and add moderate default volume slider (55%) to DesktopExamBoard",
+      "summary": "Removed speechSynthesis announcement from desktop-exam-board.tsx, softened built-in chime to sine triad at 55% default volume, and added 15-100% volume slider.",
+      "categories": [
+        "Exam Board"
+      ],
+      "changes": {
+        "added": [
+          "Ringtone volume slider (15%–100%, default 55%) in DesktopExamBoard"
+        ],
+        "changed": [
+          "Removed TTS voice announcement and softened built-in chime to pleasant moderate volume"
+        ],
+        "fixed": []
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.5.3",
     "date": "2026-12-27",

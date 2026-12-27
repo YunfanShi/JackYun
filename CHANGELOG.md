@@ -2,9 +2,21 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.3`
+- **Current Desktop Version**: `v0.5.4`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.4] - 2026-12-27
+
+### Remove TTS announcement and add moderate default volume slider (55%) to DesktopExamBoard
+
+Removed speechSynthesis announcement from desktop-exam-board.tsx, softened built-in chime to sine triad at 55% default volume, and added 15-100% volume slider.
+
+#### Added
+- Ringtone volume slider (15%–100%, default 55%) in DesktopExamBoard
+
+#### Changed
+- Removed TTS voice announcement and softened built-in chime to pleasant moderate volume
 
 ## [v0.5.3] - 2026-12-27
 
