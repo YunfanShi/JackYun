@@ -1694,8 +1694,10 @@
       } else if (d.action === 'rescan') {
         cueHudLastScannedReply = '';
         cueHudLastSyncedBatchSig = '';
-        const found = scanChatGptCueFeedback(true);
-        if (!found) {
+        const scanResult = scanChatGptCueFeedback(true);
+        if (scanResult === 'already-synced') {
+          setCueHudToast('已扫描最新 [[JY: ...]] 标签，当前所有评分均已同步 ✓');
+        } else if (!scanResult) {
           const sampleCode = cueHudState?.batchItems?.[0]?.code || 'B1-1';
           const sampleCode2 = cueHudState?.batchItems?.[1]?.code || 'B1-2';
           void quickSendInChatGpt(`请补发一行本批最终评分同步标签，严格使用字母档位（A=秒过/B=想起/C=模糊/D=忘了）和唯一编号格式：[[JY: ${sampleCode}=B, ${sampleCode2}=A]]`);
@@ -1962,29 +1964,35 @@
     };
 
     // Tier 1: explicit [[JY: ...]] protocol — supports A/B/C/D (preferred) & legacy 1-4: B5-1=A|M+1,2 or B5-2=C(错因)|M+1|M-2
-    const jyMatches = [...text.matchAll(/\[\[\s*JY\s*[:：]([^\]]+)\]\]/gi)];
+    const normalizedText = String(text || '')
+      .replace(/【【/g, '[[')
+      .replace(/】】/g, ']]')
+      .replace(/[–—−]/g, '-');
+    const jyMatches = [...normalizedText.matchAll(/\[\[\s*JY\s*[:：]([^\]]+)\]\]/gi)];
     const lastJy = jyMatches.at(-1);
     if (lastJy && lastJy[1]) {
-      const seg = lastJy[1];
+      const seg = lastJy[1].replace(/[*`]/g, '');
       // 1a. Match unique batch codes like B5-1=A|M+1,2,3 or S2-3=C(错因)|M+1|M-2
-      for (const m of seg.matchAll(/([BS]\d+-\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{2,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
+      for (const m of seg.matchAll(/([BS]\d+-\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
         const token = m[1].toUpperCase();
         const matched = batchItems.find((b) => String(b.code || '').toUpperCase() === token);
         if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '');
       }
       // 1b. If no unique batch code matched, allow legacy #1=A|M+1|M-2 format
       if (parsed.length === 0) {
-        for (const m of seg.matchAll(/#(\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{2,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
+        for (const m of seg.matchAll(/#(\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
           const slot = Number(m[1]);
           const matched = batchItems.find((b) => Number(b.slot) === slot);
           if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '');
         }
       }
       if (parsed.length > 0) {
-        return parsed.filter((p) => {
+        const changed = parsed.filter((p) => {
           const existing = batchItems.find((b) => b.cueId === p.cueId);
           return !existing || Number(existing.ratedGrade || 0) !== p.grade || Boolean(p.missedPoints?.length || p.hitPoints?.length);
         });
+        changed._hadExplicitJy = true;
+        return changed;
       }
     }
 
@@ -2014,14 +2022,18 @@
 
   function prettifySyncTagsInChatGpt() {
     if (host !== 'chatgpt.com') return;
-    const nodes = document.querySelectorAll('[data-message-author-role="assistant"] p, [data-message-author-role="assistant"] li');
+    const nodes = document.querySelectorAll(
+      '[data-message-author-role="assistant"] p, [data-message-author-role="assistant"] li, '
+      + '[data-turn-role="assistant"] p, [data-turn-role="assistant"] li, '
+      + 'article[data-turn="assistant"] p, article[data-turn="assistant"] li'
+    );
     for (const el of nodes) {
       if (el.dataset.jySyncBeautified === '1') continue;
       const txt = el.textContent || '';
-      if (!/\[\[\s*JY\s*:[^\]]+\]\]/i.test(txt)) continue;
+      if (!/\[\[\s*JY\s*[:：][^\]]+\]\]/i.test(txt)) continue;
       el.dataset.jySyncBeautified = '1';
       el.dataset.jyRawSyncText = txt;
-      const cleaned = txt.replace(/\[\[\s*JY\s*:[^\]]+\]\]/gi, '').trim();
+      const cleaned = txt.replace(/\[\[\s*JY\s*[:：][^\]]+\]\]/gi, '').trim();
       el.textContent = '';
       if (cleaned) {
         const span = document.createElement('span');
@@ -2042,15 +2054,43 @@
     }
   }
 
+  function findLatestNonUserJyTagInDom() {
+    const root = document.querySelector('main, [data-app-shell-main-pane]') || document.body;
+    if (!root) return '';
+    const candidates = [...root.querySelectorAll('p, li, code, pre, div[data-jy-raw-sync-text], span[data-jy-raw-sync-text]')];
+    let lastTag = '';
+    for (const el of candidates) {
+      if (el.closest('[data-message-author-role="user"], [data-turn-role="user"], article[data-turn="user"], #jackyun-chatgpt-cue-hud, #jackyun-ai-automation-overlay, form, [data-composer-body]')) {
+        continue;
+      }
+      const raw = el.getAttribute('data-jy-raw-sync-text') || el.textContent || '';
+      if (!/\[\[\s*JY\s*[:：][^\]]+\]\]/i.test(raw)) continue;
+      // Skip our own instruction prompt if echoed
+      if (raw.includes('严格使用字母档位') || raw.includes('唯一编号格式')) continue;
+      const matches = [...raw.matchAll(/\[\[\s*JY\s*[:：][^\]]+\]\]/gi)];
+      if (matches.length) lastTag = matches.at(-1)[0];
+    }
+    return lastTag;
+  }
+
   function latestChatGptAssistantTexts() {
-    // Query [data-message-author-role="assistant"] directly so split DOM blocks never hide [[JY: ...]]
-    const direct = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+    // Query all known assistant turn containers so ChatGPT DOM changes never hide [[JY: ...]]
+    const direct = dedupeNestedElements([
+      ...document.querySelectorAll(
+        '[data-message-author-role="assistant"], [data-turn-role="assistant"], article[data-turn="assistant"], [data-message-role="assistant"]'
+      ),
+    ]);
     const pool = direct.length ? direct : assistantResponses();
-    return pool.slice(-2).map((el) => {
+    const list = pool.slice(-4).map((el) => {
       const base = cleanElementText(el);
       const rawTags = [...el.querySelectorAll('[data-jy-raw-sync-text]')].map((n) => n.getAttribute('data-jy-raw-sync-text') || '').join('\n');
       return rawTags ? `${base}\n${rawTags}` : base;
     }).filter(Boolean);
+    const domJy = findLatestNonUserJyTagInDom();
+    if (domJy && !list.some((t) => t.includes(domJy))) {
+      list.push(domJy);
+    }
+    return list;
   }
 
   let lastSyncedActiveCodesSig = '';
@@ -2086,10 +2126,13 @@
   function scanChatGptCueFeedback(force = false) {
     if (host !== 'chatgpt.com' || !cueHudState?.active) return false;
     const texts = latestChatGptAssistantTexts();
-    const text = texts.at(-1) || '';
+    if (!texts.length) return false;
+    // Prefer the most recent assistant message that actually contains [[JY: ...]], otherwise the very latest message
+    const textWithJy = [...texts].reverse().find((t) => /\[\[\s*JY\s*[:：][^\]]+\]\]/i.test(t));
+    const text = textWithJy || texts.at(-1) || '';
     if (!text) return false;
     prettifySyncTagsInChatGpt();
-    syncActiveWaveCodesToDesktop(text);
+    syncActiveWaveCodesToDesktop(texts.at(-1) || text);
     if (!force && text === cueHudLastScannedReply) return false;
     cueHudLastScannedReply = text;
 
@@ -2121,6 +2164,7 @@
           return true;
         }
       }
+      if (parsed._hadExplicitJy) return 'already-synced';
       return false;
     }
 
