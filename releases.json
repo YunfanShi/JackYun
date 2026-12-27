@@ -1,10 +1,66 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.5.4",
+  "currentVersion": "0.5.5",
   "portalBaseVersion": "3.86.2",
   "updatedAt": "2026-12-27",
   "releases": [
+    {
+      "version": "0.5.5",
+      "date": "2026-12-27",
+      "channel": "stable",
+      "user": {
+        "title": "手机端全面流畅升级：彻底消除滚动卡顿、修复无响应与浮层遮挡并补齐核心功能",
+        "summary": "针对手机端（LAN 局域网移动版与 Android App）专项重构：移除重度全屏高斯模糊与滚动区 backdrop-filter 卡顿源、修复重复重连与 403 轮询风暴、隐藏遮挡底栏的桌面浮球、拍照前端自动压缩防卡死，并为手机端补齐任务管理、错题搜索/朗读/AI 讲解、AI Markdown+LaTeX 公式渲染、专注联动 Mac 与全部 16 大功能入口。",
+        "categories": [
+          "手机端体验",
+          "性能优化",
+          "Android"
+        ],
+        "highlights": [
+          {
+            "label": "60/120fps 手机端 GPU 流畅渲染",
+            "detail": "移除 /m 与登录页 blur(110px) 全屏高斯模糊，并在移动端关闭滚动卡片 backdrop-filter，显著降低掉帧与发烫；修复任务变化导致整页重复拉取数据的卡顿死循环。"
+          },
+          {
+            "label": "彻底修复按钮无响应与浮层遮挡",
+            "detail": "手机端隐藏遮挡底栏的右下角浮球，所有接口补齐超时保护与即时提示，拍照上传前自动等比压缩至 1600px，Android WebView 原生支持直接拉起相机拍照与相册双选。"
+          },
+          {
+            "label": "手机端核心功能完整补齐",
+            "detail": "新增任务删除/重要星标/刷新、错题关键词搜索/朗读/配图/一键 AI 讲解、AI 对话 Markdown+KaTeX 公式渲染与模型切换、专注同步 Mac 灵动岛、考场看板直达及全部 16 个模块网格。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Mobile & Android performance, responsiveness, and feature parity overhaul",
+        "summary": "Eliminated mobile blur(110px)/backdrop-filter scroll jank, fixed tasks.length effect teardown loop in mobile-app-page.tsx, hid desktop floating pills on <1024px, added client-side canvas image compression, Android WebView camera capture chooser, and full task/CUE/AI Markdown+KaTeX/module parity.",
+        "categories": [
+          "Mobile",
+          "Performance",
+          "Android"
+        ],
+        "changes": {
+          "added": [
+            "Task delete, priority toggle, manual refresh, and priority/duration quick-add in /m",
+            "CUE keyword search, TTS read-aloud, skip, image display, and 1-tap AI explanation in /m",
+            "DesktopMarkdownRenderer (Markdown + KaTeX), model switcher, stop/clear/copy in /m AI tab",
+            "Mac Focus sync, Edexcel Exam Board shortcut, 16-module app grid, and theme switcher in /m",
+            "Native camera capture intent + FileProvider chooser in Android MainActivity.kt onShowFileChooser"
+          ],
+          "changed": [
+            "Replaced blur(110px) backdrops with zero-blur GPU radial gradients and disabled mobile scroll-card backdrop-filter",
+            "Compressed camera/album uploads via canvas (max 1600px JPEG 0.82) with 20s timeout in /m and mobile dock",
+            "Hid desktop AI Quick-Ask and LAN floating pills below 1024px and skipped 403 polling on remote LAN origins"
+          ],
+          "fixed": [
+            "Fixed infinite/double-fetch loop in mobile-app-page.tsx caused by tasks.length dependency in loadTodayData",
+            "Fixed unresponsive quick-task, trash-restore, and music control buttons lacking timeout/error handling"
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.5.4",
       "date": "2026-12-27",

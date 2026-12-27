@@ -68,8 +68,7 @@ export default function DesktopPluginHost() {
 
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
-    void loadPlugins();
-    // On remote LAN browsers, show a clean waiting-for-data indicator while hydrating Mac SQLite + live timetable,
+    // On remote LAN browsers, skip local-only /packages (403), hydrate Mac SQLite + live timetable,
     // and auto-flush any queued offline mutations when connectivity returns.
     if (isRemoteLanOrigin()) {
       const pid = jyProgress.start({ title: '正在从 Mac 同步课表与错题…', percent: 40 });
@@ -90,13 +89,14 @@ export default function DesktopPluginHost() {
         window.removeEventListener('focus', onOnline);
       };
     }
+    void loadPlugins();
     return undefined;
   }, [loadPlugins]);
 
   // Silent automatic update check on app launch (once per session, respects user toggle)
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isRemoteLanOrigin()) return;
     try {
       if (window.localStorage.getItem('jackyun_auto_check_updates_v1') === '0') return;
       if (window.sessionStorage.getItem('jackyun_startup_update_checked_v1') === '1') return;

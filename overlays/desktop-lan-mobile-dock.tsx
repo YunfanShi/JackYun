@@ -24,7 +24,9 @@ const PRIMARY_TABS = [
 ];
 
 const HUB_SHORTCUTS = [
+  { href: '/m', icon: 'smartphone', zh: '手机极速版', en: 'Mobile' },
   { href: '/review', icon: 'style', zh: '错题复习', en: 'CUE' },
+  { href: '/practice-timer?mode=exam-board', icon: 'hourglass_bottom', zh: '考场看板', en: 'Exam Board' },
   { href: '/music', icon: 'music_note', zh: '音乐工作室', en: 'Music' },
   { href: '/focus', icon: 'shield', zh: '专注守护', en: 'Focus' },
   { href: '/notes', icon: 'description', zh: '学习笔记', en: 'Notes' },
@@ -427,16 +429,38 @@ export default function DesktopLanMobileDock() {
         percent: 35,
       });
       try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
+        const rawUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
           reader.onerror = () => reject(new Error('读取图片失败'));
           reader.readAsDataURL(file);
         });
+        let dataUrl = rawUrl;
+        if (file.type.startsWith('image/') && file.size >= 450_000) {
+          try {
+            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => reject(new Error('解码图片失败'));
+              el.src = rawUrl;
+            });
+            const ratio = Math.min(1, 1600 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * ratio));
+            canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * ratio));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            }
+          } catch {}
+        }
         jyProgress.update(pid, { percent: 72 });
         const promptText =
           captureNote.trim() ||
           `${captureSubject.trim() ? `[${captureSubject.trim()}] ` : ''}手机/平板快拍错题 · ${file.name}`;
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 20_000);
         const res = await fetch('/__desktop/v1/companion/capture', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -448,7 +472,9 @@ export default function DesktopLanMobileDock() {
             imageDataUrl: dataUrl,
             capturedAt: new Date().toISOString(),
           }),
+          signal: ctrl.signal,
         });
+        window.clearTimeout(timer);
         if (!res.ok) {
           // Fallback: save directly as a CUE card via SQL API if companion capture requires token
           const sqlRes = await fetch('/__desktop/v1/sql', {
@@ -538,26 +564,26 @@ export default function DesktopLanMobileDock() {
 
   return createPortal(
     <>
-      {/* Hidden native camera / photo inputs */}
+      {/* Visually-hidden (sr-only) native camera / photo inputs for reliable iOS & Android triggering */}
       <input
         ref={cameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
-        className="hidden"
+        className="sr-only"
         onChange={(e) => void handlePhotoFile(e.target.files?.[0] || null)}
       />
       <input
         ref={galleryInputRef}
         type="file"
         accept="image/*"
-        className="hidden"
+        className="sr-only"
         onChange={(e) => void handlePhotoFile(e.target.files?.[0] || null)}
       />
       <input
         ref={macFileInputRef}
         type="file"
-        className="hidden"
+        className="sr-only"
         onChange={(e) => void handleLanFileTransfer(e.target.files?.[0] || null)}
       />
       <input
@@ -565,7 +591,7 @@ export default function DesktopLanMobileDock() {
         type="file"
         accept="image/*"
         capture="environment"
-        className="hidden"
+        className="sr-only"
         onChange={(e) => void handleScannerContinuityPhoto(e.target.files?.[0] || null)}
       />
 
@@ -897,7 +923,7 @@ export default function DesktopLanMobileDock() {
           bottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
           backgroundColor: 'color-mix(in srgb, var(--card-elevated, var(--card)) 88%, transparent)',
         }}
-        className="fixed left-1/2 z-[9990] flex w-[min(94vw,480px)] -translate-x-1/2 items-center justify-between gap-1 rounded-[26px] border border-[var(--card-border)] px-2 py-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl"
+        className="fixed left-1/2 z-[9990] flex w-[min(94vw,480px)] -translate-x-1/2 items-center justify-between gap-1 rounded-[26px] border border-[var(--card-border)] px-2 py-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-md"
       >
         {PRIMARY_TABS.map((tab) => {
           const active = pathname === tab.href || (tab.href !== '/dashboard' && pathname.startsWith(tab.href));

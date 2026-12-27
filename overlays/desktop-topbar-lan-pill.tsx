@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { jyProgress, jyToast } from '@/components/ui/desktop-global-feedback';
+import { isRemoteLanOrigin } from '@/lib/desktop-lan-sync-engine';
 
 interface LanActivityItem {
   id: string;
@@ -65,12 +66,16 @@ export default function DesktopQuickLanPill() {
 
   useEffect(() => {
     setMounted(true);
+    if (isRemoteLanOrigin() || remoteBlocked) {
+      setRemoteBlocked(true);
+      return;
+    }
     void fetchStatus();
     const timer = window.setInterval(() => {
-      if (!document.hidden) void fetchStatus();
+      if (!document.hidden && !remoteBlocked) void fetchStatus();
     }, status?.running ? 3000 : 12_000);
     return () => window.clearInterval(timer);
-  }, [fetchStatus, status?.running]);
+  }, [fetchStatus, status?.running, remoteBlocked]);
 
   useEffect(() => {
     if (!open) return;
@@ -376,7 +381,7 @@ export default function DesktopQuickLanPill() {
           backdropFilter: 'blur(32px) saturate(180%)',
           WebkitBackdropFilter: 'blur(32px) saturate(180%)',
         }}
-        className="fixed bottom-5 right-[136px] z-[209] flex h-11 items-center gap-1.5 rounded-full border border-[var(--card-border-hover)] px-3.5 text-xs font-semibold text-[var(--foreground)] shadow-[0_14px_38px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.16)]"
+        className="fixed bottom-5 right-[136px] z-[209] hidden h-11 items-center gap-1.5 rounded-full border border-[var(--card-border-hover)] px-3.5 text-xs font-semibold text-[var(--foreground)] shadow-[0_14px_38px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.16)] lg:flex"
       >
         <span className={`h-2 w-2 rounded-full ${running ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-[var(--muted-foreground)]/45'}`} />
         <span>LAN</span>

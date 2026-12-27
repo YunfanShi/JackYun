@@ -366,10 +366,19 @@ html[data-jy-platform="android"] [data-portal-main] {
 }
 
 html[data-jy-platform="android"] [data-portal-main] :is(section, aside).bg-\[var\(--card\)\] {
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: var(--card-elevated) !important;
   content-visibility: auto;
-  contain-intrinsic-size: auto 280px;
+  contain-intrinsic-size: auto 240px;
+}
+
+html[data-jy-platform="android"] [data-portal-shell] aside#portal-navigation,
+html[data-jy-platform="android"] [data-portal-shell] :is([role="dialog"], [aria-modal="true"]),
+html[data-jy-platform="android"] [data-portal-content] > header,
+html[data-jy-platform="android"] .portal-mobile-nav {
+  backdrop-filter: blur(12px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(140%) !important;
 }
 
 html[data-jy-device="tablet"] [data-portal-main] {
@@ -387,9 +396,6 @@ html[data-jy-lan-client="1"] a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .jy-portal-fluid-orb {
-    filter: blur(80px);
-  }
   [data-portal-main] button:active:not(:disabled) {
     transform: none !important;
   }

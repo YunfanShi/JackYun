@@ -2832,24 +2832,26 @@ export default function DesktopAiEverywhere({
       {/* Draggable In-Page Floating AI Widget */}
       {widgetVisible && widgetPanel}
 
-      {/* Sleek Obsidian Glass Bottom-Right Floating Launcher */}
-      <button
-        type="button"
-        onClick={openWidgetWithCurrentPage}
-        aria-label={isEn ? 'Open Quick AI (⌘J)' : '打开 AI 悬浮快问 (⌘J)'}
-        title={isEn ? 'Quick AI (⌘J) · Select any text to ask immediately' : 'AI 悬浮快问 (⌘J) · 划选任意文字也能直接呼出'}
-        style={{
-          backgroundColor: 'color-mix(in srgb, var(--card) 78%, transparent)',
-          backdropFilter: 'blur(32px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(32px) saturate(180%)',
-        }}
-        className="fixed bottom-5 right-5 z-[210] flex h-11 items-center gap-2 rounded-full border border-[var(--card-border-hover)] px-4 text-xs font-semibold text-[var(--foreground)] shadow-[0_14px_38px_rgba(0,0,0,0.36),inset_0_1px_0_rgba(255,255,255,0.18)]"
-      >
-        <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--foreground)] text-[var(--background)]">
-          <span className="material-icons-round text-[13px]">auto_awesome</span>
-        </span>
-        <span>{open ? (isEn ? 'Hide AI' : '收起快问') : (isEn ? 'Quick AI' : 'AI 快问')}</span>
-      </button>
+      {/* Sleek Obsidian Glass Bottom-Right Floating Launcher (Desktop >=1024px only; never blocks mobile dock or /m) */}
+      {!pathname.startsWith('/m') && (
+        <button
+          type="button"
+          onClick={openWidgetWithCurrentPage}
+          aria-label={isEn ? 'Open Quick AI (⌘J)' : '打开 AI 悬浮快问 (⌘J)'}
+          title={isEn ? 'Quick AI (⌘J) · Select any text to ask immediately' : 'AI 悬浮快问 (⌘J) · 划选任意文字也能直接呼出'}
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--card) 78%, transparent)',
+            backdropFilter: 'blur(32px) saturate(180%)',
+            WebkitBackdropFilter: 'blur(32px) saturate(180%)',
+          }}
+          className="fixed bottom-5 right-5 z-[210] hidden h-11 items-center gap-2 rounded-full border border-[var(--card-border-hover)] px-4 text-xs font-semibold text-[var(--foreground)] shadow-[0_14px_38px_rgba(0,0,0,0.36),inset_0_1px_0_rgba(255,255,255,0.18)] lg:flex"
+        >
+          <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--foreground)] text-[var(--background)]">
+            <span className="material-icons-round text-[13px]">auto_awesome</span>
+          </span>
+          <span>{open ? (isEn ? 'Hide AI' : '收起快问') : (isEn ? 'Quick AI' : 'AI 快问')}</span>
+        </button>
+      )}
     </>, document.body
   );
 }

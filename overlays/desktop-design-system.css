@@ -1418,17 +1418,40 @@ html[data-reduced-motion="true"] .jy-ai-quick-panel {
     -webkit-overflow-scrolling: touch;
   }
 
-  /* Elevate floating AI Quick-Ask pill above the floating bottom dock */
-  button[aria-label*="AI 快问"],
-  button[aria-label*="AI Quick"] {
-    bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
-    right: 14px !important;
-  }
-
   /* Full-width bottom-sheet feel for dialogs on phone */
   [data-portal-shell] :is([role="dialog"], [aria-modal="true"]) {
     max-width: calc(100vw - 16px) !important;
     max-height: 88dvh !important;
+  }
+}
+
+/* Mobile & Touch GPU Fast-Path (60/120fps scrolling on iOS Safari, Android WebView & LAN Mobile) */
+@media (max-width: 1023px), (pointer: coarse) {
+  html, body {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button, a, [role="button"], input, select, textarea {
+    touch-action: manipulation;
+  }
+
+  /* Avoid expensive per-scroll backdrop-filter compositing on dozens of scrolling cards */
+  [data-portal-main] :is(section, aside).bg-\[var\(--card\)\] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: var(--card-elevated) !important;
+  }
+
+  /* Keep lightweight frosted blur only on fixed chrome (sidebar / dialogs) */
+  [data-portal-shell] aside#portal-navigation,
+  [data-portal-shell] :is([role="dialog"], [aria-modal="true"]) {
+    backdrop-filter: blur(14px) saturate(140%) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(140%) !important;
+  }
+
+  /* Disable hover-only lift transitions on coarse touch pointers so taps feel instant */
+  [data-portal-main] :is(a.rounded-2xl, a.rounded-3xl, button.rounded-2xl, button.rounded-3xl, .jy-product-card):hover:not(:disabled) {
+    transform: none;
   }
 }
 

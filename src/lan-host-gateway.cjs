@@ -162,13 +162,13 @@ function renderLanLoginPage({ hostName, errorMsg = '' }) {
     background: #09090d; color: #f5f5f7; overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif;
   }
-  .orb { position: fixed; border-radius: 9999px; filter: blur(110px); pointer-events: none; }
-  .orb1 { width: 420px; height: 420px; left: -90px; top: -90px; background: #3730a3; opacity: .55; }
-  .orb2 { width: 440px; height: 440px; right: -100px; bottom: -100px; background: #581c87; opacity: .48; }
+  .orb { position: fixed; border-radius: 9999px; pointer-events: none; transform: translateZ(0); }
+  .orb1 { width: 520px; height: 520px; left: -160px; top: -160px; background: radial-gradient(circle, rgba(55,48,163,0.48) 0%, rgba(55,48,163,0.12) 45%, transparent 72%); }
+  .orb2 { width: 540px; height: 540px; right: -170px; bottom: -170px; background: radial-gradient(circle, rgba(88,28,135,0.42) 0%, rgba(88,28,135,0.10) 45%, transparent 72%); }
   .card {
     position: relative; z-index: 1; width: min(390px, 90vw); padding: 30px 26px;
-    border-radius: 26px; background: rgba(255,255,255,0.055);
-    backdrop-filter: blur(42px) saturate(170%); -webkit-backdrop-filter: blur(42px) saturate(170%);
+    border-radius: 26px; background: rgba(20,22,32,0.88);
+    backdrop-filter: blur(16px) saturate(145%); -webkit-backdrop-filter: blur(16px) saturate(145%);
     border: 1px solid rgba(255,255,255,0.12);
     box-shadow: 0 28px 80px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.1);
   }

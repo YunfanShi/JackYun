@@ -2,9 +2,31 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.4`
+- **Current Desktop Version**: `v0.5.5`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.5] - 2026-12-27
+
+### Mobile & Android performance, responsiveness, and feature parity overhaul
+
+Eliminated mobile blur(110px)/backdrop-filter scroll jank, fixed tasks.length effect teardown loop in mobile-app-page.tsx, hid desktop floating pills on <1024px, added client-side canvas image compression, Android WebView camera capture chooser, and full task/CUE/AI Markdown+KaTeX/module parity.
+
+#### Added
+- Task delete, priority toggle, manual refresh, and priority/duration quick-add in /m
+- CUE keyword search, TTS read-aloud, skip, image display, and 1-tap AI explanation in /m
+- DesktopMarkdownRenderer (Markdown + KaTeX), model switcher, stop/clear/copy in /m AI tab
+- Mac Focus sync, Edexcel Exam Board shortcut, 16-module app grid, and theme switcher in /m
+- Native camera capture intent + FileProvider chooser in Android MainActivity.kt onShowFileChooser
+
+#### Changed
+- Replaced blur(110px) backdrops with zero-blur GPU radial gradients and disabled mobile scroll-card backdrop-filter
+- Compressed camera/album uploads via canvas (max 1600px JPEG 0.82) with 20s timeout in /m and mobile dock
+- Hid desktop AI Quick-Ask and LAN floating pills below 1024px and skipped 403 polling on remote LAN origins
+
+#### Fixed
+- Fixed infinite/double-fetch loop in mobile-app-page.tsx caused by tasks.length dependency in loadTodayData
+- Fixed unresponsive quick-task, trash-restore, and music control buttons lacking timeout/error handling
 
 ## [v0.5.4] - 2026-12-27
 

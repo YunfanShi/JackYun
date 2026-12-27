@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private var customVideoCallback: WebChromeClient.CustomViewCallback? = null
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraUri: Uri? = null
     private var lastBackPressedMs: Long = 0L
     private var keepAwakeEnabled: Boolean = false
     private var splashDismissed: Boolean = false
@@ -184,11 +185,13 @@ class MainActivity : AppCompatActivity() {
                     Array(count) { i -> data.clipData!!.getItemAt(i).uri }
                 }
                 data?.data != null -> arrayOf(data.data!!)
+                pendingCameraUri != null -> arrayOf(pendingCameraUri!!)
                 else -> null
             }
         } else {
             null
         }
+        pendingCameraUri = null
         callback.onReceiveValue(uris)
         filePathCallback = null
     }
@@ -828,15 +831,45 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
+                pendingCameraUri = null
                 return try {
-                    val intent = fileChooserParams.createIntent().apply {
+                    val acceptsImage = fileChooserParams.acceptTypes.any { it.contains("image", ignoreCase = true) }
+                    val wantsCapture = fileChooserParams.isCaptureEnabled
+                    val contentIntent = fileChooserParams.createIntent().apply {
                         if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
                             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                         }
                     }
-                    filePickerLauncher.launch(intent)
+
+                    var cameraIntent: Intent? = null
+                    if (acceptsImage || wantsCapture) {
+                        val photoDir = File(cacheDir, "camera_captures").apply { mkdirs() }
+                        val photoFile = File(photoDir, "jy_${System.currentTimeMillis()}.jpg")
+                        val photoUri = FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "${BuildConfig.APPLICATION_ID}.fileprovider",
+                            photoFile
+                        )
+                        pendingCameraUri = photoUri
+                        cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    }
+
+                    if (wantsCapture && cameraIntent != null) {
+                        filePickerLauncher.launch(cameraIntent)
+                    } else if (cameraIntent != null) {
+                        val chooser = Intent.createChooser(contentIntent, "选择文件或拍照").apply {
+                            putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
+                        }
+                        filePickerLauncher.launch(chooser)
+                    } else {
+                        filePickerLauncher.launch(contentIntent)
+                    }
                     true
                 } catch (_: Exception) {
+                    pendingCameraUri = null
                     this@MainActivity.filePathCallback = null
                     false
                 }
