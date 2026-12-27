@@ -2,9 +2,23 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.7`
+- **Current Desktop Version**: `v0.5.8`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-27
+
+## [v0.5.8] - 2026-12-27
+
+### Add AI incremental CUE batch deletion (deletions[]) with warning UI and mandatory 2-step confirmation
+
+Extended cue-exchange.ts to parse/match deletions[] (allowing cues: []) and updated aiPrompt; upgraded desktop-cue-exchange-dialog.tsx with crimson warning section, review-count badges, per-card toggle, and 2-step batch confirmation alertdialog; wired onDeleteCues in schedule-control.tsx.
+
+#### Added
+- CueExchangeDeletion / matchCueExchangeDeletions in cue-exchange.ts supporting deletions[] and deleteIds[]
+- Crimson AI batch-deletion warning section and mandatory 2-step confirmation modal in desktop-cue-exchange-dialog.tsx
+- onDeleteCues batch deletion callback in schedule-control.tsx
+
+#### Changed
+- Updated cueExchangePrompt to document deletions[] protocol and allowed empty cues[] for pure deletion bundles
 
 ## [v0.5.7] - 2026-12-27
 

@@ -34,11 +34,57 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.5.7";
+export const DESKTOP_CURRENT_VERSION = "0.5.8";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-27";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.5.8",
+    "date": "2026-12-27",
+    "channel": "stable",
+    "user": {
+      "title": "CUE AI 增量交换支持批量删除（红色警告 + 二次确认）并升级防题海膨胀提示词",
+      "summary": "AI 增量交换协议（jackyun-cue-exchange）现已支持顶层 deletions 数组（允许纯删除批次 cues: []）；导入弹窗高亮展示删除理由与复习次数并强制弹出批量二次确认。同时重写 AI 增量提示词，明确 CUE 只存精简知识点/通用方法（严禁把完整计算题与换数变式新建为 CUE、合并优先于拆卡）。",
+      "categories": [
+        "CUE 管理",
+        "AI 增量交换"
+      ],
+      "highlights": [
+        {
+          "label": "AI 增量协议新增 deletions 字段（支持纯删除批次）",
+          "detail": "导出的 AI 增量提示词自动告知 AI 使用 deletions: [{ id, reason }] 提出删卡建议，导入时支持多文件合并与按本地 ID / 外部 ID 精准匹配。"
+        },
+        {
+          "label": "醒目红色警告 + 高频老卡提醒 + 批量二次确认",
+          "detail": "预览弹窗单独高亮「AI 建议批量删除」区块，标出每张卡的复习次数与删除理由，高频已练卡额外标黄提醒；提交前必须经过独立的红色二次确认清单弹窗才真正执行删除。"
+        },
+        {
+          "label": "防题海膨胀提示词：CUE 只存知识点与通用方法，不塞整题",
+          "detail": "明确禁止把完整计算题/换数变式新建为 CUE（具体算式进 examples 或 PQ），要求同知识点合并优先于拆卡、长题干提炼简短问句并保留英文学科术语。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Add AI incremental CUE batch deletion (deletions[]) with warning UI and mandatory 2-step confirmation",
+      "summary": "Extended cue-exchange.ts to parse/match deletions[] (allowing cues: []) and updated aiPrompt; upgraded desktop-cue-exchange-dialog.tsx with crimson warning section, review-count badges, per-card toggle, and 2-step batch confirmation alertdialog; wired onDeleteCues in schedule-control.tsx.",
+      "categories": [
+        "CUE Exchange"
+      ],
+      "changes": {
+        "added": [
+          "CueExchangeDeletion / matchCueExchangeDeletions in cue-exchange.ts supporting deletions[] and deleteIds[]",
+          "Crimson AI batch-deletion warning section and mandatory 2-step confirmation modal in desktop-cue-exchange-dialog.tsx",
+          "onDeleteCues batch deletion callback in schedule-control.tsx"
+        ],
+        "changed": [
+          "Updated cueExchangePrompt to document deletions[] protocol and allowed empty cues[] for pure deletion bundles"
+        ],
+        "fixed": []
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.5.7",
     "date": "2026-12-27",
