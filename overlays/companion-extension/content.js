@@ -1505,7 +1505,8 @@
 
   function commitBatchSyncDraft() {
     if (!cueHudBatchDraft) return;
-    const valid = cueHudBatchDraft.items
+    const draftItems = Array.isArray(cueHudBatchDraft.items) ? [...cueHudBatchDraft.items] : [];
+    const valid = draftItems
       .filter((it) => it.grade >= 1 && it.grade <= 4)
       .map((it) => ({
         cueId: it.cueId,
@@ -1545,7 +1546,7 @@
     const GRADE_NAMES = { 1: '忘了', 2: '模糊', 3: '想起', 4: '秒过' };
     cueHudLastSyncedSummary = {
       count: valid.length,
-      items: items.filter((it) => it.grade >= 1 && it.grade <= 4).map((it) => ({
+      items: draftItems.filter((it) => it.grade >= 1 && it.grade <= 4).map((it) => ({
         code: it.code || `#${it.slot}`,
         grade: it.grade,
         label: GRADE_NAMES[it.grade] || '',
@@ -1698,6 +1699,10 @@
               ...cueHudState,
               batchItems: cueHudState.batchItems.map((b) => (b.cueId === d.cueId ? { ...b, ratedGrade: nextGrade } : b)),
             };
+            // Keep any active draft in sync so clicking a card never conflicts with pending draft grades
+            if (cueHudBatchDraft && Array.isArray(cueHudBatchDraft.items)) {
+              cueHudBatchDraft.items = cueHudBatchDraft.items.map((it) => (it.cueId === d.cueId ? { ...it, grade: nextGrade } : it));
+            }
             renderBatchHud();
             const ratingPayload = [{ cueId: d.cueId, grade: nextGrade, status: nextStatus }];
             if (cueHudState.isStandalone) {
@@ -1717,9 +1722,15 @@
           renderBatchHud();
         }
       } else if (d.action === 'next-batch') {
-        // Auto-commit any unclicked pending ratings BEFORE switching to the next batch so nothing is ever lost!
-        if (cueHudBatchDraft && cueHudBatchDraft.items?.length) commitBatchSyncDraft();
-        sendCueHudCommand({ type: 'request-next-batch', aiStyle: cueHudState?.aiStyle || 'feynman' }, '正在请求下一批 CUE…', true);
+        // Auto-commit any unclicked pending ratings FIRST and give Desktop 350ms to persist them
+        // BEFORE requesting the next batch so Desktop never re-picks the just-finished cards!
+        const hadDraft = Boolean(cueHudBatchDraft && cueHudBatchDraft.items?.length);
+        if (hadDraft) commitBatchSyncDraft();
+        const fireNext = () => {
+          sendCueHudCommand({ type: 'request-next-batch', aiStyle: cueHudState?.aiStyle || 'feynman' }, '正在请求下一批全新 CUE…', true);
+        };
+        if (hadDraft) window.setTimeout(fireNext, 350);
+        else fireNext();
       } else if (d.action === 'continue') {
         if (cueHudBatchDraft && cueHudBatchDraft.items?.length) commitBatchSyncDraft();
         const unrated = Array.isArray(cueHudState?.batchItems)
@@ -2056,7 +2067,11 @@
     const jyMatches = [...normalizedText.matchAll(/\[\[\s*JY\s*[:：]([^\]]+)\]\]/gi)];
     const lastJy = jyMatches.at(-1);
     if (lastJy && lastJy[1]) {
-      const seg = lastJy[1].replace(/[*`]/g, '');
+      // Collapse line-breaks inside [[JY: ...]] (e.g. "B3-\n12=A" -> "B3-12=A") so wrapped codes never fail to match
+      const seg = lastJy[1]
+        .replace(/[*`]/g, '')
+        .replace(/\r?\n/g, ' ')
+        .replace(/([BS]\d+)\s*-\s*(\d+)/gi, '$1-$2');
       // 1a. Match unique batch codes like B5-1=A|M+1,2,3 or S2-3=C(错因)|M+1|M-2
       for (const m of seg.matchAll(/([BS]\d+-\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
         const token = m[1].toUpperCase();
@@ -2311,33 +2326,48 @@
           renderBatchHud();
         }
       }
-      const parsed = parseBatchRatingsFromText(text, cueHudState.batchItems);
-      if (parsed.length > 0) {
-        const sig = `${text.length}:${parsed.map((p) => `${p.cueId}=${p.grade}`).join(',')}`;
-        if (force || (sig !== cueHudLastSyncedBatchSig && (!cueHudBatchDraft || cueHudBatchDraft.sig !== sig))) {
-          // NEVER drop a previous unclicked draft when a new grading message arrives — auto-commit the old draft first!
-          if (cueHudBatchDraft && cueHudBatchDraft.items?.length && cueHudBatchDraft.sig !== sig) {
-            const newCueIds = new Set(parsed.map((p) => p.cueId));
-            const carryOver = cueHudBatchDraft.items.filter((old) => !newCueIds.has(old.cueId));
-            if (carryOver.length > 0) {
-              cueHudBatchDraft = { ...cueHudBatchDraft, items: carryOver };
-              commitBatchSyncDraft();
-            } else {
-              clearBatchSyncDraft();
+      // Scan ALL recent assistant messages in chronological order so Wave 1 + Wave 2 + Wave 3 grades
+      // are NEVER lost when a new wave arrives; later messages override earlier grades for the same cueId.
+      const mergedMap = new Map();
+      let hadAnyExplicitJy = false;
+      for (const msgText of texts) {
+        const one = parseBatchRatingsFromText(msgText, cueHudState.batchItems);
+        if (one._hadExplicitJy) hadAnyExplicitJy = true;
+        for (const entry of one) {
+          mergedMap.set(entry.cueId, entry);
+        }
+      }
+      // Also preserve any unclicked pending draft items that are not overwritten by newer grades
+      if (cueHudBatchDraft && Array.isArray(cueHudBatchDraft.items)) {
+        for (const oldEntry of cueHudBatchDraft.items) {
+          if (!mergedMap.has(oldEntry.cueId)) {
+            const existing = cueHudState.batchItems.find((b) => b.cueId === oldEntry.cueId);
+            if (!existing || Number(existing.ratedGrade || 0) !== oldEntry.grade) {
+              mergedMap.set(oldEntry.cueId, oldEntry);
             }
           }
+        }
+      }
+      const parsed = Array.from(mergedMap.values()).sort((a, b) => Number(a.slot) - Number(b.slot));
+      if (parsed.length > 0) {
+        // Dedupe strictly by actual grade/marking-point content (NEVER by text.length, which changes every second while streaming!)
+        const sig = parsed
+          .map((p) => `${p.cueId}=${p.grade}:${(p.hitPoints || []).join('.')}:${(p.missedPoints || []).join('.')}`)
+          .sort()
+          .join(',');
+        if (force || (sig !== cueHudLastSyncedBatchSig && (!cueHudBatchDraft || cueHudBatchDraft.sig !== sig))) {
           cueHudBatchDraft = {
             sig,
             items: parsed,
-            countdown: cueHudSyncDelaySec,
-            paused: cueHudSyncDelaySec === 0,
+            countdown: 0,
+            paused: false,
           };
-          renderBatchHud();
-          startBatchCountdownTimer();
+          // Auto-commit straight to JackYun silently — user can click any card in the list anytime to override its grade
+          commitBatchSyncDraft();
           return true;
         }
       }
-      if (parsed._hadExplicitJy) return 'already-synced';
+      if (hadAnyExplicitJy) return 'already-synced';
       return false;
     }
 
@@ -2377,9 +2407,43 @@
 
   function showChatGptCueHud(meta, toast) {
     if (host !== 'chatgpt.com' || !meta?.active) return;
-    const changedCard = Boolean(cueHudState && (cueHudState.cueId !== meta.cueId || cueHudState.sessionMode !== meta.sessionMode));
+    const prevState = cueHudState;
+    const isIncomingBatch = meta.sessionMode === 'ai-batch' && Array.isArray(meta.batchItems) && meta.batchItems.length > 0;
+    const isSameBatch = Boolean(
+      isIncomingBatch
+      && prevState?.sessionMode === 'ai-batch'
+      && Array.isArray(prevState.batchItems)
+      && prevState.batchItems.length === meta.batchItems.length
+      && prevState.batchItems.every((it, idx) => it.cueId === meta.batchItems[idx]?.cueId),
+    );
+    // CRITICAL: In ai-batch mode, MERGE local ratedGrade/hitPoints/missedPoints instead of letting
+    // Desktop poll responses wipe out local grades or destroy an active pending score draft!
+    let nextState = meta;
+    if (isSameBatch) {
+      const prevMap = new Map(prevState.batchItems.map((b) => [b.cueId, b]));
+      nextState = {
+        ...meta,
+        batchItems: meta.batchItems.map((incoming) => {
+          const prev = prevMap.get(incoming.cueId);
+          if (!prev) return incoming;
+          const hasIncomingGrade = incoming.ratedGrade >= 1 && incoming.ratedGrade <= 4;
+          const hasPrevGrade = prev.ratedGrade >= 1 && prev.ratedGrade <= 4;
+          return {
+            ...incoming,
+            ratedGrade: hasIncomingGrade ? incoming.ratedGrade : (hasPrevGrade ? prev.ratedGrade : incoming.ratedGrade),
+            hitPoints: Array.isArray(incoming.hitPoints) && incoming.hitPoints.length ? incoming.hitPoints : prev.hitPoints,
+            missedPoints: Array.isArray(incoming.missedPoints) && incoming.missedPoints.length ? incoming.missedPoints : prev.missedPoints,
+          };
+        }),
+      };
+    }
+    const changedCard = Boolean(
+      prevState
+      && !isSameBatch
+      && (prevState.cueId !== meta.cueId || prevState.sessionMode !== meta.sessionMode),
+    );
     cueHudDismissed = false;
-    cueHudState = meta;
+    cueHudState = nextState;
     ensureChatGptCueHud();
     if (!cueHudShadow) return;
     if (changedCard) {
@@ -2426,7 +2490,8 @@
                 : '';
               showChatGptCueHud(meta, syncToast);
             }
-          } else if (meta && !meta.active && cueHudHost) {
+          } else if (meta && !meta.active && cueHudHost && !cueHudState?.isStandalone) {
+            // Do NOT destroy an active standalone ChatGPT session when Desktop Schedule isn't open!
             cueHudHost.remove();
             cueHudHost = null;
             cueHudShadow = null;

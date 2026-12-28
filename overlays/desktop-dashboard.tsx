@@ -149,6 +149,29 @@ export default function DesktopDashboardPage() {
   const [alertFeedback, setAlertFeedback] = useState('');
   const [prompt, setPrompt] = useState('');
   const [focusBusy, setFocusBusy] = useState(false);
+  const [studyHandoff, setStudyHandoff] = useState<{ opId: string; kind: 'note' | 'cue'; targetId: string; label: string; source: string; updatedAt: string } | null>(null);
+  const [dismissedHandoff, setDismissedHandoff] = useState('');
+  useEffect(() => {
+    let disposed = false;
+    try { setDismissedHandoff(localStorage.getItem('jy-dismissed-study-handoff') || ''); } catch {}
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch('/__desktop/v1/offline-pack?section=handoff', { cache: 'no-store' });
+        if (!res.ok) return;
+        const j = await res.json();
+        if (!disposed) setStudyHandoff(j?.handoff || null);
+      } catch {}
+    };
+    void refresh();
+    const interval = window.setInterval(refresh, 20000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { disposed = true; window.clearInterval(interval); document.removeEventListener('visibilitychange', refresh); };
+  }, []);
+  const dismissStudyHandoff = (id: string) => {
+    setDismissedHandoff(id);
+    try { localStorage.setItem('jy-dismissed-study-handoff', id); } catch {}
+  };
 
   const loadDesktopData = useCallback(async () => {
     try {
@@ -408,6 +431,20 @@ export default function DesktopDashboardPage() {
   return (
     <div className="page-enter mx-auto max-w-[1440px] space-y-6 pb-12">
       <DesktopDailyBrief />
+      {studyHandoff?.source === 'mobile' && ['note', 'cue'].includes(studyHandoff.kind) && dismissedHandoff !== studyHandoff.opId && (
+        <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-4" aria-label={isEn ? 'Study handoff' : '学习接力'}>
+          <span className="material-icons-round text-xl text-[var(--muted-foreground)]">devices</span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-[var(--muted-foreground)]">{isEn ? 'Continue from Android' : '来自 Android 的学习接力'}</div>
+            <div className="break-words text-sm font-semibold text-[var(--foreground)]">{studyHandoff.label}</div>
+          </div>
+          <Link onClick={() => dismissStudyHandoff(studyHandoff.opId)} className="rounded-lg bg-[var(--foreground)] px-4 py-2 text-sm font-medium text-[var(--background)]"
+            href={studyHandoff.kind === 'note' ? '/notes?note=' + encodeURIComponent(studyHandoff.targetId) : '/m?cueId=' + encodeURIComponent(studyHandoff.targetId)}>
+            {isEn ? 'Continue studying' : '继续学习'}
+          </Link>
+          <button type="button" className="rounded-lg px-3 py-2 text-sm text-[var(--muted-foreground)]" onClick={() => dismissStudyHandoff(studyHandoff.opId)}>{isEn ? 'Dismiss' : '忽略'}</button>
+        </section>
+      )}
       {/* Today's Study Workbench Hero */}
       <section className="flex flex-wrap items-end justify-between gap-6 border-b border-[var(--card-border)] pb-6">
         <div className="min-w-0">
@@ -1061,6 +1098,52 @@ export default function DesktopDashboardPage() {
                             : `${Math.ceil(todo.diffHours / 24)}d`}
                       </span>
                     )}
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 7-Day SEIUE Daily Assignment Load Strip */}
+          {seiueSummary.urgentTodos.length > 0 && (
+            <div className="mt-3 grid grid-cols-7 gap-1.5">
+              {Array.from({ length: 7 }, (_, offset) => {
+                const d = new Date();
+                d.setHours(0, 0, 0, 0);
+                d.setDate(d.getDate() + offset);
+                const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                const dayLabel =
+                  offset === 0
+                    ? (isEn ? 'Today' : '今天')
+                    : offset === 1
+                      ? (isEn ? 'Tmrw' : '明天')
+                      : `${d.getMonth() + 1}/${d.getDate()}`;
+                const activeCount = seiueSummary.urgentTodos.filter((t) => {
+                  if (offset === 0 && t.diffHours !== null && t.diffHours < 0) return true;
+                  const dl = String(t.deadline || '').slice(0, 10);
+                  return dl ? dl >= ymd : offset === 0;
+                }).length;
+                const dueExactCount = seiueSummary.urgentTodos.filter((t) => String(t.deadline || '').slice(0, 10) === ymd).length;
+                const hot = dueExactCount >= 2 || (offset === 0 && seiueSummary.overdueCount > 0);
+                return (
+                  <Link
+                    key={ymd}
+                    prefetch={false}
+                    href="/study/tasks"
+                    title={`${ymd} · ${isEn ? `${activeCount} active, ${dueExactCount} due` : `${activeCount} 项进行中，${dueExactCount} 项当日截止`}`}
+                    className={`flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition-colors ${
+                      hot
+                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                        : dueExactCount > 0
+                          ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:border-[var(--foreground)]/25'
+                    }`}
+                  >
+                    <span className="text-[10px] font-medium">{dayLabel}</span>
+                    <span className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--foreground)]">{activeCount}</span>
+                    <span className="text-[9px] opacity-75">
+                      {dueExactCount > 0 ? (isEn ? `${dueExactCount} due` : `${dueExactCount} 截止`) : (isEn ? 'open' : '在途')}
+                    </span>
                   </Link>
                 );
               })}

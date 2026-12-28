@@ -2,9 +2,34 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.11`
+- **Current Desktop Version**: `v0.5.12`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-27
+- **Last Updated**: 2026-12-28
+
+## [v0.5.12] - 2026-12-28
+
+### Fluid Motion Engine, Rotary Focus Studio, CUE Contrast, Local-First Android & Companion v2.10.7
+
+Adds global GPU-composited fluid motion engine, Alabaster Paper light theme, rotary focus dial with N-key jots, CUE sibling contrast cards, SEIUE 7-day load strip, ES2023 Array polyfills, non-expiring expanded error notices, and Companion v2.10.7 auto-sync.
+
+#### Added
+- desktop-fluid-motion.tsx: global liquid sidebar & tablist pills, staggered card entrance, KPI count-up, progress bar growth, anchor-origin dialog pop, CUE 3D micro-flip, checkbox spark burst, and tap ripples.
+- desktop-focus-dial-studio.tsx: interactive 1-180m rotary dial, mechanical rolling digits, N-key auto-saved focus jots with 1-click task conversion & undo, and 5-minute eye-rest break summary.
+- cue-contrast-history.tsx: last-attempt blind-spot comparison & same-unit sibling confusion contrast cards.
+- desktop-dashboard.tsx: 7-day SEIUE daily assignment load heatmap strip.
+- Android native DocumentStudioActivity, StudyWidgetProvider, OfflineFocusAlarm, offline notes & Continuity session handoff.
+
+#### Changed
+- desktop-design-system.css: Alabaster Paper warm editorial light theme & tabular-nums typography.
+- MainActivity.kt: default to local-first bundled offline workbench instead of remote jackyun.top.
+- Companion v2.10.7: silent auto-commit on [[JY:...]], chronological multi-wave merge, and strict hint-rescued grading rubric.
+
+#### Fixed
+- desktop-guard.cjs: define missing dataDir in /__desktop/v1/offline-pack route (fixed HTTP 500).
+- adapt-portal.mjs: inject ES2023 Array.prototype.toSorted/toReversed/toSpliced/with/findLast polyfill in <head> for older Android WebViews.
+- error-notices.js: never auto-expire or clear on blur while an error details panel is expanded.
+- lan-host-gateway.cjs: return 200 empty list for read-only GET /__desktop/v1/packages on LAN.
+- schedule-control.tsx & content.js: prevent request-next-batch race condition from re-sending just-rated CUEs.
 
 ## [v0.5.11] - 2026-12-27
 

@@ -28,6 +28,8 @@ type LanHostClient = {
 
 type LanHostStatus = {
   running: boolean;
+  encrypted?: boolean;
+  transport?: 'https' | 'http' | null;
   port: number | null;
   pin: string | null;
   hostName: string;
@@ -120,6 +122,18 @@ export default function DesktopLanPanel() {
     } finally {
       setHostBusy(false);
     }
+  }
+
+  async function revokeHostClient(clientId: string) {
+    setHostBusy(true);
+    setHostMsg('');
+    try {
+      const next = await callLanHost<LanHostStatus>({ action: 'revoke-client', clientId });
+      setHostStatus(next);
+      setHostMsg(isEn ? 'Device access revoked; pairing is required again.' : '已撤销该设备的连接权限，再次使用需要配对。');
+    } catch (err) {
+      setHostMsg(err instanceof Error ? err.message : '撤销设备失败');
+    } finally { setHostBusy(false); }
   }
 
   async function refreshHostQr() {
@@ -354,6 +368,30 @@ export default function DesktopLanPanel() {
           </div>
         )}
 
+        {hostStatus?.running && (
+          <div className="mt-3 space-y-3">
+            <div className={`rounded-xl border p-3 text-xs ${hostStatus.encrypted ? 'border-emerald-500/25 text-emerald-400' : 'border-amber-500/25 text-amber-300'}`}>
+              {hostStatus.encrypted
+                ? (isEn ? 'HTTPS enabled — clients must trust the configured certificate.' : 'HTTPS 已启用，设备必须信任配置的证书。')
+                : (isEn ? 'HTTP connection is not encrypted. Use only a trusted Wi-Fi or hotspot.' : '当前 HTTP 传输未加密，请仅在可信 Wi-Fi 或个人热点使用。')}
+            </div>
+            <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-3">
+              <h4 className="text-xs font-semibold">{isEn ? 'Paired devices' : '已配对设备'}</h4>
+              {!hostStatus.clients.length ? <p className="mt-2 text-xs text-[var(--muted-foreground)]">{isEn ? 'No paired devices' : '暂无已配对设备'}</p> :
+                <ul className="mt-2 divide-y divide-[var(--card-border)]">
+                  {hostStatus.clients.map(client => <li className="flex items-center justify-between gap-2 py-2" key={client.id}>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium">{client.device} · {client.ip}</p>
+                      <p className="text-[10px] text-[var(--muted-foreground)]">{isEn ? 'Last activity: ' : '最近活动：'}{new Date(client.lastSeenAt).toLocaleString()}</p>
+                    </div>
+                    <button type="button" disabled={hostBusy} onClick={() => void revokeHostClient(client.id)} className="shrink-0 rounded-lg border border-[var(--card-border)] px-2 py-1 text-xs text-red-400 disabled:opacity-50">
+                      {isEn ? 'Revoke' : '撤销信任'}
+                    </button>
+                  </li>)}
+                </ul>}
+            </div>
+          </div>
+        )}
         {hostMsg && (
           <div className="mt-3 text-xs text-emerald-400">{hostMsg}</div>
         )}

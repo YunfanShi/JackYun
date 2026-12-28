@@ -915,6 +915,21 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           const cj = await chatsRes.json();
           if (Array.isArray(cj?.result?.conversations)) loadedFromSql = cj.result.conversations;
         }
+        // A mobile or continuation link can name a conversation outside the 80 newest rows.
+        // Resolve that exact ID rather than accidentally opening a different conversation.
+        if (initialConversationId && !loadedFromSql.some(c => c.id === initialConversationId)) {
+          try {
+            const exact = await fetch('/__desktop/v1/ai-chats', {
+              method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({action:'get-conversation',id:initialConversationId}),
+            });
+            if (exact.ok) {
+              const payload = await exact.json();
+              const selected = payload?.result?.conversation;
+              if (selected?.id === initialConversationId) loadedFromSql.unshift(selected);
+            }
+          } catch { /* fall back to available local history */ }
+        }
         if (loadedFromSql.length > 0) {
           setConversations(loadedFromSql);
           const preferred = initialConversationId && loadedFromSql.some((c) => c.id === initialConversationId)

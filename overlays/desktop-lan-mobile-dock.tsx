@@ -73,6 +73,16 @@ export default function DesktopLanMobileDock() {
   const [scannerUploadBusy, setScannerUploadBusy] = useState(false);
   const macFileInputRef = useRef<HTMLInputElement | null>(null);
   const scannerCameraRef = useRef<HTMLInputElement | null>(null);
+  const scannerGalleryRef = useRef<HTMLInputElement | null>(null);
+  const scannerBusyRef = useRef(false);
+  const [scannerPendingFiles, setScannerPendingFiles] = useState<File[]>([]);
+  const [hasDocumentStudio, setHasDocumentStudio] = useState(false);
+  const [hasNativeOffline, setHasNativeOffline] = useState(false);
+  useEffect(() => {
+    setHasDocumentStudio(typeof (window as Window & { JackYunAndroid?: { openDocumentStudio?: () => void } })
+      .JackYunAndroid?.openDocumentStudio === 'function');
+    setHasNativeOffline(typeof (window as Window & { JackYunAndroid?: { openOfflineWorkspace?: () => void } }).JackYunAndroid?.openOfflineWorkspace === 'function');
+  }, []);
 
   // Quick Task Add (writes directly to Mac SQLite)
   const [quickTaskText, setQuickTaskText] = useState('');
@@ -85,7 +95,7 @@ export default function DesktopLanMobileDock() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Offline "Take-With-You" Pack (IndexedDB + Idempotent Outbox + Android Native Mirror)
+  // Browser-only offline pack. Android's private native cache is accessed in its separate local workspace.
   interface OfflineCueItem {
     id: string;
     subjectName: string;
@@ -107,6 +117,7 @@ export default function DesktopLanMobileDock() {
   }
   interface OfflinePack {
     packedAt: string;
+    hostId?: string;
     cues: OfflineCueItem[];
     tasks: OfflineTaskItem[];
   }
@@ -168,20 +179,6 @@ export default function DesktopLanMobileDock() {
 
   const readOutbox = useCallback(async (): Promise<OfflineOutbox> => {
     const empty: OfflineOutbox = { cueReviews: [], taskUpdates: [], createdTasks: [] };
-    try {
-      const bridge = (window as unknown as { JackYunAndroid?: { loadOfflineOutbox?: () => string } }).JackYunAndroid;
-      if (bridge?.loadOfflineOutbox) {
-        const raw = bridge.loadOfflineOutbox();
-        if (raw) {
-          const p = JSON.parse(raw) as Partial<OfflineOutbox>;
-          return {
-            cueReviews: Array.isArray(p.cueReviews) ? p.cueReviews : [],
-            taskUpdates: Array.isArray(p.taskUpdates) ? p.taskUpdates : [],
-            createdTasks: Array.isArray(p.createdTasks) ? p.createdTasks : [],
-          };
-        }
-      }
-    } catch {}
     const fromIdb = await idbGet<Partial<OfflineOutbox>>(OFFLINE_OUTBOX_KEY);
     if (fromIdb) {
       return {
@@ -206,10 +203,6 @@ export default function DesktopLanMobileDock() {
 
   const writeOutbox = useCallback(async (next: OfflineOutbox) => {
     await idbSet(OFFLINE_OUTBOX_KEY, next);
-    try {
-      const bridge = (window as unknown as { JackYunAndroid?: { saveOfflineOutbox?: (s: string) => void } }).JackYunAndroid;
-      bridge?.saveOfflineOutbox?.(JSON.stringify(next));
-    } catch {}
     try { window.localStorage.setItem(OFFLINE_OUTBOX_KEY, JSON.stringify(next)); } catch {}
     setOfflinePendingCount(next.cueReviews.length + next.taskUpdates.length + next.createdTasks.length);
   }, [idbSet]);
@@ -246,57 +239,60 @@ export default function DesktopLanMobileDock() {
   const syncOfflineTakeawayPack = useCallback(async (silent = false) => {
     setOfflineSyncBusy(true);
     try {
-      // 1. Flush any queued offline reviews/tasks back to Mac first (idempotent via opId)
+      const pull = async () => {
+        const res = await fetch('/__desktop/v1/offline-pack', { cache: 'no-store' });
+        if (!res.ok) throw new Error('无法连接 Mac 主机');
+        const data = await res.json();
+        if (!data?.ok || !Array.isArray(data.cues) || !Array.isArray(data.tasks)) throw new Error('无效离线包');
+        return { packedAt:String(data.packedAt || new Date().toISOString()), hostId:String(data.hostId || ''), cues:data.cues, tasks:data.tasks } as OfflinePack;
+      };
+      const oldPack = await idbGet<OfflinePack>(OFFLINE_PACK_KEY);
+      const snapshot = await readOutbox();
+      const count = snapshot.cueReviews.length + snapshot.taskUpdates.length + snapshot.createdTasks.length;
+      let pack = await pull();
+      if (count && oldPack?.hostId && oldPack.hostId !== pack.hostId) throw new Error('离线记录属于原 Mac，请连接原主机');
+      let acknowledged: Record<string,string[]> = {};
       let flushed = 0;
-      try {
-        const outbox = await readOutbox();
-        if (outbox.cueReviews.length > 0 || outbox.taskUpdates.length > 0 || outbox.createdTasks.length > 0) {
-          const pushRes = await fetch('/__desktop/v1/offline-pack/push', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(outbox),
-          });
-          if (pushRes.ok) {
-            const pj = await pushRes.json().catch(() => null);
-            flushed = Number(pj?.appliedCues || 0) + Number(pj?.appliedTasks || 0) + Number(pj?.createdTasksCount || 0);
-            await writeOutbox({ cueReviews: [], taskUpdates: [], createdTasks: [] });
-          }
-        }
-      } catch {}
-
-      // 2. Pull fresh offline pack from Mac SQLite and store in IndexedDB + Android native mirror
-      const res = await fetch('/__desktop/v1/offline-pack', { cache: 'no-store' });
-      if (!res.ok) throw new Error('无法连接 Mac 主机');
-      const data = await res.json();
-      if (data?.ok && Array.isArray(data.cues)) {
-        const pack: OfflinePack = {
-          packedAt: String(data.packedAt || new Date().toISOString()),
-          cues: data.cues,
-          tasks: Array.isArray(data.tasks) ? data.tasks : [],
+      if (count) {
+        const hostId = pack.hostId;
+        const pushRes = await fetch('/__desktop/v1/offline-pack/push', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ ...snapshot, ...(hostId ? {hostId} : {}) }),
+        });
+        if (!pushRes.ok) throw new Error('回传失败，保留离线记录');
+        const result = await pushRes.json();
+        if (!result?.ok) throw new Error('Mac 未确认回传');
+        flushed = Number(result.appliedCues || 0) + Number(result.appliedTasks || 0) + Number(result.createdTasksCount || 0);
+        acknowledged = result.acknowledged || {};
+        if (!result.acknowledged && !result.skipped && flushed === count) acknowledged = {
+          reviews:snapshot.cueReviews.map(x=>x.opId),taskUpdates:snapshot.taskUpdates.map(x=>x.opId),newTasks:snapshot.createdTasks.map(x=>x.opId),
         };
-        await idbSet(OFFLINE_PACK_KEY, pack);
-        try {
-          const bridge = (window as unknown as { JackYunAndroid?: { saveOfflinePack?: (s: string) => void } }).JackYunAndroid;
-          bridge?.saveOfflinePack?.(JSON.stringify(pack));
-        } catch {}
-        setOfflinePack(pack);
-        if (!silent) {
-          jyToast(
-            flushed > 0 ? '离线进度已回传并更新' : '离线复习包已就绪（IndexedDB）',
-            flushed > 0
-              ? `已回传 ${flushed} 条离线记录，并更新 ${pack.cues.length} 张 CUE · ${pack.tasks.length} 项任务`
-              : `${pack.cues.length} 张 CUE · ${pack.tasks.length} 项任务已缓存，离开 Mac 也能背`,
-          );
-        }
+        pack = await pull();
+        if (hostId !== pack.hostId) throw new Error('Mac 主机在同步时更换');
       }
+      await idbSet(OFFLINE_PACK_KEY,pack);
+      try { window.localStorage.setItem(OFFLINE_PACK_KEY,JSON.stringify(pack)); } catch {}
+      const persisted = await idbGet<OfflinePack>(OFFLINE_PACK_KEY);
+      let saved = persisted?.packedAt === pack.packedAt;
+      try { saved ||= JSON.parse(window.localStorage.getItem(OFFLINE_PACK_KEY) || '{}').packedAt === pack.packedAt; } catch {}
+      if (!saved) throw new Error('缓存保存失败，离线记录保留');
+      setOfflinePack(pack);
+      if (count) {
+        const current = await readOutbox();
+        const keep = <T extends {opId:string}>(rows:T[], before:T[], ids:string[] | undefined) => rows.filter(row =>
+          !ids?.includes(row.opId) || JSON.stringify(before.find(x=>x.opId===row.opId)) !== JSON.stringify(row));
+        await writeOutbox({
+          cueReviews:keep(current.cueReviews,snapshot.cueReviews,acknowledged.reviews),
+          taskUpdates:keep(current.taskUpdates,snapshot.taskUpdates,acknowledged.taskUpdates),
+          createdTasks:keep(current.createdTasks,snapshot.createdTasks,acknowledged.newTasks),
+        });
+      }
+      if (!silent) jyToast(flushed ? '离线进度已回传并更新' : '浏览器离线复习包已就绪',
+        `已确认 ${flushed} 条 · 已缓存 ${pack.cues.length} 张 CUE / ${pack.tasks.length} 项任务`);
     } catch (err) {
-      if (!silent) {
-        jyToast('离线同步失败', err instanceof Error ? err.message : '当前可能未连 Mac');
-      }
-    } finally {
-      setOfflineSyncBusy(false);
-    }
-  }, [idbSet, readOutbox, writeOutbox]);
+      if (!silent) jyToast('离线同步失败',err instanceof Error ? err.message : '当前可能未连 Mac');
+    } finally { setOfflineSyncBusy(false); }
+  }, [idbGet,idbSet,readOutbox,writeOutbox]);
 
   const gradeOfflineCue = useCallback((cueId: string, grade: number) => {
     void (async () => {
@@ -455,37 +451,51 @@ export default function DesktopLanMobileDock() {
     };
   }, [lanInfo?.isLanClient]);
 
-  const handleScannerContinuityPhoto = useCallback(
-    async (file: File | null) => {
-      if (!file || scannerUploadBusy) return;
+  const handleScannerContinuityPhotos = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0 || scannerBusyRef.current) return;
+      scannerBusyRef.current = true;
       setScannerUploadBusy(true);
+      setScannerPendingFiles(files);
       const pid = jyProgress.start({
-        title: isEn ? 'Sending page to Mac Scanner…' : '正在直传高清页到 Mac Scanner…',
-        percent: 30,
+        title: isEn ? 'Sending pages to Mac Scanner…' : '正在直传高清页到 Mac Scanner…',
+        percent: 0,
       });
+      let confirmed = 0;
       try {
-        const res = await fetch('/__scan/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': file.type || 'image/jpeg' },
-          body: file,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        setScannerSentCount((n) => n + 1);
+        for (const file of files) {
+          const res = await fetch('/__scan/upload?name=' + encodeURIComponent(file.name), {
+            method: 'POST',
+            headers: { 'Content-Type': file.type || 'image/jpeg' },
+            body: file,
+          });
+          const result = await res.json();
+          if (!res.ok || result?.ok !== true) throw new Error(`HTTP ${res.status}`);
+          confirmed++;
+          setScannerSentCount((n) => n + 1);
+          setScannerPendingFiles(files.slice(confirmed));
+          jyProgress.update(pid, { percent: Math.round(confirmed / files.length * 100) });
+        }
         jyProgress.done(pid, {
-          title: isEn ? 'Received by Mac Scanner ✓' : 'Mac Scanner 已接收并裁边 ✓',
-          detail: scannerOnline.sessionTitle,
+          title: isEn ? `Sent ${confirmed} pages to Mac Scanner` : `Mac Scanner 已接收 ${confirmed} 页`,
+          detail: isEn ? 'Check the Mac workspace for processed pages.' : '处理与裁边结果请在 Mac 扫描台查看。',
         });
       } catch (err) {
+        // Do not automatically retry a POST: the Mac may have received it before a broken response.
+        setScannerPendingFiles(files.slice(confirmed));
         jyProgress.fail(pid, {
-          title: isEn ? 'Scanner upload failed' : '传给 Scanner 失败',
-          detail: err instanceof Error ? err.message : '请确认 Mac 端 JackYun Scanner 已打开',
+          title: isEn ? 'Transfer interrupted' : '扫描传输中断',
+          detail: isEn ? 'Check the Mac workspace before retrying remaining pages.'
+            : `已确认 ${confirmed}/${files.length} 页。请核对 Mac 页面，避免重复上传。`,
         });
       } finally {
+        scannerBusyRef.current = false;
         setScannerUploadBusy(false);
         if (scannerCameraRef.current) scannerCameraRef.current.value = '';
+        if (scannerGalleryRef.current) scannerGalleryRef.current.value = '';
       }
     },
-    [scannerUploadBusy, isEn, scannerOnline.sessionTitle],
+    [isEn],
   );
 
   // Report page navigation to Mac top-right live HUD in real time
@@ -742,7 +752,15 @@ export default function DesktopLanMobileDock() {
         accept="image/*"
         capture="environment"
         className="sr-only"
-        onChange={(e) => void handleScannerContinuityPhoto(e.target.files?.[0] || null)}
+        onChange={(e) => void handleScannerContinuityPhotos(Array.from(e.target.files || []))}
+      />
+      <input
+        ref={scannerGalleryRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="sr-only"
+        onChange={(e) => void handleScannerContinuityPhotos(Array.from(e.target.files || []))}
       />
 
       {/* Apple Continuity-style Scanner Handoff Banner (Zero second QR scan!) */}
@@ -778,7 +796,7 @@ export default function DesktopLanMobileDock() {
           <div className="mt-3 flex items-center gap-2">
             <button
               type="button"
-              disabled={scannerUploadBusy}
+              disabled={scannerUploadBusy || scannerPendingFiles.length > 0}
               onClick={() => scannerCameraRef.current?.click()}
               className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-500 py-2.5 text-[13px] font-semibold text-white active:scale-[0.98] disabled:opacity-50"
             >
@@ -789,9 +807,36 @@ export default function DesktopLanMobileDock() {
               href="/__scan/"
               className="flex items-center justify-center gap-1 rounded-xl bg-white/10 px-3.5 py-2.5 text-[12.5px] font-medium text-white/90 active:scale-[0.98]"
             >
-              <span>{isEn ? 'Full Remote' : '完整扫描台'}</span>
+              <span>{isEn ? 'Burst scanner' : '连续扫描台'}</span>
             </a>
           </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button type="button" disabled={scannerUploadBusy || scannerPendingFiles.length > 0}
+              onClick={() => scannerGalleryRef.current?.click()}
+              className="min-h-11 flex-1 rounded-xl bg-white/10 px-3 text-xs font-medium disabled:opacity-50">
+              {isEn ? 'Upload multiple images' : '批量选择图片'}
+            </button>
+            {hasDocumentStudio && (
+              <button type="button"
+                onClick={() => (window as Window & { JackYunAndroid?: { openDocumentStudio?: () => void } }).JackYunAndroid?.openDocumentStudio?.()}
+                className="min-h-11 flex-1 rounded-xl bg-white/10 px-3 text-xs font-medium">
+                {isEn ? 'Offline scan / PDF' : '离线扫描 / PDF'}
+              </button>
+            )}
+          </div>
+          {!scannerUploadBusy && scannerPendingFiles.length > 0 && (
+            <div className="mt-2 rounded-xl bg-amber-500/10 p-2 text-xs text-amber-100">
+              <p>{isEn ? `${scannerPendingFiles.length} unconfirmed pages. Verify Mac first.` : `${scannerPendingFiles.length} 页未确认，请先核对 Mac 是否收到。`}</p>
+              <div className="mt-1 flex gap-2">
+                <button type="button" className="min-h-11 flex-1 rounded-lg bg-white/10"
+                  onClick={() => {
+                    if (window.confirm(isEn ? 'I checked the Mac and these pages are missing.' : '已核对 Mac，确认这些页面尚未收到？')) void handleScannerContinuityPhotos(scannerPendingFiles);
+                  }}>{isEn ? 'Retry remaining' : '确认后重试'}</button>
+                <button type="button" className="min-h-11 flex-1 rounded-lg bg-white/10"
+                  onClick={() => setScannerPendingFiles([])}>{isEn ? 'Discard queue' : '清空队列'}</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -909,21 +954,27 @@ export default function DesktopLanMobileDock() {
                     {isEn ? 'Offline Takeaway Pack' : '离开 Mac 离线复习包'}
                   </div>
                   <div className="mt-0.5 truncate text-[11px] text-white/60">
-                    {offlinePack
+                    {hasNativeOffline && !offlinePendingCount ? (isEn ? 'Private offline workspace on Android' : 'Android 独立离线工作台') : offlinePack
                       ? `已缓存 ${offlinePack.cues.length} 张 CUE · ${offlinePack.tasks.length} 项任务${offlinePendingCount > 0 ? ` · ${offlinePendingCount} 条待回传` : ''}`
                       : '点击一键同步 Mac 数据到本机，跑步/通勤离线也能背'}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button
+                  {hasNativeOffline && (
+                    <button type="button" onClick={() => (window as Window & { JackYunAndroid?: { openOfflineWorkspace?: () => void } }).JackYunAndroid?.openOfflineWorkspace?.()}
+                      className="rounded-full bg-indigo-500/25 px-3 py-1.5 text-[11.5px] font-semibold text-indigo-200">
+                      {isEn ? 'Open offline' : '打开离线工作台'}
+                    </button>
+                  )}
+                  {(!hasNativeOffline || offlinePendingCount > 0) && <button
                     type="button"
                     disabled={offlineSyncBusy}
                     onClick={() => void syncOfflineTakeawayPack(false)}
                     className="rounded-full bg-indigo-500/25 px-3 py-1.5 text-[11.5px] font-semibold text-indigo-200 active:scale-95 disabled:opacity-50"
                   >
                     {offlineSyncBusy ? '同步中…' : (offlinePendingCount > 0 ? `回传(${offlinePendingCount})` : '同步离线包')}
-                  </button>
-                  {offlinePack && offlinePack.cues.length > 0 && (
+                  </button>}
+                  {!hasNativeOffline && offlinePack && offlinePack.cues.length > 0 && (
                     <button
                       type="button"
                       onClick={() => {

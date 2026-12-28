@@ -66,6 +66,26 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <activity
+            android:name=".DocumentStudioActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:resizeableActivity="true" />
+        <receiver
+            android:name=".StudyWidgetProvider"
+            android:exported="false"
+            android:label="JackYun 学习快捷入口">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_study_info" />
+        </receiver>
+
+        <receiver android:name=".OfflineFocusReceiver" android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -83,6 +83,24 @@ function openLearningDb(dataDir) {
     );
   `);
 
+  // Durable, atomic receipts for retryable mobile mutations (not part of workspace exports).
+  db.exec(`CREATE TABLE IF NOT EXISTS lan_mutation_receipts (
+    id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, result_json TEXT NOT NULL
+  )`);
+  function findMutationReceipt(operationId, request) {
+    if (operationId == null) return null;
+    if (typeof operationId !== 'string' || !/^[a-zA-Z0-9:_-]{1,128}$/.test(operationId)) throw new Error('无效的操作 ID');
+    const hash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+    const prior = db.prepare('SELECT request_hash, result_json FROM lan_mutation_receipts WHERE id = ?').get(operationId);
+    if (prior && prior.request_hash !== hash) throw new Error('操作 ID 已用于不同内容');
+    return { id: operationId, hash, prior: prior ? JSON.parse(prior.result_json) : null };
+  }
+  function saveMutationReceipt(receipt, result) {
+    if (receipt) db.prepare('INSERT INTO lan_mutation_receipts (id,request_hash,result_json) VALUES (?,?,?)')
+      .run(receipt.id, receipt.hash, JSON.stringify(result));
+    return result;
+  }
+
   const applied = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get();
   const currentVersion = Number(applied && applied.v ? applied.v : 0);
 
@@ -1057,6 +1075,12 @@ function openLearningDb(dataDir) {
     return similarCues.length > 0 ? { ...cueObj, similarCues } : cueObj;
   }
 
+  function getCue(id) {
+    if (typeof id !== 'string' || !id.trim()) return null;
+    const row = db.prepare('SELECT payload_json FROM cues WHERE id = ?').get(id.trim());
+    return row ? JSON.parse(row.payload_json) : null;
+  }
+
   function updateCue(id, patch) {
     if (typeof id !== 'string' || !id.trim()) throw new Error('缺少有效的 CUE ID');
     if (!patch || typeof patch !== 'object') throw new Error('更新内容无效');
@@ -1100,11 +1124,17 @@ function openLearningDb(dataDir) {
     return updated;
   }
 
-  function recordCueReview(reviewInput) {
+  function recordCueReview(reviewInput, operationId) {
     if (!reviewInput || typeof reviewInput !== 'object') throw new Error('复习记录无效');
     const cueId = typeof reviewInput.cueId === 'string' ? reviewInput.cueId.trim() : '';
     if (!cueId) throw new Error('复习记录缺少 cueId');
-    const status = typeof reviewInput.status === 'string' ? reviewInput.status.trim() : '';
+    const gradeValue = reviewInput.grade ?? reviewInput.rating ?? reviewInput.fsrsGrade;
+    const grade = Number.isInteger(gradeValue) && gradeValue >= 1 && gradeValue <= 4 ? gradeValue : undefined;
+    const gradeStatus = grade === 1 ? 'unclear' : grade === 2 ? 'partial' : grade ? 'stable' : '';
+    const status = typeof reviewInput.status === 'string' ? reviewInput.status.trim() : gradeStatus;
+    if (gradeStatus && gradeStatus !== status) throw new Error('复习评级与状态不一致');
+    const receipt = findMutationReceipt(operationId, ['cue-review', reviewInput]);
+    if (receipt?.prior) return receipt.prior;
     if (!['stable', 'partial', 'unclear'].includes(status)) {
       throw new Error('复习评级必须是 stable、partial 或 unclear');
     }
@@ -1112,7 +1142,22 @@ function openLearningDb(dataDir) {
     if (!row) throw new Error(`未找到对应的 CUE (${cueId})`);
     const cue = JSON.parse(row.payload_json);
     const now = typeof reviewInput.reviewedAt === 'string' && reviewInput.reviewedAt ? reviewInput.reviewedAt : new Date().toISOString();
-    const intervalDays =
+    if (!Number.isFinite(Date.parse(now))) throw new Error('复习时间无效');
+    const reviewId = typeof reviewInput.id === 'string' && reviewInput.id.trim() ? reviewInput.id.trim() : `${cueId}:${now}`;
+    const existing = db.prepare('SELECT payload_json FROM cue_reviews WHERE id = ?').get(reviewId);
+    if (existing) {
+      const prior = JSON.parse(existing.payload_json);
+      if (prior.cueId !== cueId || prior.status !== status ||
+          (reviewInput.reviewedAt && prior.reviewedAt !== now) ||
+          (grade && prior.fsrsGrade && prior.fsrsGrade !== grade)) throw new Error('复习 ID 已用于不同内容');
+      return { review: prior, cue };
+    }
+    const keepCurrent = reviewInput.preserveNewer === true && Date.parse(cue.lastReviewedAt) > Date.parse(now);
+    const explicitInterval = reviewInput.intervalDays != null && Number.isFinite(Number(reviewInput.intervalDays));
+    const plan = grade && !explicitInterval && !keepCurrent
+      ? require('./cue-fsrs-runtime.cjs').scheduleFsrsReview(cue, listCueReviews(cueId, 200), grade, new Date(now), undefined, reviewInput.evidence)
+      : null;
+    const intervalDays = plan ? plan.intervalDays :
       Number.isFinite(Number(reviewInput.intervalDays))
         ? Math.max(1, Math.round(Number(reviewInput.intervalDays)))
         : status === 'stable'
@@ -1121,7 +1166,6 @@ function openLearningDb(dataDir) {
             ? 3
             : 1;
     const nextDate = new Date(Date.parse(now) + intervalDays * 86_400_000).toISOString().slice(0, 10);
-    const reviewId = typeof reviewInput.id === 'string' && reviewInput.id.trim() ? reviewInput.id.trim() : `${cueId}:${now}`;
     const reviewObj = {
       id: reviewId,
       cueId,
@@ -1131,12 +1175,17 @@ function openLearningDb(dataDir) {
       status,
       ...(typeof reviewInput.note === 'string' && reviewInput.note.trim() ? { note: reviewInput.note.trim().slice(0, 1000) } : {}),
       reviewedAt: now,
-      nextReviewDate: typeof reviewInput.nextReviewDate === 'string' && reviewInput.nextReviewDate ? reviewInput.nextReviewDate : nextDate,
+      nextReviewDate: typeof reviewInput.nextReviewDate === 'string' && reviewInput.nextReviewDate ? reviewInput.nextReviewDate : (plan?.nextReviewDate || nextDate),
+      ...(grade ? { fsrsGrade: grade } : {}),
+      ...(plan?.scheduleReason ? { scheduleReason: plan.scheduleReason } : {}),
+      ...(reviewInput.evidence && typeof reviewInput.evidence === 'object' ? { evidence: reviewInput.evidence } : {}),
       intervalDays,
       easeFactor: Number.isFinite(Number(reviewInput.easeFactor)) ? Number(reviewInput.easeFactor) : (Number(cue.easeFactor) || 2.5),
     };
-    const updatedCue = {
+    // Backfilled offline history must not rewind a newer review already on Mac.
+    const updatedCue = keepCurrent ? cue : {
       ...cue,
+      ...(plan ? { fsrsStability: plan.stability, fsrsDifficulty: plan.difficulty, fsrsLapses: plan.lapses, fsrsReps: plan.reps, fsrsTodayAnchor: plan.todayAnchor } : {}),
       status,
       intervalDays: reviewObj.intervalDays,
       easeFactor: reviewObj.easeFactor,
@@ -1175,12 +1224,17 @@ function openLearningDb(dataDir) {
       );
       rebuildRawStateFromSql();
       recordAudit('cue_review', `Recorded ${status} review for cue ${cueId}`);
+      saveMutationReceipt(receipt, { review: reviewObj, cue: updatedCue });
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
     return { review: reviewObj, cue: updatedCue };
+  }
+
+  function hasCueReview(id) {
+    return Boolean(db.prepare('SELECT 1 FROM cue_reviews WHERE id = ?').get(String(id)));
   }
 
   function listCueReviews(cueId, limit = 50) {
@@ -1521,7 +1575,9 @@ function openLearningDb(dataDir) {
     return base;
   }
 
-  function createManualTasks(tasksInput) {
+  function createManualTasks(tasksInput, operationId) {
+    const receipt = findMutationReceipt(operationId, ['task-create', tasksInput]);
+    if (receipt?.prior) return receipt.prior;
     const list = Array.isArray(tasksInput) ? tasksInput : (tasksInput ? [tasksInput] : []);
     if (list.length === 0) throw new Error('至少需要 1 条学习任务');
     if (list.length > 50) throw new Error('单次最多创建 50 条学习任务');
@@ -1841,15 +1897,18 @@ function openLearningDb(dataDir) {
       rebuildRawStateFromSql();
       recordAudit('manual_task_create', `Created/merged ${created.length} study task(s) (${mergedCount} updated in-place)`);
       const totalManualTasks = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tasks').get().cnt);
+      const result = saveMutationReceipt(receipt, { created, mergedCount, totalManualTasks });
       db.exec('COMMIT');
-      return { created, mergedCount, totalManualTasks };
+      return result;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
   }
 
-  function updateManualTask(id, patch = {}) {
+  function updateManualTask(id, patch = {}, operationId) {
+    const receipt = findMutationReceipt(operationId, ['task-update', id, patch]);
+    if (receipt?.prior) return receipt.prior;
     const taskId = typeof id === 'string' ? id.trim() : '';
     if (!taskId) throw new Error('缺少有效的任务 ID');
     if (!patch || typeof patch !== 'object') throw new Error('任务更新内容无效');
@@ -2020,8 +2079,9 @@ function openLearningDb(dataDir) {
       const saved = persistNormalizedTaskObject(next);
       rebuildRawStateFromSql();
       recordAudit('manual_task_update', `Updated task ${taskId}`);
+      const result = saveMutationReceipt(receipt, { task: saved, ...(nextRecurringTask ? { nextRecurringTask } : {}) });
       db.exec('COMMIT');
-      return { task: saved, ...(nextRecurringTask ? { nextRecurringTask } : {}) };
+      return result;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -2202,7 +2262,9 @@ function openLearningDb(dataDir) {
     }
   }
 
-  function deleteManualTask(id) {
+  function deleteManualTask(id, operationId) {
+    const receipt = findMutationReceipt(operationId, ['task-delete', id]);
+    if (receipt?.prior) return receipt.prior;
     const taskId = typeof id === 'string' ? id.trim() : '';
     if (!taskId) throw new Error('缺少有效的任务 ID');
     db.exec('BEGIN');
@@ -2221,8 +2283,9 @@ function openLearningDb(dataDir) {
       db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
       rebuildRawStateFromSql();
       recordAudit('manual_task_delete', `Deleted task ${taskId} (trash ${trashId})`);
+      const result = saveMutationReceipt(receipt, { deleted: true, id: taskId, trashId });
       db.exec('COMMIT');
-      return { deleted: true, id: taskId, trashId };
+      return result;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -3670,9 +3733,11 @@ function openLearningDb(dataDir) {
     setPrimarySource,
     getMigrationStatus,
     createCue,
+    getCue,
     updateCue,
     recordCueReview,
     listCueReviews,
+    hasCueReview,
     listSyncBackups,
     exportWorkspaceJson,
     exportWorkspaceSnapshot,
@@ -3692,6 +3757,7 @@ function openLearningDb(dataDir) {
     getTaskPlannerState,
     getTaskReminderState,
     listManualTasks,
+    getManualTask: getSingleSqlTask,
     listExamTracks,
     upsertExamTrack,
     bumpExamTrackPapers,

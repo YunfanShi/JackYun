@@ -24,6 +24,9 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognizerIntent
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -72,11 +75,16 @@ import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.Executors
 
 /**
@@ -98,6 +106,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
+    private lateinit var assetLoader: WebViewAssetLoader
+    private var offlineWebViewMode = false
     private lateinit var progressBar: ProgressBar
     private lateinit var splashOverlay: FrameLayout
 
@@ -117,6 +127,27 @@ class MainActivity : AppCompatActivity() {
     private var safeRightPx: Int = 0
     private var imeBottomPx: Int = 0
 
+    private val connectionHandler = Handler(Looper.getMainLooper())
+    private val connectionLock = Any()
+    private val connectionEvents = ArrayDeque<JSONObject>()
+    @Volatile private var foregroundActive = false
+    @Volatile private var connectionState = "idle"
+    @Volatile private var connectionAttempts = 0
+    @Volatile private var connectionCheckedAt = 0L
+    @Volatile private var nextRetryAt = 0L
+    @Volatile private var connectionRoute = "hub"
+    private val recoveryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val rememberedSyncInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val syncActivityCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val routeGeneration = java.util.concurrent.atomic.AtomicLong(0)
+    private val reconnectTick = Runnable { checkRememberedConnection() }
+
+    private val offlineSyncLock = Any()
+    private val routeRecoveryLock = Any()
+    private val hotspotScanInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var pendingQrJoinBase = ""
+    private val offlineOperationKeys = listOf("reviews", "taskUpdates", "newTasks", "noteUpdates", "handoffs")
+    private val offlineFilesLock = Any()
     private val ioExecutor = Executors.newFixedThreadPool(3)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var nsdManager: NsdManager? = null
@@ -197,6 +228,98 @@ class MainActivity : AppCompatActivity() {
         filePathCallback = null
     }
 
+    private val recoveryPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null || !offlineWebViewMode) return@registerForActivityResult
+        val target = webView
+        ioExecutor.execute {
+            try {
+                val raw = contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(8192)
+                    val output = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        val len = input.read(buffer)
+                        if (len < 0) break
+                        if (output.size() + len > 4 * 1024 * 1024) throw IllegalArgumentException("备份大于 4 MB")
+                        output.write(buffer, 0, len)
+                    }
+                    output.toString("UTF-8")
+                } ?: throw IllegalArgumentException("无法读取备份")
+                val backup = JSONObject(raw)
+                if (backup.optString("format") != "jackyun-offline-recovery-v1") throw IllegalArgumentException("不是 JackYun 离线备份")
+                val queue = parseOfflineQueue(backup.getJSONObject("outbox").toString())
+                val seen = mutableSetOf<String>()
+                val count = offlineOperationKeys.sumOf { key ->
+                    val rows = queue.optJSONArray(key) ?: JSONArray()
+                    for (i in 0 until rows.length()) {
+                        val id = rows.getJSONObject(i).optString("opId")
+                        if (!Regex("^[a-zA-Z0-9:_-]{1,120}$").matches(id) || !seen.add("$key:$id"))
+                            throw IllegalArgumentException("备份含有无效或重复的操作编号")
+                    }
+                    rows.length()
+                }
+                if (count == 0) throw IllegalArgumentException("备份中没有待同步记录")
+                // Import is conservative: never merge a historical queue over unsynced current data.
+                runOnUiThread {
+                    if (isDestroyed || target !== webView || !offlineWebViewMode) return@runOnUiThread
+                    AlertDialog.Builder(this)
+                        .setTitle("恢复离线记录")
+                        .setMessage("将恢复 $count 条记录到本机待同步队列。仅允许恢复到原 Mac，且当前队列必须为空。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("恢复") { _, _ ->
+                            val message = try {
+                                synchronized(offlineFilesLock) {
+                                    if (syncActivityCount.get() > 0 || rememberedSyncInFlight.get()) throw IllegalStateException("同步进行中，请稍后再试")
+                                    val host = JSONObject(readOfflineFile("offline_pack.json", strict = true)).optString("hostId")
+                                    if (host.isBlank() || host != backup.optString("hostId")) throw IllegalArgumentException("备份不属于当前 Mac")
+                                    val existing = parseOfflineQueue(readOfflineFile("offline_outbox.json", strict = true))
+                                    if (offlineOperationKeys.any { (existing.optJSONArray(it)?.length() ?: 0) > 0 }) throw IllegalStateException("当前队列不为空，请先同步或另行备份处理")
+                                    if (!writeOfflineFile("offline_outbox.json", queue.toString())) throw IllegalStateException("无法写入恢复记录")
+                                    writeOfflineFile("offline_sync_issues.json", "{\"issues\":[]}")
+                                }
+                                "已恢复 $count 条记录，请核对后同步"
+                            } catch (e: Exception) { e.message ?: "恢复失败，原记录已保留" }
+                            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                            if (target === webView && offlineWebViewMode) target.evaluateJavascript("window.__JACKYUN_RECOVERY_DONE__ && window.__JACKYUN_RECOVERY_DONE__()", null)
+                        }.show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: "备份无法读取", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    private var voiceView: WebView? = null
+    private var voiceUrl: String? = null
+    private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val text = if (result.resultCode == RESULT_OK)
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty() else ""
+        finishVoiceInput(text, if (text.isBlank()) "语音识别已取消或没有结果" else "")
+    }
+
+    private fun finishVoiceInput(text: String, error: String) {
+        val target = voiceView
+        val url = voiceUrl
+        voiceView = null
+        voiceUrl = null
+        if (target == null || target !== webView || target.url != url || offlineWebViewMode || isDestroyed) return
+        val detail = JSONObject().put("text", text).put("error", error)
+        target.evaluateJavascript("window.dispatchEvent(new CustomEvent('jackyun-ai-voice-result',{detail:JSON.parse(${JSONObject.quote(detail.toString())})}));", null)
+    }
+
+    private fun beginVoiceInput() {
+        runOnUiThread {
+            if (offlineWebViewMode || !foregroundActive || isDestroyed || voiceView != null) return@runOnUiThread
+            voiceView = webView
+            voiceUrl = webView.url
+            try {
+                voiceLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                })
+            } catch (_: Exception) { finishVoiceInput("", "此设备没有可用的系统语音识别服务") }
+        }
+    }
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ -> }
@@ -206,7 +329,9 @@ class MainActivity : AppCompatActivity() {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_MAC_LAN_URL = "mac_lan_url"
-        private const val KEY_MAC_LAN_PIN = "mac_lan_pin"
+        private const val KEY_MAC_LAN_PIN = "mac_lan_pin" // remove legacy persisted PIN after upgrade
+        private const val KEY_MAC_RESUME_PROOF = "mac_resume_proof"
+        private const val KEY_AUTO_ROUTE = "auto_portal_route"
         private const val KEY_KEEP_AWAKE = "keep_awake"
         private const val CHANNEL_ID = "jackyun_focus_channel"
         private const val OBSIDIAN_BG = "#09090D"
@@ -232,13 +357,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor(OBSIDIAN_BG))
         }
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor(OBSIDIAN_BG))
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-        }
+        webView = createWorkspaceWebView()
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -296,20 +415,28 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(rootContainer)
 
-        val assetLoader = WebViewAssetLoader.Builder()
+        assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
         configureCookies()
-        configureWebView(assetLoader)
+        configureWebView(assetLoader, offlineOnly = false)
         configureDownloads()
         configureBackNavigation()
 
+        prefs.edit().remove(KEY_MAC_LAN_PIN).apply()
         registerNetworkRecoveryCallback()
         rootContainer.postDelayed({ dismissSplashOverlay() }, 3500L)
 
         val initialUrl = resolveLaunchUrl(intent)
-        loadPortalUrl(initialUrl)
+        val initialUri = Uri.parse(initialUrl)
+        val cachedLanLanding = initialUri.port == 45820 && initialUri.path in listOf("", "/", "/m", "/dashboard") &&
+            readOfflineFile("offline_pack.json").isNotEmpty()
+        // Show the cached workspace immediately; entering live mode is deliberate.
+        val shortcut = offlineShortcutUrl(intent)
+        if (shortcut != null) loadPortalUrl(shortcut)
+        else if (intent?.data == null && prefs.getBoolean(KEY_AUTO_ROUTE, false)) openPreferredWorkspace()
+        else loadPortalUrl(if (cachedLanLanding) offlineFallbackUrl else initialUrl)
         handleShortcutActions(intent)
         handleIncomingShareIntent(intent)
     }
@@ -324,7 +451,7 @@ class MainActivity : AppCompatActivity() {
                     showMacConnectHubDialog()
                     return
                 }
-                val target = resolveLaunchUrl(intent)
+                val target = offlineShortcutUrl(intent) ?: resolveLaunchUrl(intent)
                 loadPortalUrl(target)
                 return
             }
@@ -343,11 +470,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        foregroundActive = true
         startLanHostDiscovery()
+        scheduleConnectionCheck(0)
+        notifyOfflineNetworkAvailable()
     }
 
     override fun onPause() {
         super.onPause()
+        foregroundActive = false
+        connectionHandler.removeCallbacks(reconnectTick)
         stopLanHostDiscovery()
         CookieManager.getInstance().flush()
     }
@@ -363,7 +495,7 @@ class MainActivity : AppCompatActivity() {
         if (nums[0] == 169 && nums[1] == 254) return false
         if (nums[0] == 198 && (nums[1] == 18 || nums[1] == 19)) return false
         if (nums[0] == 100 && nums[1] in 64..127) return false
-        return true
+        return isPrivateLanHost(ip)
     }
 
     private fun probeLanPing(baseUrl: String, timeoutMs: Int = 1200): JSONObject? {
@@ -371,6 +503,7 @@ class MainActivity : AppCompatActivity() {
         return try {
             conn = (URL("${baseUrl.trimEnd('/')}/__lan_ping").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 useCaches = false
@@ -378,7 +511,7 @@ class MainActivity : AppCompatActivity() {
             if (conn.responseCode == 200) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
-                if (json.optBoolean("ok", false)) json else null
+                if (json.optBoolean("ok", false) && json.optString("product") == "JackYun Desktop") json else null
             } else {
                 null
             }
@@ -390,7 +523,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun recordVerifiedLanHost(serviceName: String, baseUrl: String) {
-        val cleanBase = baseUrl.trimEnd('/')
+        val cleanBase = normalizeLanHostBaseUrl(baseUrl)
+        if (cleanBase.isEmpty()) return
         val isNew: Boolean
         synchronized(discoveredLanHosts) {
             // Remove any older entry pointing to the same baseUrl to avoid duplicates
@@ -399,6 +533,7 @@ class MainActivity : AppCompatActivity() {
             isNew = !discoveredLanHosts.containsKey(serviceName)
             discoveredLanHosts[serviceName] = cleanBase
         }
+        notifyOfflineNetworkAvailable()
         if (isNew) {
             runOnUiThread {
                 Toast.makeText(
@@ -437,6 +572,9 @@ class MainActivity : AppCompatActivity() {
                             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
                             override fun onServiceResolved(info: NsdServiceInfo) {
                                 val hostPort = if (info.port > 0) info.port else 45820
+                                if (hostPort != 45820) return
+                                val scheme = if (info.attributes?.get("scheme")?.toString(Charsets.UTF_8) == "https") "https" else "http"
+                                val tlsHost = info.attributes?.get("tlsHost")?.toString(Charsets.UTF_8).orEmpty()
                                 val txtLanIp = try {
                                     info.attributes?.get("lanIp")?.let { String(it, Charsets.UTF_8).trim() }
                                 } catch (_: Exception) {
@@ -446,15 +584,18 @@ class MainActivity : AppCompatActivity() {
                                 val candidates = linkedSetOf<String>()
                                 if (isUsableLanIpv4(txtLanIp)) candidates.add(txtLanIp!!)
                                 if (isUsableLanIpv4(resolvedAddr)) candidates.add(resolvedAddr!!)
-                                if (candidates.isEmpty()) return
+                                val urls = linkedSetOf<String>()
+                                if (scheme == "https" && tlsHost.isNotBlank()) {
+                                    val base = normalizeLanHostBaseUrl("https://$tlsHost:$hostPort")
+                                    if (base.isNotEmpty()) urls.add(base)
+                                }
+                                for (ip in candidates) urls.add("$scheme://$ip:$hostPort")
                                 val svcName = info.serviceName.ifBlank { "Mac 主机" }
                                 ioExecutor.execute {
-                                    for (ip in candidates) {
-                                        val url = "http://$ip:$hostPort"
+                                    for (url in urls) {
                                         val ping = probeLanPing(url, 1500)
                                         if (ping != null) {
-                                            val displayName = ping.optString("hostName", svcName).ifBlank { svcName }
-                                            recordVerifiedLanHost(displayName, url)
+                                            recordVerifiedLanHost(svcName, url)
                                             break
                                         }
                                     }
@@ -475,7 +616,12 @@ class MainActivity : AppCompatActivity() {
      * Mac Internet Sharing 192.168.2.1) and campus Wi-Fi networks where mDNS/Bonjour is blocked.
      */
     private fun probeHotspotLanHosts(onDone: (() -> Unit)? = null) {
+        if (!hotspotScanInFlight.compareAndSet(false, true)) {
+            if (onDone != null) runOnUiThread { onDone() }
+            return
+        }
         ioExecutor.execute {
+            try {
             val candidates = linkedSetOf<String>()
             val savedMac = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
             if (savedMac.isNotEmpty()) candidates.add(savedMac)
@@ -498,13 +644,15 @@ class MainActivity : AppCompatActivity() {
                     recordVerifiedLanHost(name, baseUrl)
                 }
             }
-            if (onDone != null) {
-                runOnUiThread { onDone() }
+            } finally {
+                hotspotScanInFlight.set(false)
+                if (onDone != null) runOnUiThread { onDone() }
             }
         }
     }
 
     private fun stopLanHostDiscovery() {
+        synchronized(discoveredLanHosts) { discoveredLanHosts.clear() }
         val listener = nsdDiscoveryListener ?: return
         nsdDiscoveryListener = null
         try {
@@ -514,6 +662,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        foregroundActive = false
+        connectionHandler.removeCallbacksAndMessages(null)
+        voiceView = null
+        voiceUrl = null
         networkCallback?.let { cb ->
             try {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -521,6 +673,11 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {}
         }
         ioExecutor.shutdownNow()
+        if (::webView.isInitialized) {
+            webView.removeJavascriptInterface("JackYunAndroid")
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
     }
 
     private fun registerNetworkRecoveryCallback() {
@@ -528,36 +685,126 @@ class MainActivity : AppCompatActivity() {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    val configured = prefs.getString(KEY_SERVER_URL, "").orEmpty()
-                    val isLanConfigured = configured.contains(":45820")
-                    if (isLanConfigured) {
-                        // Wi-Fi <-> Personal Hotspot switch: re-probe Mac LAN IP and auto-reconnect
-                        probeHotspotLanHosts {
-                            val current = webView.url.orEmpty()
-                            if (current.startsWith(offlineFallbackUrl)) {
-                                val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull() }
-                                val landing = "/dashboard"
-                                if (found != null) {
-                                    prefs.edit().putString(KEY_SERVER_URL, "$found$landing").apply()
-                                    loadPortalUrl("$found$landing")
-                                } else {
-                                    loadPortalUrl(resolveTargetUrl())
-                                }
-                            }
-                        }
-                    } else {
-                        runOnUiThread {
-                            val current = webView.url.orEmpty()
-                            if (current.startsWith(offlineFallbackUrl)) {
-                                loadPortalUrl(resolveTargetUrl())
-                            }
-                        }
+                    // Keep the open card, task or timer intact on network handoffs.
+                    scheduleConnectionCheck(600)
+                    runOnUiThread {
+                        if (!foregroundActive || isDestroyed) return@runOnUiThread
+                        notifyOfflineNetworkAvailable()
+                        if (nsdDiscoveryListener != null) {
+                            stopLanHostDiscovery()
+                            startLanHostDiscovery()
+                        } else probeHotspotLanHosts()
                     }
+                }
+                override fun onLost(network: Network) { scheduleConnectionCheck(600) }
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    scheduleConnectionCheck(1500)
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
             networkCallback = cb
         } catch (_: Exception) {}
+    }
+
+    /** Single-flight foreground recovery. Never navigate away from an active learning session. */
+    private fun scheduleConnectionCheck(delayMs: Long) {
+        connectionHandler.post {
+            if (!foregroundActive || isDestroyed) return@post
+            connectionHandler.removeCallbacks(reconnectTick)
+            nextRetryAt = System.currentTimeMillis() + delayMs
+            connectionHandler.postDelayed(reconnectTick, delayMs)
+        }
+    }
+
+    private fun setConnectionState(state: String, code: String) {
+        synchronized(connectionLock) {
+            connectionCheckedAt = System.currentTimeMillis()
+            if (connectionState != state || connectionEvents.isEmpty()) {
+                connectionState = state
+                connectionEvents.addLast(JSONObject().put("at", connectionCheckedAt).put("state", state).put("code", code))
+                while (connectionEvents.size > 40) connectionEvents.removeFirst()
+            }
+        }
+        runOnUiThread {
+            if (!isDestroyed && ::webView.isInitialized && offlineWebViewMode) {
+                webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('jackyun-connection-state',{detail:JSON.parse(${JSONObject.quote(connectionDiagnostics())})}));", null)
+            }
+        }
+    }
+
+    private fun connectionDiagnostics(): String = synchronized(connectionLock) {
+        val syncing = syncActivityCount.get() > 0 || rememberedSyncInFlight.get()
+        JSONObject().put("state", if (syncing) "syncing" else connectionState)
+            .put("syncing", syncing)
+            .put("paired", !prefs.getString(KEY_MAC_LAN_URL, "").isNullOrBlank())
+            .put("attempts", connectionAttempts)
+            .put("nextRetrySec", ((nextRetryAt - System.currentTimeMillis()).coerceAtLeast(0L) + 999) / 1000)
+            .put("checkedAt", connectionCheckedAt).put("route", connectionRoute)
+            .put("events", JSONArray(connectionEvents.toList()))
+            .toString()
+    }
+
+    private fun shareConnectionDiagnostics() {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            val text = "JackYun Android ${BuildConfig.VERSION_NAME} · SDK ${Build.VERSION.SDK_INT}\n" +
+                JSONObject(connectionDiagnostics()).toString(2)
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }, "分享脱敏连接诊断"))
+        }
+    }
+
+    private fun checkRememberedConnection() {
+        if (!foregroundActive || isDestroyed || !recoveryInFlight.compareAndSet(false, true)) return
+        val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        if (saved.isEmpty()) {
+            recoveryInFlight.set(false)
+            connectionAttempts = 0
+            setConnectionState("idle", "not-paired")
+            return
+        }
+        if (rememberedSyncInFlight.get() || syncActivityCount.get() > 0) {
+            recoveryInFlight.set(false)
+            scheduleConnectionCheck(5000)
+            return
+        }
+        val previous = connectionState
+        if (previous != "connected") setConnectionState("checking", "probe")
+        ioExecutor.execute {
+            try {
+                val base = findRememberedMac()
+                val connected = base.isNotEmpty()
+                val status = if (connected) "connected" else if (pairedSessionCookie(saved).isEmpty()) "auth-required" else "offline"
+                if (connected) connectionAttempts = 0 else connectionAttempts += 1
+                setConnectionState(status, if (connected) "authenticated" else if (status == "auth-required") "missing-session" else "not-reachable")
+                if (connected && (previous != "connected" || saved != base)) notifyOfflineNetworkAvailable()
+            } finally {
+                recoveryInFlight.set(false)
+                val delay = if (connectionAttempts == 0) 25000L else (2000L shl (connectionAttempts - 1).coerceIn(0, 4)).coerceAtMost(30000)
+                scheduleConnectionCheck(delay)
+            }
+        }
+    }
+
+    private fun notifyOfflineNetworkAvailable() {
+        runOnUiThread {
+            if (foregroundActive && !isDestroyed && ::webView.isInitialized && webView.url?.startsWith(offlineFallbackUrl) == true) {
+                webView.evaluateJavascript("window.__JACKYUN_NETWORK_AVAILABLE__ && window.__JACKYUN_NETWORK_AVAILABLE__()", null)
+            }
+        }
+    }
+
+    private fun offlineShortcutUrl(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        if (uri.scheme != "jackyun" || uri.host != "open") return null
+        return when (uri.pathSegments.firstOrNull()) {
+            "cue" -> "$offlineFallbackUrl#cue"
+            "tasks" -> "$offlineFallbackUrl#tasks"
+            "focus" -> "$offlineFallbackUrl#focus"
+            else -> null
+        }
     }
 
     private fun resolveLaunchUrl(intent: Intent?): String {
@@ -572,6 +819,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val raw = uri.toString()
+            canonicalOfflineLocation(raw)?.let { return it }
             if (isValidHttpUrl(raw)) return raw
         }
         return resolveTargetUrl()
@@ -663,9 +911,8 @@ class MainActivity : AppCompatActivity() {
     private fun currentDeviceClass(): String {
         val cfg = resources.configuration
         val widthDp = cfg.screenWidthDp
-        val smallestDp = cfg.smallestScreenWidthDp
         return when {
-            smallestDp >= 600 || widthDp >= 900 -> "tablet"
+            widthDp >= 840 -> "tablet"
             widthDp >= 600 -> "foldable"
             widthDp <= 380 -> "phone-compact"
             else -> "phone"
@@ -693,10 +940,10 @@ class MainActivity : AppCompatActivity() {
                 root.setAttribute('data-jy-platform', 'android');
                 root.setAttribute('data-jy-device', '$deviceClass');
                 root.setAttribute('data-jy-orientation', '$orientation');
-                root.style.setProperty('--jy-safe-top', '${safeTopPx}px');
-                root.style.setProperty('--jy-safe-bottom', '${safeBottomPx}px');
-                root.style.setProperty('--jy-safe-left', '${safeLeftPx}px');
-                root.style.setProperty('--jy-safe-right', '${safeRightPx}px');
+                root.style.setProperty('--jy-safe-top', '0px');
+                root.style.setProperty('--jy-safe-bottom', '0px');
+                root.style.setProperty('--jy-safe-left', '0px');
+                root.style.setProperty('--jy-safe-right', '0px');
                 root.style.setProperty('--jy-ime-height', '${imeBottomPx}px');
                 window.__JACKYUN_ANDROID__ = {
                   platform: 'android',
@@ -717,28 +964,89 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createWorkspaceWebView(): WebView = WebView(this).apply {
+        setBackgroundColor(Color.parseColor(when (activeThemeName) {
+            "light" -> LIGHT_BG
+            "gray" -> GRAY_BG
+            else -> OBSIDIAN_BG
+        }))
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        overScrollMode = View.OVER_SCROLL_NEVER
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+    }
+
+    private fun isBundledOfflineAsset(uri: Uri, allowPageOnly: Boolean = false): Boolean {
+        if (uri.scheme != "https" || uri.host != ASSET_HOST || uri.port != -1 ||
+            uri.userInfo != null || uri.encodedQuery != null) return false
+        return uri.encodedPath in if (allowPageOnly) listOf("/assets/www/offline.html")
+            else listOf("/assets/www/offline.html", "/assets/www/offline-model.js", "/assets/www/offline-layout.css")
+    }
+
+    private fun canonicalOfflineLocation(raw: String): String? {
+        val uri = Uri.parse(raw)
+        // Older shortcuts may still contain file:///android_asset paths. Rewrite
+        // only this exact document to the bundled HTTPS origin, preserving its tab.
+        if (uri.scheme == "file" && uri.host.isNullOrEmpty() && uri.encodedQuery == null &&
+            uri.encodedPath == "/android_asset/www/offline.html") {
+            return Uri.parse(offlineFallbackUrl).buildUpon().encodedFragment(uri.encodedFragment).build().toString()
+        }
+        return raw.takeIf { isBundledOfflineAsset(uri, allowPageOnly = true) }
+    }
+
+    // A separate, restricted WebView lifetime for local personal data. Remote pages
+    // never receive an offline-capable bridge, including during navigation/iframe races.
+    private fun openWebLocation(url: String) {
+        routeGeneration.incrementAndGet()
+        connectionRoute = if (canonicalOfflineLocation(url) != null) "offline" else "online"
+        voiceView = null
+        voiceUrl = null
+        val bundledUrl = canonicalOfflineLocation(url)
+        val offline = bundledUrl != null
+        if (offline != offlineWebViewMode) {
+            exitCustomVideoFullscreen()
+            filePathCallback?.onReceiveValue(null)
+            filePathCallback = null
+            pendingCameraUri = null
+            val previous = webView
+            previous.stopLoading()
+            previous.removeJavascriptInterface("JackYunAndroid")
+            rootContainer.removeView(previous)
+            previous.destroy()
+            offlineWebViewMode = offline
+            webView = createWorkspaceWebView()
+            rootContainer.addView(webView, 0, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            configureCookies()
+            configureWebView(assetLoader, offlineOnly = offline)
+            configureDownloads()
+        }
+        webView.loadUrl(bundledUrl ?: url)
+    }
+
     private fun configureCookies() {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
+        cookieManager.setAcceptThirdPartyCookies(webView, !offlineWebViewMode)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebView(assetLoader: WebViewAssetLoader) {
+    private fun configureWebView(assetLoader: WebViewAssetLoader, offlineOnly: Boolean) {
+        val boundWebView = webView
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
-            javaScriptCanOpenWindowsAutomatically = true
+            allowFileAccess = !offlineOnly
+            allowContentAccess = !offlineOnly
+            javaScriptCanOpenWindowsAutomatically = !offlineOnly
             setSupportMultipleWindows(false)
             loadWithOverviewMode = true
             useWideViewPort = true
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = if (offlineOnly) WebSettings.MIXED_CONTENT_NEVER_ALLOW else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = if (isNetworkAvailable()) {
                 WebSettings.LOAD_DEFAULT
             } else {
@@ -751,21 +1059,43 @@ class MainActivity : AppCompatActivity() {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, true)
         }
 
-        webView.addJavascriptInterface(JackYunBridge(), "JackYunAndroid")
+        webView.addJavascriptInterface(JackYunBridge(offlineOnly), "JackYunAndroid")
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest
             ): WebResourceResponse? {
-                return assetLoader.shouldInterceptRequest(request.url)
+                if (!offlineOnly && request.url.host == ASSET_HOST) {
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden",
+                        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+                }
+                if (offlineOnly) {
+                    if (!isBundledOfflineAsset(request.url) ||
+                        (request.isForMainFrame && !isBundledOfflineAsset(request.url, allowPageOnly = true))) {
+                        return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden",
+                            mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+                val localResponse = assetLoader.shouldInterceptRequest(request.url)
+                if (offlineOnly && localResponse == null) {
+                    return WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
+                        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+                }
+                return localResponse
             }
 
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
             ): Boolean {
+                if (view !== webView) return true
                 val uri = request.url ?: return false
+                if (offlineOnly) return !request.isForMainFrame || !isBundledOfflineAsset(uri, allowPageOnly = true)
+                if (isBundledOfflineAsset(uri, allowPageOnly = true)) {
+                    if (request.isForMainFrame) openWebLocation(uri.toString())
+                    return true
+                }
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 if (scheme != "http" && scheme != "https") {
                     return openExternalIntent(uri)
@@ -778,14 +1108,17 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 super.onPageCommitVisible(view, url)
+                if (view !== webView) return
                 dismissSplashOverlay()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                if (view !== webView) return
                 progressBar.visibility = View.GONE
                 dismissSplashOverlay()
                 CookieManager.getInstance().flush()
+                if (url != null) finishQrPairingIfNeeded(url)
                 if (url != null && !url.startsWith(offlineFallbackUrl)) {
                     injectMacOsParityAndBridges(view)
                 }
@@ -797,13 +1130,14 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError
             ) {
                 super.onReceivedError(view, request, error)
-                if (!request.isForMainFrame) return
+                if (view !== webView || !request.isForMainFrame || offlineOnly) return
                 val failingUrl = request.url?.toString().orEmpty()
                 if (failingUrl.startsWith(offlineFallbackUrl)) return
                 runOnUiThread {
+                    if (view !== webView) return@runOnUiThread
                     progressBar.visibility = View.GONE
                     dismissSplashOverlay()
-                    webView.loadUrl(offlineFallbackUrl)
+                    openWebLocation(offlineFallbackUrl)
                 }
             }
         }
@@ -811,6 +1145,7 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 super.onProgressChanged(view, newProgress)
+                if (view !== webView) return
                 if (newProgress in 1..99) {
                     progressBar.visibility = View.VISIBLE
                     progressBar.progress = newProgress
@@ -820,7 +1155,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (view == null) return
+                if (view == null || offlineOnly || webView !== boundWebView) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
                 if (customVideoView != null) {
                     callback?.onCustomViewHidden()
                     return
@@ -842,11 +1180,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onHideCustomView() {
-                exitCustomVideoFullscreen()
+                if (webView === boundWebView) exitCustomVideoFullscreen()
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
+                if (offlineOnly || webView !== boundWebView) { request.deny(); return }
                 runOnUiThread {
+                    if (webView !== boundWebView) { request.deny(); return@runOnUiThread }
                     val grants = request.resources
                     val needsCamera = grants.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                     val needsAudio = grants.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
@@ -877,6 +1217,7 @@ class MainActivity : AppCompatActivity() {
                 filePathCallback: ValueCallback<Array<Uri>>,
                 fileChooserParams: FileChooserParams
             ): Boolean {
+                if (offlineOnly || webView !== boundWebView) return false
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
                 pendingCameraUri = null
@@ -1060,17 +1401,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun resolveTargetUrl(): String {
         val custom = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim()
-        return if (isValidHttpUrl(custom)) custom else defaultPortalUrl
+        return if (isValidHttpUrl(custom)) custom else offlineFallbackUrl
     }
 
     private fun isPrivateLanHost(host: String): Boolean {
         val h = host.lowercase()
         if (h == "localhost" || h == "127.0.0.1" || h.endsWith(".local")) return true
-        if (h.startsWith("192.168.") || h.startsWith("10.")) return true
-        if (h.startsWith("172.")) {
-            val second = h.split(".").getOrNull(1)?.toIntOrNull() ?: -1
-            if (second in 16..31) return true
-        }
+        val octets = h.split(".").map { it.toIntOrNull() }
+        if (octets.size != 4 || octets.any { it == null || it !in 0..255 }) return false
+        if (octets[0] == 10 || (octets[0] == 192 && octets[1] == 168)) return true
+        if (octets[0] == 172 && (octets[1] ?: -1) in 16..31) return true
         return false
     }
 
@@ -1081,29 +1421,155 @@ class MainActivity : AppCompatActivity() {
         return try {
             val uri = Uri.parse(withScheme)
             val host = uri.host?.trim().orEmpty()
-            if (host.isEmpty()) return ""
+            if (host.isEmpty() || !isPrivateLanHost(host) || uri.userInfo != null) return ""
             val scheme = if (uri.scheme == "https") "https" else "http"
             val port = when {
                 uri.port == 45818 -> 45820 // Migrate legacy LocalDrop port to unified LAN Host port
                 uri.port > 0 -> uri.port
                 else -> 45820
             }
+            if (port != 45820) return ""
             "$scheme://$host:$port"
         } catch (_: Exception) {
             ""
         }
     }
 
-    private fun loadPortalUrl(url: String) {
-        val target = url.trim()
-        if (target == offlineFallbackUrl) {
-            dismissSplashOverlay()
-            webView.loadUrl(offlineFallbackUrl)
+    private fun finishQrPairingIfNeeded(url: String) {
+        val pending = pendingQrJoinBase
+        val base = normalizeLanHostBaseUrl(url)
+        val path = Uri.parse(url).path.orEmpty()
+        if (pending.isEmpty() || pending != base || path in listOf("/__lan_join", "/__lan_login")) return
+        val session = pairedSessionCookie(base)
+        if (session.isEmpty()) return
+        pendingQrJoinBase = ""
+        ioExecutor.execute {
+            val ping = probeLanPing(base, 1000)
+            if (ping == null || (ping.optInt("resumeProofVersion") == 1 && !verifyPairedHost(base, session))) return@execute
+            val summary = syncOfflinePackWithMac(base)
+            if (!summary.optBoolean("ok")) {
+                runOnUiThread { Toast.makeText(this, summary.optString("error", "配对后同步失败"), Toast.LENGTH_LONG).show() }
+                return@execute
+            }
+            prefs.edit().putString(KEY_MAC_LAN_URL, base)
+                .putString(KEY_SERVER_URL, adaptLandingUrl("$base/m"))
+                .putBoolean(KEY_MAC_RESUME_PROOF, ping.optInt("resumeProofVersion") == 1).apply()
+            runOnUiThread { Toast.makeText(this, "已配对 Mac 并缓存离线数据", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun pairedSessionCookie(base: String): String {
+        return CookieManager.getInstance().getCookie(base).orEmpty().split(';')
+            .map { it.trim() }.firstOrNull { it.startsWith("jackyun_lan_session=") }
+            ?.substringAfter('=').orEmpty().takeIf { Regex("^[a-f0-9]{48}$").matches(it) }.orEmpty()
+    }
+
+    private fun toHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private fun verifyPairedHost(base: String, session: String): Boolean {
+        if (session.isEmpty()) return false
+        var conn: HttpURLConnection? = null
+        return try {
+            val nonce = toHex(ByteArray(32).also { SecureRandom().nextBytes(it) })
+            val fingerprint = toHex(MessageDigest.getInstance("SHA-256").digest(session.toByteArray(Charsets.UTF_8)))
+            val verifier = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(session.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            }
+            val expected = toHex(verifier.doFinal("jackyun-lan-resume-v1:$nonce".toByteArray(Charsets.UTF_8)))
+            conn = (URL("$base/__lan_resume_proof").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"; instanceFollowRedirects = false
+                connectTimeout = 1200; readTimeout = 1200; useCaches = false
+                setRequestProperty("X-JackYun-Session-Hash", fingerprint)
+                setRequestProperty("X-JackYun-Nonce", nonce)
+            }
+            if (conn.responseCode != 200) false else {
+                val body = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                body.optBoolean("ok") && MessageDigest.isEqual(
+                    body.optString("proof").toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
+            }
+        } catch (_: Exception) { false }
+        finally { conn?.disconnect() }
+    }
+
+    // Only migrate an existing session when the new address proves possession of that
+    // session. HTTPS uses platform certificate validation; NEVER downgrade to HTTP.
+    private fun resumePairedHost(saved: String, candidate: String): Boolean {
+        if (saved.isEmpty() || candidate.isEmpty() || Uri.parse(saved).scheme != Uri.parse(candidate).scheme) return false
+        val session = pairedSessionCookie(saved)
+        val ping = probeLanPing(candidate, 900) ?: return false
+        if (session.isEmpty()) return false
+        if (ping.optInt("resumeProofVersion") != 1) {
+            return saved == candidate && !prefs.getBoolean(KEY_MAC_RESUME_PROOF, false)
+        }
+        if (!verifyPairedHost(candidate, session)) return false
+        if (saved != candidate) {
+            CookieManager.getInstance().setCookie(candidate,
+                "jackyun_lan_session=$session; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800" +
+                    if (candidate.startsWith("https://")) "; Secure" else "")
+            CookieManager.getInstance().flush()
+        }
+        return true
+    }
+
+    private fun findRememberedMac(): String = synchronized(routeRecoveryLock) {
+        val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        if (saved.isEmpty()) return@synchronized ""
+        val candidates = linkedSetOf(saved)
+        synchronized(discoveredLanHosts) { candidates.addAll(discoveredLanHosts.values) }
+        for (candidate in candidates) {
+            if (!resumePairedHost(saved, candidate)) continue
+            if (normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty()) != saved) return@synchronized ""
+            if (candidate != saved) {
+                val configured = prefs.getString(KEY_SERVER_URL, "").orEmpty()
+                val editor = prefs.edit().putString(KEY_MAC_LAN_URL, candidate)
+                if (normalizeLanHostBaseUrl(configured) == saved) {
+                    val path = Uri.parse(configured).encodedPath.orEmpty()
+                    editor.putString(KEY_SERVER_URL, adaptLandingUrl(candidate + path))
+                }
+                editor.apply()
+            }
+            if (candidate != saved) prefs.edit().putBoolean(KEY_MAC_RESUME_PROOF, true).apply()
+            return@synchronized candidate
+        }
+        ""
+    }
+
+    private fun openPreferredWorkspace() {
+        val generation = routeGeneration.incrementAndGet()
+        // Local-first: never force-load remote jackyun.top on startup.
+        // Open the built-in offline study workbench immediately, or reconnect to a paired Mac on LAN.
+        if (readOfflineFile("offline_pack.json").isNotEmpty()) {
+            loadPortalUrl(offlineFallbackUrl)
             return
         }
-        if (!isNetworkAvailable()) {
+        ioExecutor.execute {
+            val remembered = findRememberedMac()
+            runOnUiThread {
+                if (!isDestroyed && routeGeneration.get() == generation)
+                    loadPortalUrl(if (remembered.isNotEmpty()) "$remembered/m" else offlineFallbackUrl)
+            }
+        }
+    }
+
+    private fun adaptLandingUrl(raw: String): String {
+        val uri = Uri.parse(raw)
+        if (uri.path !in listOf("", "/", "/m", "/dashboard") || uri.port != 45820) return raw
+        val path = if (resources.configuration.screenWidthDp >= 600) "/dashboard" else "/m"
+        return uri.buildUpon().path(path).build().toString()
+    }
+
+    private fun loadPortalUrl(url: String) {
+        val generation = routeGeneration.incrementAndGet()
+        val target = url.trim()
+        val offline = canonicalOfflineLocation(target)
+        if (offline != null) {
             dismissSplashOverlay()
-            webView.loadUrl(offlineFallbackUrl)
+            openWebLocation(offline)
+            return
+        }
+        if (!isNetworkAvailable() && !target.contains(":45820")) {
+            dismissSplashOverlay()
+            openWebLocation(offlineFallbackUrl)
             return
         }
         val uri = try { Uri.parse(target) } catch (_: Exception) { null }
@@ -1112,19 +1578,29 @@ class MainActivity : AppCompatActivity() {
         if (isLanTarget) {
             val baseUrl = normalizeLanHostBaseUrl(target)
             if (baseUrl.isNotEmpty()) {
+                // An explicit user-opened pairing QR may establish a new browser session.
+                // No cached credentials are sent to a different origin prior to proof.
+                if (uri?.path == "/__lan_join" && Regex("^[a-f0-9]{36}$").matches(uri.getQueryParameter("token").orEmpty())) {
+                    pendingQrJoinBase = baseUrl
+                    openWebLocation(target)
+                    return
+                }
                 ioExecutor.execute {
-                    val ping = probeLanPing(baseUrl, 1800)
+                    val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+                    val recovered = if (saved == baseUrl) findRememberedMac() else ""
+                    val synced = if (recovered.isNotEmpty()) syncOfflinePackWithMac(recovered) else null
                     runOnUiThread {
-                        if (ping != null) {
+                        if (isDestroyed || routeGeneration.get() != generation) return@runOnUiThread
+                        if (recovered.isNotEmpty() && synced?.optBoolean("ok") == true) {
                             webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            webView.loadUrl(target)
-                            ioExecutor.execute { syncOfflinePackWithMac(baseUrl) }
+                            val resolvedTarget = recovered + Uri.parse(target).encodedPath.orEmpty() + (Uri.parse(target).encodedQuery?.let { "?$it" } ?: "")
+                            openWebLocation(adaptLandingUrl(resolvedTarget))
                         } else {
                             dismissSplashOverlay()
-                            webView.loadUrl(offlineFallbackUrl)
+                            openWebLocation(offlineFallbackUrl)
                             Toast.makeText(
                                 this@MainActivity,
-                                "Mac 当前未在线，已切换至本地离线学习工作台",
+                                synced?.optString("error", "Mac 暂未连接") ?: "Mac 暂未连接，已打开离线工作台",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -1134,7 +1610,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-        webView.loadUrl(target)
+        openWebLocation(adaptLandingUrl(target))
     }
 
     private fun shouldStayInApp(host: String): Boolean {
@@ -1285,151 +1761,109 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pushBytesToMacLan(fileName: String, mimeType: String, bytes: ByteArray) {
-        val macBase = normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
-        val macPin = prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty().trim()
-        if (macBase.isEmpty() || !Regex("^\\d{6}$").matches(macPin)) {
-            runOnUiThread {
-                Toast.makeText(this, "请先在「Mac 互联中心」填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_LONG).show()
-                showMacConnectHubDialog()
-            }
-            return
-        }
         ioExecutor.execute {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL("$macBase/lan/files/upload").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 20000
-                    setRequestProperty("X-JackYun-Pin", macPin)
-                    setRequestProperty("X-File-Name", URLEncoder.encode(fileName, "UTF-8"))
+                val macBase = findRememberedMac()
+                if (macBase.isEmpty()) throw IllegalStateException("请先连接已配对的 Mac")
+                conn = (URL("$macBase/__lan_upload").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                    connectTimeout = 8000; readTimeout = 20000
+                    setRequestProperty("Cookie", "jackyun_lan_session=${pairedSessionCookie(macBase)}")
+                    setRequestProperty("X-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
                     setRequestProperty("Content-Type", mimeType.ifBlank { "application/octet-stream" })
                 }
                 conn.outputStream.use { it.write(bytes) }
-                val code = conn.responseCode
-                conn.disconnect()
+                if (conn.responseCode !in 200..299) throw IllegalStateException("发送失败（HTTP ${conn.responseCode}）")
                 runOnUiThread {
-                    if (code in 200..299) {
-                        performHaptic("success")
-                        Toast.makeText(this, "已成功发送到 Mac 桌面端：$fileName", Toast.LENGTH_LONG).show()
-                    } else {
-                        Toast.makeText(this, "发送到 Mac 失败（HTTP $code），请检查配对码", Toast.LENGTH_LONG).show()
-                    }
+                    performHaptic("success")
+                    Toast.makeText(this, "已发送到 Mac：$fileName", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "无法连接 Mac（${e.message}），请确认在同一 Wi-Fi 并已开启局域网快传", Toast.LENGTH_LONG).show()
-                }
-            }
+                runOnUiThread { Toast.makeText(this, "无法发送到 Mac：${e.message}", Toast.LENGTH_LONG).show() }
+            } finally { conn?.disconnect() }
         }
     }
 
     private fun pushTextToMacLan(text: String) {
-        val macBase = normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
-        val macPin = prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty().trim()
-        if (macBase.isEmpty() || !Regex("^\\d{6}$").matches(macPin)) {
-            runOnUiThread {
-                Toast.makeText(this, "请先在「Mac 互联中心」填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_LONG).show()
-                showMacConnectHubDialog()
-            }
-            return
-        }
         ioExecutor.execute {
+            var conn: HttpURLConnection? = null
             try {
-                val payload = JSONObject().apply {
-                    put("text", text)
-                    put("from", "JackYun Android")
-                }.toString().toByteArray(Charsets.UTF_8)
-                val conn = (URL("$macBase/lan/files/text").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 15000
-                    setRequestProperty("X-JackYun-Pin", macPin)
+                val macBase = findRememberedMac()
+                if (macBase.isEmpty()) throw IllegalStateException("请先连接已配对的 Mac")
+                val payload = JSONObject().put("kind", "text").put("content", text).toString().toByteArray(Charsets.UTF_8)
+                conn = (URL("$macBase/__lan_relay").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                    connectTimeout = 8000; readTimeout = 15000
+                    setRequestProperty("Cookie", "jackyun_lan_session=${pairedSessionCookie(macBase)}")
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
                 conn.outputStream.use { it.write(payload) }
-                val code = conn.responseCode
-                conn.disconnect()
+                if (conn.responseCode !in 200..299) throw IllegalStateException("发送失败（HTTP ${conn.responseCode}）")
                 runOnUiThread {
-                    if (code in 200..299) {
-                        performHaptic("success")
-                        Toast.makeText(this, "已发送文本到 Mac 桌面端 LocalDrop", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this, "发送失败（HTTP $code），请检查配对码", Toast.LENGTH_LONG).show()
-                    }
+                    performHaptic("success")
+                    Toast.makeText(this, "已发送文本到 Mac", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "无法连接 Mac：${e.message}", Toast.LENGTH_LONG).show()
-                }
-            }
+                runOnUiThread { Toast.makeText(this, "无法发送到 Mac：${e.message}", Toast.LENGTH_LONG).show() }
+            } finally { conn?.disconnect() }
         }
     }
 
     private fun showMacInboxDialog() {
-        val macBase = normalizeLanUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
-        val macPin = prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty().trim()
-        if (macBase.isEmpty() || !Regex("^\\d{6}$").matches(macPin)) {
-            Toast.makeText(this, "请先填入 Mac 局域网地址与 6 位配对码", Toast.LENGTH_SHORT).show()
-            return
-        }
-        Toast.makeText(this, "正在获取 Mac LocalDrop 收件箱…", Toast.LENGTH_SHORT).show()
         ioExecutor.execute {
             try {
-                val conn = (URL("$macBase/lan/files").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 6000
-                    readTimeout = 10000
-                    setRequestProperty("X-JackYun-Pin", macPin)
+                val macBase = findRememberedMac()
+                if (macBase.isEmpty()) throw IllegalStateException("请先连接已配对的 Mac")
+                fun getItems(path: String, key: String): JSONArray {
+                    val conn = (URL(macBase + path).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"; instanceFollowRedirects = false
+                        connectTimeout = 6000; readTimeout = 10000
+                        setRequestProperty("Cookie", "jackyun_lan_session=${pairedSessionCookie(macBase)}")
+                    }
+                    return try {
+                        if (conn.responseCode !in 200..299) throw IllegalStateException("获取失败（HTTP ${conn.responseCode}）")
+                        JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray(key) ?: JSONArray()
+                    } finally { conn.disconnect() }
                 }
-                val code = conn.responseCode
-                val body = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else ""
-                conn.disconnect()
-                if (code !in 200..299) {
-                    runOnUiThread { Toast.makeText(this, "获取失败（HTTP $code），请检查配对码", Toast.LENGTH_LONG).show() }
-                    return@execute
-                }
-                val drops = JSONObject(body).optJSONArray("drops") ?: JSONArray()
-                val labels = mutableListOf<String>()
+                val textItems = getItems("/__lan_relay", "items")
+                val fileItems = getItems("/__lan_uploads", "files")
                 val items = mutableListOf<JSONObject>()
-                for (i in 0 until drops.length()) {
-                    val obj = drops.optJSONObject(i) ?: continue
+                val labels = mutableListOf<String>()
+                for (i in 0 until textItems.length()) {
+                    val obj = textItems.optJSONObject(i) ?: continue
                     items.add(obj)
-                    val kind = obj.optString("kind")
-                    val title = if (kind == "text") "📝 ${obj.optString("text").take(42)}" else "📄 ${obj.optString("name")}"
-                    labels.add(title)
+                    labels.add("文字 · " + obj.optString("content").take(42))
+                }
+                for (i in 0 until fileItems.length()) {
+                    val obj = fileItems.optJSONObject(i) ?: continue
+                    items.add(obj.put("kind", "file"))
+                    labels.add("文件 · " + obj.optString("name"))
                 }
                 runOnUiThread {
                     if (items.isEmpty()) {
-                        Toast.makeText(this, "Mac LocalDrop 暂无传输记录", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "LAN 接力收件箱暂无记录", Toast.LENGTH_SHORT).show()
                         return@runOnUiThread
                     }
                     AlertDialog.Builder(this)
-                        .setTitle("Mac 发来的文件与文字（点击下载/复制）")
+                        .setTitle("LAN 接力收件箱")
                         .setItems(labels.toTypedArray()) { _, which ->
                             val selected = items[which]
-                            if (selected.optString("kind") == "text") {
-                                val text = selected.optString("text")
-                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("JackYun Mac", text))
-                                performHaptic("success")
-                                Toast.makeText(this, "已复制 Mac 文本到剪贴板", Toast.LENGTH_SHORT).show()
-                            } else {
+                            if (selected.optString("kind") == "file") {
                                 val id = URLEncoder.encode(selected.optString("id"), "UTF-8")
-                                val name = selected.optString("name", "mac-file")
-                                val mime = selected.optString("mime", "application/octet-stream")
-                                val dlUrl = "$macBase/lan/files/download/$id?pin=${URLEncoder.encode(macPin, "UTF-8")}"
-                                enqueueDownload(dlUrl, name, mime)
+                                enqueueDownload("$macBase/__lan_uploads/$id", selected.optString("name", "mac-file"), "application/octet-stream")
+                            } else {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("JackYun Mac", selected.optString("content")))
+                                performHaptic("success")
+                                Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
                             }
                         }
                         .setNegativeButton("关闭", null)
                         .show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "连接 Mac 失败：${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "连接 Mac 失败：${e.message}", Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -1507,6 +1941,13 @@ class MainActivity : AppCompatActivity() {
                 onResult(false, "无法连接 $baseUrl，请确认 Mac 已开启「局域网本地服务器」且在同一 Wi-Fi / 热点下", baseUrl)
                 return@execute
             }
+            if (pin.isEmpty()) {
+                val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+                if (!resumePairedHost(saved, baseUrl)) {
+                    onResult(false, "无法验证已配对 Mac，请在 Mac 上查看新的 6 位配对码", baseUrl)
+                    return@execute
+                }
+            }
             if (pin.isNotEmpty()) {
                 if (!Regex("^\\d{6}$").matches(pin)) {
                     onResult(false, "配对码应为 6 位数字（可在 Mac 局域网弹窗查看）", baseUrl)
@@ -1517,10 +1958,12 @@ class MainActivity : AppCompatActivity() {
                     val payload = JSONObject().put("pin", pin).toString().toByteArray(Charsets.UTF_8)
                     conn = (URL("$baseUrl/__lan_login").openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
+                        instanceFollowRedirects = false
                         doOutput = true
                         connectTimeout = 4000
                         readTimeout = 4000
                         setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        setRequestProperty("User-Agent", "JackYunAndroid/${BuildConfig.VERSION_NAME}")
                     }
                     conn.outputStream.use { it.write(payload) }
                     val code = conn.responseCode
@@ -1540,7 +1983,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val cookieMgr = CookieManager.getInstance()
                     cookieMgr.setAcceptCookie(true)
-                    val setCookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"] ?: emptyList()
+                    val setCookies = conn.headerFields.entries.firstOrNull { it.key?.equals("Set-Cookie", ignoreCase = true) == true }?.value ?: emptyList()
                     for (rawCookie in setCookies) {
                         cookieMgr.setCookie(baseUrl, rawCookie)
                     }
@@ -1552,101 +1995,232 @@ class MainActivity : AppCompatActivity() {
                     try { conn?.disconnect() } catch (_: Exception) {}
                 }
             }
-            val landingUrl = "$baseUrl/m"
+            val landingUrl = adaptLandingUrl("$baseUrl/m")
+            val syncSummary = syncOfflinePackWithMac(baseUrl)
+            if (!syncSummary.optBoolean("ok") && !syncSummary.optBoolean("cacheUpdated")) {
+                onResult(false, syncSummary.optString("error", "同步失败，请重试"), baseUrl)
+                return@execute
+            }
             val editor = prefs.edit()
             editor.putString(KEY_MAC_LAN_URL, baseUrl)
-            if (pin.isNotEmpty()) editor.putString(KEY_MAC_LAN_PIN, pin)
+            editor.remove(KEY_MAC_LAN_PIN)
+            editor.putBoolean(KEY_MAC_RESUME_PROOF, ping.optInt("resumeProofVersion") == 1)
             editor.putString(KEY_SERVER_URL, landingUrl)
             editor.apply()
-            val syncSummary = syncOfflinePackWithMac(baseUrl)
+            if (!syncSummary.optBoolean("ok")) {
+                onResult(false, syncSummary.optString("error", "已配对，但离线回传失败"), baseUrl)
+                return@execute
+            }
             val syncNote = if (syncSummary.optBoolean("ok", false)) {
-                " · 已缓存 ${syncSummary.optInt("cueCount", 0)} 张错题 / ${syncSummary.optInt("taskCount", 0)} 项待办"
+                " · 已缓存 ${syncSummary.optInt("cueCount", 0)} 张 CUE / ${syncSummary.optInt("taskCount", 0)} 项待办" +
+                    (if (syncSummary.optInt("pending") > 0) " · ${syncSummary.optInt("pending")} 条仍待同步" else "") +
+                    (if (syncSummary.optInt("conflicts") > 0) " · ${syncSummary.optInt("conflicts")} 项冲突已处理，请查看同步记录" else "")
             } else ""
             onResult(true, "已连接 Mac 本地服务器$syncNote", landingUrl)
         }
     }
 
+    private fun readOfflineFile(name: String, strict: Boolean = false): String = synchronized(offlineFilesLock) {
+        val base = File(filesDir, name)
+        val file = android.util.AtomicFile(base)
+        try {
+            val raw = file.readFully().toString(Charsets.UTF_8)
+            if (strict && raw.isBlank()) throw IllegalStateException("空的离线持久文件")
+            raw
+        } catch (e: Exception) {
+            if (strict && (base.exists() || File(filesDir, "$name.bak").exists() || File(filesDir, "$name.new").exists())) throw e
+            ""
+        }
+    }
+
+    private fun parseOfflineQueue(raw: String): JSONObject {
+        val value = if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        for (key in value.keys()) {
+            if (key !in offlineOperationKeys) throw IllegalArgumentException("未知离线队列字段")
+            val rows = value.optJSONArray(key) ?: throw IllegalArgumentException("离线记录格式无效")
+            for (i in 0 until rows.length()) {
+                if (rows.optJSONObject(i) == null) throw IllegalArgumentException("离线记录格式无效")
+            }
+        }
+        return value
+    }
+
+    private fun writeOfflineFile(name: String, json: String): Boolean = synchronized(offlineFilesLock) {
+        val file = android.util.AtomicFile(File(filesDir, name))
+        try {
+            if (name == "offline_outbox.json") parseOfflineQueue(json) else JSONObject(json)
+            val stream = file.startWrite()
+            try {
+                stream.write(json.toByteArray(Charsets.UTF_8))
+                file.finishWrite(stream)
+                true
+            } catch (e: Exception) { file.failWrite(stream); false }
+        } catch (_: Exception) { false }
+    }
+
     private fun syncOfflinePackWithMac(baseUrl: String): JSONObject {
+        syncActivityCount.incrementAndGet()
+        setConnectionState("syncing", "pack-sync")
+        val result = try { syncOfflinePackInternal(baseUrl) }
+        catch (_: Exception) { JSONObject().put("ok", false).put("error", "同步失败，离线记录已保留") }
+        finally { syncActivityCount.decrementAndGet() }
+        setConnectionState(if (result.optBoolean("ok")) "connected" else "sync-error",
+            if (result.optBoolean("ok")) "pack-complete" else "pack-failed")
+        return result
+    }
+
+    private fun syncOfflinePackInternal(baseUrl: String): JSONObject = synchronized(offlineSyncLock) {
         val result = JSONObject()
         val cleanBase = normalizeLanHostBaseUrl(baseUrl)
-        if (cleanBase.isEmpty()) {
-            return result.put("ok", false).put("error", "未配置 Mac 地址")
-        }
+        if (cleanBase.isEmpty()) return@synchronized result.put("ok", false).put("error", "未配置 Mac 地址")
         val cookie = CookieManager.getInstance().getCookie(cleanBase).orEmpty()
+        val keys = offlineOperationKeys
+        fun queue(raw: String): JSONObject = parseOfflineQueue(raw)
+        fun count(obj: JSONObject): Int = keys.sumOf { obj.optJSONArray(it)?.length() ?: 0 }
+        val sent = try { queue(readOfflineFile("offline_outbox.json", strict = true)) } catch (_: Exception) {
+            return@synchronized result.put("ok", false).put("error", "离线队列无法读取，已保留文件")
+        }
+        val owner = prefs.getString("offline_pack_owner", "").orEmpty().ifBlank {
+            normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        }
+        fun pullPack(): String {
+            var c: HttpURLConnection? = null
+            try {
+                c = (URL("$cleanBase/__desktop/v1/offline-pack").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"; instanceFollowRedirects = false
+                    connectTimeout = 5000; readTimeout = 10000
+                    if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                }
+                if (c.responseCode !in 200..299) throw IllegalStateException(
+                    if (c.responseCode == 401 || c.responseCode == 403) "连接需要 Mac 配对码" else "Mac 返回 HTTP ${c.responseCode}")
+                val raw = c.inputStream.bufferedReader().use { it.readText() }
+                val pack = JSONObject(raw)
+                if (!pack.optBoolean("ok") || pack.optJSONArray("cues") == null || pack.optJSONArray("tasks") == null)
+                    throw IllegalStateException("Mac 返回了无效离线数据")
+                return raw
+            } finally { c?.disconnect() }
+        }
+        val preflight = try { pullPack() } catch (e: Exception) {
+            return@synchronized result.put("ok", false).put("error", e.message ?: "连接失败")
+        }
+        val hostId = JSONObject(preflight).optString("hostId")
+        val cachedHostId = prefs.getString("offline_pack_host_id", "").orEmpty().ifBlank {
+            try { JSONObject(readOfflineFile("offline_pack.json")).optString("hostId") } catch (_: Exception) { "" }
+        }
+        if (count(sent) > 0 && (
+                (cachedHostId.isNotEmpty() && hostId != cachedHostId) ||
+                (cachedHostId.isEmpty() && owner.isNotEmpty() && owner != cleanBase)
+            )) {
+            return@synchronized result.put("ok", false).put("error", "待回传记录属于原 Mac，请先连接原主机")
+        }
         var pushedReviews = 0
         var pushedTasks = 0
         var pushedNewTasks = 0
-
-        try {
-            val outboxFile = File(filesDir, "offline_outbox.json")
-            if (outboxFile.exists()) {
-                val rawOutbox = outboxFile.readText(Charsets.UTF_8).trim()
-                if (rawOutbox.isNotEmpty()) {
-                    val outboxObj = JSONObject(rawOutbox)
-                    val revLen = outboxObj.optJSONArray("reviews")?.length() ?: 0
-                    val updLen = outboxObj.optJSONArray("taskUpdates")?.length() ?: 0
-                    val newLen = outboxObj.optJSONArray("newTasks")?.length() ?: 0
-                    if (revLen + updLen + newLen > 0) {
-                        val pushConn = (URL("$cleanBase/__desktop/v1/offline-pack/push").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "POST"
-                            doOutput = true
-                            connectTimeout = 5000
-                            readTimeout = 8000
-                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                            if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+        var conflicts = 0
+        var conflictDetails = JSONArray()
+        var acknowledgement: JSONObject? = null
+        var rejected = JSONArray()
+        var pushError = ""
+        if (count(sent) > 0) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("$cleanBase/__desktop/v1/offline-pack/push").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; doOutput = true; instanceFollowRedirects = false
+                    connectTimeout = 5000; readTimeout = 10000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                }
+                val payload = JSONObject(sent.toString())
+                if (hostId.isNotEmpty()) payload.put("hostId", hostId)
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) throw IllegalStateException("回传失败 HTTP ${conn.responseCode}")
+                val response = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (!response.optBoolean("ok")) throw IllegalStateException("Mac 未确认回传成功")
+                pushedReviews = response.optInt("appliedCues")
+                pushedTasks = response.optInt("appliedTasks")
+                pushedNewTasks = response.optInt("createdTasksCount")
+                conflictDetails = response.optJSONArray("conflicts") ?: JSONArray()
+                conflicts = conflictDetails.length()
+                if (conflicts > 0) {
+                    val history = try { JSONObject(readOfflineFile("offline_sync_conflicts.json")).optJSONArray("conflicts") } catch (_: Exception) { null }
+                    val merged = JSONArray()
+                    val seen = mutableSetOf<String>()
+                    for (rows in listOf(conflictDetails, history ?: JSONArray())) {
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            if (seen.add(row.toString()) && merged.length() < 100) merged.put(row)
                         }
-                        pushConn.outputStream.use { it.write(rawOutbox.toByteArray(Charsets.UTF_8)) }
-                        val pushCode = pushConn.responseCode
-                        if (pushCode in 200..299) {
-                            val pushBody = pushConn.inputStream.bufferedReader().use { it.readText() }
-                            val pushJson = JSONObject(pushBody)
-                            pushedReviews = pushJson.optInt("appliedReviews", revLen)
-                            pushedTasks = pushJson.optInt("appliedTaskUpdates", updLen)
-                            pushedNewTasks = pushJson.optInt("createdTasks", newLen)
-                            outboxFile.writeText(
-                                """{"reviews":[],"taskUpdates":[],"newTasks":[]}""",
-                                Charsets.UTF_8
-                            )
-                        }
-                        pushConn.disconnect()
                     }
+                    writeOfflineFile("offline_sync_conflicts.json", JSONObject().put("conflicts", merged).put("recordedAt", System.currentTimeMillis()).toString())
+                }
+                rejected = response.optJSONArray("rejected") ?: JSONArray()
+                acknowledgement = response
+            } catch (e: Exception) { pushError = e.message ?: "回传失败" }
+            finally { conn?.disconnect() }
+        }
+        try {
+            val raw = if (count(sent) > 0) pullPack() else preflight
+            val pack = JSONObject(raw)
+            if (pack.optString("hostId") != hostId) throw IllegalStateException("Mac 主机在同步期间更换")
+            if (!writeOfflineFile("offline_pack.json", raw)) throw IllegalStateException("缓存写入失败")
+            // Never discard pending edits until a fresh Mac snapshot is durably cached.
+            // If a pull fails, exact operation IDs can safely be retried on the next sync.
+            acknowledgement?.let { confirmed ->
+                val acknowledged = confirmed.optJSONObject("acknowledged")
+                // Older hosts can only confirm a complete successful batch.
+                val legacyAllApplied = acknowledged == null && confirmed.optInt("skipped") == 0 &&
+                    keys.drop(3).all { (sent.optJSONArray(it)?.length() ?: 0) == 0 } &&
+                    pushedReviews + pushedTasks + pushedNewTasks == count(sent)
+                synchronized(offlineFilesLock) {
+                    val current = queue(readOfflineFile("offline_outbox.json", strict = true))
+                    for (key in keys) {
+                        val ids = acknowledged?.optJSONArray(key)
+                        val sentRows = sent.optJSONArray(key) ?: JSONArray()
+                        val snapshot = (0 until sentRows.length()).mapNotNull { sentRows.optJSONObject(it) }
+                            .associateBy { it.optString("opId") }
+                        val accepted = if (legacyAllApplied) snapshot.keys else
+                            (0 until (ids?.length() ?: 0)).map { ids!!.optString(it) }.toSet()
+                        val keep = JSONArray()
+                        val rows = current.optJSONArray(key) ?: JSONArray()
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            val id = row.optString("opId")
+                            if (id !in accepted || snapshot[id]?.toString() != row.toString()) keep.put(row)
+                        }
+                        current.put(key, keep)
+                    }
+                    if (!writeOfflineFile("offline_outbox.json", current.toString())) throw IllegalStateException("无法保存回传确认")
+                }
+
+            }
+            prefs.edit().putString("offline_pack_owner", cleanBase).putString("offline_pack_host_id", hostId).apply()
+            val pending = count(queue(readOfflineFile("offline_outbox.json", strict = true)))
+            // Missing acknowledgements are not successful syncs, even when HTTP is 200.
+            val issues = JSONArray()
+            val codes = (0 until rejected.length()).mapNotNull { rejected.optJSONObject(it) }
+                .associateBy { it.optString("kind") + ":" + it.optString("opId") }
+            val remaining = queue(readOfflineFile("offline_outbox.json", strict = true))
+            for (key in keys) {
+                val rows = remaining.optJSONArray(key) ?: JSONArray()
+                for (i in 0 until rows.length()) {
+                    val op = rows.optJSONObject(i) ?: continue
+                    val id = op.optString("opId")
+                    val code = codes["$key:$id"]?.optString("code") ?: if (pushError.isNotBlank()) "transport-failed" else "not-acknowledged"
+                    issues.put(JSONObject().put("kind", key).put("opId", id).put("code", code))
                 }
             }
-        } catch (_: Exception) {}
-
-        var pullConn: HttpURLConnection? = null
-        try {
-            pullConn = (URL("$cleanBase/__desktop/v1/offline-pack").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 10000
-                if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
-            }
-            val code = pullConn.responseCode
-            if (code !in 200..299) {
-                return result.put("ok", false).put(
-                    "error",
-                    if (code == 401 || code == 403) "需要输入 Mac 6 位配对码完成认证" else "Mac 返回 HTTP $code"
-                )
-            }
-            val packJsonStr = pullConn.inputStream.bufferedReader().use { it.readText() }
-            val packObj = JSONObject(packJsonStr)
-            File(filesDir, "offline_pack.json").writeText(packJsonStr, Charsets.UTF_8)
-            val cueCount = packObj.optJSONArray("cues")?.length() ?: 0
-            val taskCount = packObj.optJSONArray("tasks")?.length() ?: 0
-            return result
-                .put("ok", true)
-                .put("cueCount", cueCount)
-                .put("taskCount", taskCount)
-                .put("pushedReviews", pushedReviews)
-                .put("pushedTasks", pushedTasks)
-                .put("pushedNewTasks", pushedNewTasks)
+            writeOfflineFile("offline_sync_issues.json", JSONObject().put("issues", issues).toString())
+            result.put("ok", pushError.isBlank() && pending == 0).put("cacheUpdated", true)
+                .put("cueCount", pack.optJSONArray("cues")!!.length())
+                .put("taskCount", pack.optJSONArray("tasks")!!.length())
+                .put("pushedReviews", pushedReviews).put("pushedTasks", pushedTasks)
+                .put("pushedNewTasks", pushedNewTasks).put("pending", pending)
+                .put("conflicts", conflicts).put("conflictDetails", conflictDetails).put("pushError", pushError)
                 .put("syncedAt", System.currentTimeMillis())
-        } catch (e: Exception) {
-            return result.put("ok", false).put("error", e.message ?: "同步失败")
-        } finally {
-            try { pullConn?.disconnect() } catch (_: Exception) {}
-        }
+            if (pushError.isNotBlank()) result.put("error", "缓存已更新，但回传失败，已保留 $pending 条待回传记录")
+            else if (pending > 0) result.put("error", "缓存已更新，但 Mac 未确认 $pending 条记录，请查看待同步记录")
+            result
+        } catch (e: Exception) { result.put("ok", false).put("error", e.message ?: "同步失败") }
     }
 
     private fun getOfflineCacheSummary(): String {
@@ -1660,9 +2234,7 @@ class MainActivity : AppCompatActivity() {
             var pending = 0
             if (outboxF.exists()) {
                 val ob = JSONObject(outboxF.readText(Charsets.UTF_8))
-                pending = (ob.optJSONArray("reviews")?.length() ?: 0) +
-                    (ob.optJSONArray("taskUpdates")?.length() ?: 0) +
-                    (ob.optJSONArray("newTasks")?.length() ?: 0)
+                pending = offlineOperationKeys.sumOf { ob.optJSONArray(it)?.length() ?: 0 }
             }
             "本地离线库：$cues 张错题 · $tasks 项待办" + if (pending > 0) " · $pending 条待回传" else " · 已同步"
         } catch (_: Exception) {
@@ -1755,7 +2327,7 @@ class MainActivity : AppCompatActivity() {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             )
             val macPinInput = makeInput(
-                prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty(),
+                "",
                 "Mac「局域网本地服务器」6 位配对码",
                 InputType.TYPE_CLASS_NUMBER
             )
@@ -1775,7 +2347,7 @@ class MainActivity : AppCompatActivity() {
                                         performHaptic("success")
                                         activeHubDialog?.dismiss()
                                         activeHubDialog = null
-                                        webView.loadUrl(targetUrl)
+                                        openWebLocation(targetUrl)
                                     }
                                 }
                             }
@@ -1787,6 +2359,7 @@ class MainActivity : AppCompatActivity() {
             container.addView(makeLabel("Mac 局域网 / 热点地址（统一端口 45820）"))
             container.addView(macUrlInput)
             container.addView(makeLabel("6 位配对码（Mac 点击底部 LAN 胶囊查看）"))
+            container.addView(makeLabel("HTTP 局域网未加密，仅在可信 Wi-Fi / 热点使用。若 Mac 已启用 HTTPS，请输入 https:// 地址；验证失败不会降级。"))
             container.addView(macPinInput)
 
             container.addView(makeActionButton("🚀 验证配对码并直连 Mac（同时缓存离线包）", primary = true) {
@@ -1800,7 +2373,7 @@ class MainActivity : AppCompatActivity() {
                             performHaptic("success")
                             activeHubDialog?.dismiss()
                             activeHubDialog = null
-                            webView.loadUrl(targetUrl)
+                            openWebLocation(targetUrl)
                         } else {
                             performHaptic("error")
                         }
@@ -1846,8 +2419,27 @@ class MainActivity : AppCompatActivity() {
                 }
             })
 
+            container.addView(makeLabel("连接诊断 · 不包含网络地址、凭证或学习内容"))
+            container.addView(makeLabel("当前状态：$connectionState · 重试 $connectionAttempts 次"))
+            container.addView(makeActionButton("重新检测已配对 Mac") {
+                scheduleConnectionCheck(0)
+                Toast.makeText(this@MainActivity, "正在后台检查连接", Toast.LENGTH_SHORT).show()
+            })
+            container.addView(makeActionButton("分享连接诊断") { shareConnectionDiagnostics() })
+            val autoRoute = Switch(this).apply {
+                text = "启动时优先离线缓存 / Mac / 在线云端"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                isChecked = prefs.getBoolean(KEY_AUTO_ROUTE, false)
+                setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(KEY_AUTO_ROUTE, checked).apply() }
+            }
+            container.addView(autoRoute)
+            container.addView(makeActionButton("自动选择学习工作台") {
+                activeHubDialog?.dismiss()
+                activeHubDialog = null
+                openPreferredWorkspace()
+            })
             container.addView(makeActionButton("☁️ 切回官方云端 (jackyun.top)") {
-                prefs.edit().remove(KEY_SERVER_URL).apply()
+                prefs.edit().remove(KEY_SERVER_URL).putBoolean(KEY_AUTO_ROUTE, false).apply()
                 activeHubDialog?.dismiss()
                 activeHubDialog = null
                 loadPortalUrl(defaultPortalUrl)
@@ -1983,7 +2575,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    inner class JackYunBridge {
+    inner class JackYunBridge(private val offlineOnly: Boolean) {
         @JavascriptInterface
         fun getPlatformInfo(): String {
             return JSONObject().apply {
@@ -2055,6 +2647,52 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openDocumentStudio() {
+            runOnUiThread { startActivity(Intent(this@MainActivity, DocumentStudioActivity::class.java)) }
+        }
+
+        @JavascriptInterface
+        fun openOfflineWorkspace() {
+            runOnUiThread { openWebLocation(offlineFallbackUrl) }
+        }
+
+        @JavascriptInterface
+        fun loadOfflineSyncConflicts(): String = if (offlineOnly) readOfflineFile("offline_sync_conflicts.json") else ""
+
+        @JavascriptInterface
+        fun loadOfflineSyncIssues(): String = if (offlineOnly) readOfflineFile("offline_sync_issues.json") else ""
+
+        @JavascriptInterface
+        fun exportOfflineRecovery(): Boolean {
+            if (!offlineOnly) return false
+            return try {
+                val raw = readOfflineFile("offline_outbox.json", strict = true)
+                val queue = parseOfflineQueue(raw)
+                val hostId = JSONObject(readOfflineFile("offline_pack.json", strict = true)).optString("hostId")
+                if (hostId.isBlank()) return false
+                val backup = JSONObject().put("format", "jackyun-offline-recovery-v1")
+                    .put("hostId", hostId).put("exportedAt", System.currentTimeMillis()).put("outbox", queue)
+                val encoded = backup.toString().toByteArray(Charsets.UTF_8)
+                if (encoded.size > 4 * 1024 * 1024) return false
+                val folder = File(cacheDir, "exports").apply { mkdirs() }
+                val exported = File(folder, "jackyun-offline-recovery-${System.currentTimeMillis()}.json")
+                exported.writeBytes(encoded)
+                shareFileViaSheet(exported, "application/json")
+                true
+            } catch (_: Exception) { false }
+        }
+
+        @JavascriptInterface
+        fun importOfflineRecovery() {
+            if (offlineOnly) runOnUiThread {
+                if (offlineWebViewMode && !isDestroyed) recoveryPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+            }
+        }
+
+        @JavascriptInterface
+        fun clearOfflineSyncConflicts(): Boolean = offlineOnly && writeOfflineFile("offline_sync_conflicts.json", "{\"conflicts\":[]}")
+
+        @JavascriptInterface
         fun openNativeSettings() {
             showMacConnectHubDialog()
         }
@@ -2073,7 +2711,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun resetToOfficialPortal() {
-            prefs.edit().remove(KEY_SERVER_URL).apply()
+            prefs.edit().remove(KEY_SERVER_URL).putBoolean(KEY_AUTO_ROUTE, false).apply()
             runOnUiThread { loadPortalUrl(defaultPortalUrl) }
         }
 
@@ -2093,15 +2731,17 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 Toast.makeText(this@MainActivity, "正在探测局域网 / 个人热点 Mac 本地服务器…", Toast.LENGTH_SHORT).show()
             }
-            probeHotspotLanHosts {
-                val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull() }
-                val landing = "/dashboard"
-                if (found != null) {
-                    prefs.edit().putString(KEY_SERVER_URL, "$found$landing").apply()
-                    loadPortalUrl("$found$landing")
-                    Toast.makeText(this@MainActivity, "已连入 Mac 本地服务器：$found", Toast.LENGTH_SHORT).show()
+            ioExecutor.execute {
+                val saved = findRememberedMac()
+                if (saved.isNotEmpty()) {
+                    authenticateAndConnectMacLan(saved, "") { ok, msg, target ->
+                        runOnUiThread {
+                            if (ok) openWebLocation(target)
+                            else showMacConnectHubDialog()
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 } else {
-                    Toast.makeText(this@MainActivity, "未自动发现 Mac，可打开 Mac 互联中心手动填入地址", Toast.LENGTH_LONG).show()
                     showMacConnectHubDialog()
                 }
             }
@@ -2140,6 +2780,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun scheduleOfflineFocus(deadline: Long): Boolean = offlineOnly && OfflineFocusAlarm.schedule(this@MainActivity, deadline)
+
+        @JavascriptInterface
+        fun cancelOfflineFocus() { if (offlineOnly) OfflineFocusAlarm.cancel(this@MainActivity) }
+
+        @JavascriptInterface
+        fun completeOfflineFocus(deadline: Long) { if (offlineOnly) OfflineFocusAlarm.complete(this@MainActivity, deadline) }
+
+        @JavascriptInterface
         fun showNotification(title: String, body: String) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(
@@ -2171,44 +2820,39 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun saveOfflinePack(json: String): Boolean {
-            return try {
-                File(filesDir, "offline_pack.json").writeText(json, Charsets.UTF_8)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
+        fun saveOfflinePack(json: String): Boolean = offlineOnly && writeOfflineFile("offline_pack.json", json)
 
         @JavascriptInterface
-        fun loadOfflinePack(): String {
-            return try {
-                val f = File(filesDir, "offline_pack.json")
-                if (f.exists()) f.readText(Charsets.UTF_8) else ""
-            } catch (_: Exception) {
-                ""
-            }
-        }
+        fun loadOfflinePack(): String = if (offlineOnly) readOfflineFile("offline_pack.json") else ""
 
         @JavascriptInterface
-        fun saveOfflineOutbox(json: String): Boolean {
-            return try {
-                File(filesDir, "offline_outbox.json").writeText(json, Charsets.UTF_8)
-                true
-            } catch (_: Exception) {
-                false
-            }
+        fun saveOfflineOutbox(json: String): Boolean = synchronized(offlineFilesLock) {
+            // The UI guard is not sufficient if a background sync starts between editing and saving.
+            offlineOnly && syncActivityCount.get() == 0 && !rememberedSyncInFlight.get() &&
+                writeOfflineFile("offline_outbox.json", json)
         }
 
         @JavascriptInterface
         fun loadOfflineOutbox(): String {
+            if (!offlineOnly) return ""
             return try {
-                val f = File(filesDir, "offline_outbox.json")
-                if (f.exists()) f.readText(Charsets.UTF_8) else ""
-            } catch (_: Exception) {
-                ""
-            }
+                val raw = readOfflineFile("offline_outbox.json", strict = true)
+                parseOfflineQueue(raw)
+                raw
+            } catch (_: Exception) { JSONObject().put("readError", true).toString() }
         }
+
+        @JavascriptInterface
+        fun getConnectionDiagnostics(): String = if (offlineOnly) connectionDiagnostics() else ""
+
+        @JavascriptInterface
+        fun requestConnectionRetry() { if (offlineOnly) scheduleConnectionCheck(0) }
+
+        @JavascriptInterface
+        fun shareConnectionDiagnostics() { if (offlineOnly) this@MainActivity.shareConnectionDiagnostics() }
+
+        @JavascriptInterface
+        fun startAiVoiceInput() { if (!offlineOnly) beginVoiceInput() }
 
         @JavascriptInterface
         fun getDiscoveredMacHosts(): String {
@@ -2223,11 +2867,11 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun triggerMacSync(rawUrl: String, rawPin: String) {
+            if (!offlineOnly) return
             val targetUrl = rawUrl.trim().ifBlank {
                 normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
-                    .ifBlank { synchronized(discoveredLanHosts) { discoveredLanHosts.values.firstOrNull().orEmpty() } }
             }
-            val targetPin = rawPin.trim().ifBlank { prefs.getString(KEY_MAC_LAN_PIN, "").orEmpty() }
+            val targetPin = rawPin.trim()
             authenticateAndConnectMacLan(targetUrl, targetPin) { ok, msg, landingUrl ->
                 val payload = JSONObject()
                     .put("ok", ok)
@@ -2236,16 +2880,70 @@ class MainActivity : AppCompatActivity() {
                     .toString()
                 runOnUiThread {
                     val escaped = JSONObject.quote(payload)
-                    webView.evaluateJavascript("window.__JACKYUN_SYNC_DONE__ && window.__JACKYUN_SYNC_DONE__(JSON.parse($escaped));", null)
+                    if (webView.url?.startsWith(offlineFallbackUrl) == true)
+                        webView.evaluateJavascript("window.__JACKYUN_SYNC_DONE__ && window.__JACKYUN_SYNC_DONE__(JSON.parse($escaped));", null)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun syncRememberedMac() {
+            if (!offlineOnly) return
+            val base = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+            if (base.isEmpty()) {
+                runOnUiThread { webView.evaluateJavascript("window.__JACKYUN_SYNC_DONE__ && window.__JACKYUN_SYNC_DONE__({ok:false,message:'请先配对 Mac'})", null) }
+                return
+            }
+            if (!rememberedSyncInFlight.compareAndSet(false, true)) return
+            ioExecutor.execute {
+                val summary = try {
+                    val recovered = findRememberedMac()
+                    if (recovered.isNotEmpty()) syncOfflinePackWithMac(recovered).put("landingUrl", adaptLandingUrl("$recovered/m"))
+                    else JSONObject().put("ok", false).put("error", "Mac 暂未在线或配对已失效，离线记录已保留")
+                } catch (_: Exception) {
+                    JSONObject().put("ok", false).put("error", "同步失败，离线记录已保留")
+                } finally { rememberedSyncInFlight.set(false) }
+                val ok = summary.optBoolean("ok")
+                setConnectionState(if (ok) "connected" else "sync-error", if (ok) "pack-complete" else "pack-failed")
+                val payload = summary.put("message", if (ok) {
+                    "已同步 · ${summary.optInt("pending")} 条仍待回传" +
+                        if (summary.optInt("conflicts") > 0) " · ${summary.optInt("conflicts")} 项冲突已处理，请查看同步记录" else ""
+                } else summary.optString("error", "Mac 暂未连接"))
+                runOnUiThread {
+                    if (!isDestroyed && webView.url?.startsWith(offlineFallbackUrl) == true)
+                        webView.evaluateJavascript("window.__JACKYUN_SYNC_DONE__ && window.__JACKYUN_SYNC_DONE__(JSON.parse(${JSONObject.quote(payload.toString())}));", null)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openPairedMacKeepingQueue() {
+            if (!offlineOnly) return
+            runOnUiThread {
+                if (!offlineWebViewMode || isDestroyed) return@runOnUiThread
+                val target = webView
+                val generation = routeGeneration.get()
+                ioExecutor.execute {
+                    val base = try { findRememberedMac() } catch (_: Exception) { "" }
+                    val verified = base.isNotEmpty() && prefs.getBoolean(KEY_MAC_RESUME_PROOF, false)
+                    runOnUiThread {
+                        if (isDestroyed || target !== webView || generation != routeGeneration.get() || !offlineWebViewMode) return@runOnUiThread
+                        if (verified && syncActivityCount.get() == 0 && !rememberedSyncInFlight.get())
+                            openWebLocation(adaptLandingUrl("$base/m"))
+                        else Toast.makeText(this@MainActivity, "Mac 尚未通过可信连接验证，或同步正在进行。离线记录已保留。", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
 
         @JavascriptInterface
         fun enterLiveMacUrl(rawUrl: String) {
+            if (!offlineOnly) return
             val clean = rawUrl.trim()
-            if (isValidHttpUrl(clean)) {
-                runOnUiThread { loadPortalUrl(clean) }
+            val base = normalizeLanHostBaseUrl(clean)
+            val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+            if (base.isNotEmpty() && base == saved) {
+                runOnUiThread { loadPortalUrl(adaptLandingUrl(clean)) }
             }
         }
     }

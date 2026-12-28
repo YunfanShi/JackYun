@@ -1180,10 +1180,12 @@ http.Server.prototype.emit = function (event, ...args) {
     });
   }
   if (url.pathname === '/__desktop/v1/offline-pack' || url.pathname === '/__desktop/v1/offline-pack/push') {
-    const { buildOfflinePack, applyOfflinePackPush } = require('./offline-pack.cjs');
+    const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || join(homedir(), 'Library', 'Application Support', 'JackYun Desktop');
+    const { buildOfflinePack, applyOfflinePackPush, readStudyHandoff } = require('./offline-pack.cjs');
     if (url.pathname === '/__desktop/v1/offline-pack' && request.method === 'GET') {
       try {
-        const pack = buildOfflinePack(dataDir);
+        const pack = url.searchParams.get('section') === 'handoff'
+          ? { ok: true, handoff: readStudyHandoff(dataDir) } : buildOfflinePack(dataDir);
         response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         response.end(JSON.stringify(pack));
       } catch (err) {
@@ -1201,6 +1203,11 @@ http.Server.prototype.emit = function (event, ...args) {
       });
       request.on('end', () => {
         try {
+          if (bytes > 2 * 1024 * 1024) {
+            response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(JSON.stringify({ ok: false, error: '离线回传包过大' }));
+            return;
+          }
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
           const result = applyOfflinePackPush(dataDir, body);
           response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });

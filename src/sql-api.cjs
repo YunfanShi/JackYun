@@ -103,6 +103,9 @@ function handleSqlApi(request, response) {
         case 'migration-status':
           result = db.getMigrationStatus();
           break;
+        case 'cue-get':
+          result = db.getCue(body.id);
+          break;
         case 'cue-create':
           result = db.createCue(body.cue, { allowExisting: Boolean(body.allowExisting) });
           break;
@@ -110,7 +113,7 @@ function handleSqlApi(request, response) {
           result = db.updateCue(body.id, body.patch);
           break;
         case 'cue-review':
-          result = db.recordCueReview(body.review);
+          result = db.recordCueReview(body.review, body.operationId);
           break;
         case 'cue-reviews-list':
           result = db.listCueReviews(body.cueId, body.limit);
@@ -127,7 +130,7 @@ function handleSqlApi(request, response) {
           });
           break;
         case 'task-create':
-          result = db.createManualTasks(body.tasks || (body.task ? [body.task] : []));
+          result = db.createManualTasks(body.tasks || (body.task ? [body.task] : []), body.operationId);
           break;
         case 'task-batch-from-courses':
           result = db.createTasksFromCheckedCourses({
@@ -161,7 +164,7 @@ function handleSqlApi(request, response) {
           result = db.smartParseTask(body.text, body.date);
           break;
         case 'task-update':
-          result = db.updateManualTask(body.id, body.patch);
+          result = db.updateManualTask(body.id, body.patch, body.operationId);
           break;
         case 'task-subtask':
           result = db.manageTaskSubtask({
@@ -188,7 +191,7 @@ function handleSqlApi(request, response) {
           result = db.splitManualTask(body.id, body.subtasks);
           break;
         case 'task-delete':
-          result = db.deleteManualTask(body.id);
+          result = db.deleteManualTask(body.id, body.operationId);
           break;
         case 'task-day-plan-save':
           result = db.saveDailyTaskPlan(body.date, body.plan);

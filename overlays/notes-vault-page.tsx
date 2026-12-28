@@ -72,6 +72,7 @@ export default function NotesVaultPage() {
   const [viewMode, setViewMode] = useState<'split' | 'edit' | 'preview'>('split');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [conflictFile, setConflictFile] = useState('');
   const [autoSave, setAutoSave] = useState(true);
   const [notice, setNotice] = useState('');
   const [newName, setNewName] = useState('');
@@ -86,6 +87,11 @@ export default function NotesVaultPage() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const revisionsRef = useRef<Record<string, string>>({});
+  const latestRef = useRef({ file: activeFile, content });
+  latestRef.current = { file: activeFile, content };
+  const savingRef = useRef(false);
+  const openedHandoffRef = useRef(false);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -100,7 +106,9 @@ export default function NotesVaultPage() {
       const list = Array.isArray(j?.result?.notes) ? (j.result.notes as NoteSummary[]) : [];
       setNotes(list);
       if (list.length > 0 && !activeFile) {
-        setActiveFile(list[0].filename);
+        const requested = !openedHandoffRef.current ? new URLSearchParams(window.location.search).get('note') : null;
+        openedHandoffRef.current = true;
+        setActiveFile(list.find((note) => note.filename === requested)?.filename || list[0].filename);
       }
     } catch {
       // Quiet
@@ -114,6 +122,9 @@ export default function NotesVaultPage() {
   useEffect(() => {
     if (!activeFile) return;
     setRenaming(false);
+    setConflictFile('');
+    let cancelled = false;
+    delete revisionsRef.current[activeFile];
     void (async () => {
       try {
         const res = await fetch('/__desktop/v1/notes', {
@@ -123,6 +134,8 @@ export default function NotesVaultPage() {
         });
         if (res.ok) {
           const j = await res.json();
+          if (cancelled) return;
+          revisionsRef.current[activeFile] = String(j?.result?.note?.revision || '');
           setContent(String(j?.result?.note?.content || ''));
           setDirty(false);
         }
@@ -130,30 +143,87 @@ export default function NotesVaultPage() {
         // Quiet
       }
     })();
+    return () => { cancelled = true; };
   }, [activeFile]);
 
   const saveCurrent = useCallback(async (silent = false) => {
-    if (!activeFile) return;
+    if (!activeFile || savingRef.current || !(activeFile in revisionsRef.current)) return false;
+    savingRef.current = true;
     setSaving(true);
     try {
       const res = await fetch('/__desktop/v1/notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'write', filename: activeFile, content }),
+        body: JSON.stringify({ action: 'write', filename: activeFile, content, expectedRevision: revisionsRef.current[activeFile] }),
       });
       if (res.ok) {
-        setDirty(false);
+        const j = await res.json();
+        revisionsRef.current[activeFile] = String(j?.result?.note?.revision || '');
+        if (latestRef.current.file === activeFile && latestRef.current.content === content) setDirty(false);
         flashNotice(silent ? (isEn ? 'Auto-saved' : '已自动保存') : (isEn ? 'Saved to local study-notes/' : '已保存到本地 study-notes/'));
         await loadList();
+        return true;
       }
+      if (res.status === 409) {
+        setAutoSave(false);
+        setConflictFile(activeFile);
+        flashNotice(isEn ? 'Another device edited this note. Save your draft as a conflict copy.' : '另一设备已修改此笔记，请将当前草稿保存为冲突副本。');
+      } else flashNotice(isEn ? 'Save failed' : '保存失败');
+      return false;
+    } catch {
+      flashNotice(isEn ? 'Save failed' : '保存失败');
+      return false;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }, [activeFile, content, flashNotice, isEn, loadList]);
 
+  const sendNoteHandoff = useCallback(async () => {
+    if (!activeFile || (dirty && !(await saveCurrent(false)))) return;
+    if (latestRef.current.file !== activeFile) return;
+    try {
+      const opId = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : 'note-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      const res = await fetch('/__desktop/v1/offline-pack/push', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ handoffs: [{ opId, kind: 'note', targetId: activeFile,
+          label: activeFile.replace(/\.md$/, ''), source: 'desktop', updatedAt: new Date().toISOString() }] }),
+      });
+      const j = await res.json();
+      if (!res.ok || !j?.acknowledged?.handoffs?.includes(opId)) throw new Error('handoff');
+      flashNotice(isEn ? 'Available on Android after sync' : '已发送学业接力，Android 同步后可继续');
+    } catch { flashNotice(isEn ? 'Handoff failed' : '接力发送失败'); }
+  }, [activeFile, dirty, saveCurrent, flashNotice, isEn]);
+
+  const saveConflictCopy = useCallback(async () => {
+    if (!conflictFile || conflictFile !== activeFile || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    const copy = 'Mac-conflict-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.md';
+    try {
+      const res = await fetch('/__desktop/v1/notes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'write', filename: copy, content, expectedRevision: '' }),
+      });
+      if (!res.ok) throw new Error('copy');
+      if (latestRef.current.file === activeFile && latestRef.current.content === content) {
+        setDirty(false); setActiveFile(copy); setConflictFile('');
+      }
+      await loadList();
+      flashNotice(isEn ? 'Conflict copy saved: ' + copy : '冲突副本已保存：' + copy);
+    } catch { flashNotice(isEn ? 'Could not save conflict copy' : '冲突副本保存失败'); }
+    finally { savingRef.current = false; setSaving(false); }
+  }, [activeFile, conflictFile, content, flashNotice, isEn, loadList]);
+
+  const openNoteSafely = useCallback(async (filename: string) => {
+    if (filename === activeFile) return;
+    if (dirty && !(await saveCurrent(false))) return;
+    setActiveFile(filename);
+  }, [activeFile, dirty, saveCurrent]);
+
   // Debounced auto-save (1.5s after typing stops)
   useEffect(() => {
-    if (!autoSave || !dirty || !activeFile) return;
+    if (!autoSave || !dirty || !activeFile || saving) return;
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
       void saveCurrent(true);
@@ -161,7 +231,7 @@ export default function NotesVaultPage() {
     return () => {
       if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     };
-  }, [activeFile, autoSave, content, dirty, saveCurrent]);
+  }, [activeFile, autoSave, content, dirty, saveCurrent, saving]);
 
   // Insert or wrap text in textarea while preserving cursor & undo stack nicely
   const applyEdit = useCallback((before: string, after = '', placeholder = '') => {
@@ -209,13 +279,14 @@ export default function NotesVaultPage() {
   }, [applyEdit, isEn, saveCurrent]);
 
   async function handleCreateNote(templateContent?: string, explicitName?: string) {
+    if (dirty && !(await saveCurrent(false))) return;
     const raw = (explicitName || newName).trim() || `study-note-${new Date().toISOString().slice(0, 10)}-${Math.floor(Math.random() * 90 + 10)}`;
     const filename = raw.endsWith('.md') ? raw : `${raw}.md`;
     const body = templateContent || `# ${raw.replace(/\.md$/i, '')}\n\n#${isEn ? 'Notes' : '学习笔记'}\n\n`;
     const res = await fetch('/__desktop/v1/notes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'write', filename, content: body }),
+      body: JSON.stringify({ action: 'write', filename, content: body, expectedRevision: '' }),
     });
     if (res.ok) {
       const j = await res.json();
@@ -224,6 +295,9 @@ export default function NotesVaultPage() {
       setCreating(false);
       await loadList();
       setActiveFile(createdName);
+    } else {
+      const j = await res.json().catch(() => null);
+      flashNotice(j?.error || (isEn ? 'Could not create note' : '无法新建笔记'));
     }
   }
 
@@ -575,7 +649,7 @@ export default function NotesVaultPage() {
             filteredNotes.map((n) => (
               <div
                 key={n.filename}
-                onClick={() => setActiveFile(n.filename)}
+                onClick={() => void openNoteSafely(n.filename)}
                 className={`group flex cursor-pointer flex-col gap-0.5 rounded-xl border px-2.5 py-2 text-xs transition-colors ${
                   n.filename === activeFile
                     ? 'border-[var(--foreground)]/20 bg-[var(--background)] text-[var(--foreground)]'
@@ -688,6 +762,19 @@ export default function NotesVaultPage() {
               className="rounded-lg bg-[var(--foreground)] px-3 py-1.5 text-xs font-semibold text-[var(--background)] disabled:opacity-40"
             >
               {saving ? (isEn ? 'Saving…' : '保存中…') : (isEn ? 'Save (⌘S)' : '保存 (⌘S)')}
+            </button>
+            {conflictFile === activeFile && conflictFile && (
+              <button type="button" disabled={saving} onClick={() => void saveConflictCopy()} className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-500">
+                {isEn ? 'Save conflict copy' : '保存冲突副本'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void sendNoteHandoff()}
+              disabled={!activeFile || saving}
+              className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] disabled:opacity-40"
+            >
+              {isEn ? 'Continue on phone' : '接力到手机'}
             </button>
             <button
               type="button"
@@ -867,7 +954,7 @@ export default function NotesVaultPage() {
                               type="button"
                               onClick={() => {
                                 if (match) {
-                                  setActiveFile(match.filename);
+                                  void openNoteSafely(match.filename);
                                 } else {
                                   void handleCreateNote(`# ${lk}\n\n#关联笔记\n\n从 [[${activeMeta.title}]] 创建。\n`, lk);
                                 }
@@ -890,7 +977,7 @@ export default function NotesVaultPage() {
                           <button
                             key={bn.filename}
                             type="button"
-                            onClick={() => setActiveFile(bn.filename)}
+                            onClick={() => void openNoteSafely(bn.filename)}
                             className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-500 hover:underline"
                           >
                             ← {bn.title}

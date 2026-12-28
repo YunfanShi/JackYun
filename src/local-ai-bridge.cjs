@@ -25,6 +25,17 @@ function classifyModelKind(id, explicitType) {
   return 'chat';
 }
 
+// Model names are heuristic; mobile attachment capability must be explicit.
+function explicitVisionCapability(item) {
+  if (!item || typeof item !== 'object') return 'unknown';
+  if (Array.isArray(item.capabilities)) {
+    return item.capabilities.some(c => String(c).toLowerCase() === 'vision') ? 'yes' : 'no';
+  }
+  if (typeof item.supportsVision === 'boolean') return item.supportsVision ? 'yes' : 'no';
+  if (['vlm', 'vision'].includes(String(item.type || '').toLowerCase())) return 'yes';
+  return 'unknown';
+}
+
 function normalizeModelRecords(rawModels) {
   const details = [];
   const seen = new Set();
@@ -40,6 +51,7 @@ function normalizeModelRecords(rawModels) {
       state,
       kind,
       supportsVision: kind === 'vision',
+      visionCapability: explicitVisionCapability(item),
       arch: typeof item === 'object' && item?.arch ? String(item.arch) : '',
       quantization: typeof item === 'object' && item?.quantization ? String(item.quantization) : '',
       maxContextLength: typeof item === 'object' && Number.isFinite(Number(item?.max_context_length))
@@ -122,16 +134,39 @@ async function withTransientRetry(fn, { signal = null, port = 1234, retries = 1 
   }
 }
 
+function messageTextLength(m) {
+  return Array.isArray(m?.content)
+    ? m.content.reduce((sum,p) => sum + (p?.type === 'text' ? String(p.text || '').length : 0), 0)
+    : String(m?.content || '').length;
+}
+
+function toOllamaMessages(messages) {
+  return messages.map(m => {
+    if (!Array.isArray(m.content)) return m;
+    const text = [], images = [];
+    for (const part of m.content) {
+      if (part?.type === 'text') text.push(String(part.text || ''));
+      else if (part?.type === 'image_url') {
+        const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+        const match = typeof url === 'string' && url.match(/^data:image\/(?:jpeg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i);
+        if (!match) throw new Error('Ollama 图片必须是有效的本地 JPEG/PNG/WebP/GIF 数据');
+        images.push(match[1]);
+      } else throw new Error('Ollama 不支持此附件类型');
+    }
+    return { ...m, content: text.join('\n'), ...(images.length ? {images} : {}) };
+  });
+}
+
 function trimMessagesToBudget(messages, maxChars = 48_000) {
   if (!Array.isArray(messages) || messages.length <= 2) return messages;
-  const total = messages.reduce((s, m) => s + String(m?.content || '').length, 0);
+  const total = messages.reduce((s, m) => s + messageTextLength(m), 0);
   if (total <= maxChars) return messages;
   const sys = messages.filter((m) => m?.role === 'system');
   const rest = messages.filter((m) => m?.role !== 'system');
   const kept = [];
-  let budget = Math.max(8000, maxChars - sys.reduce((s, m) => s + String(m?.content || '').length, 0));
+  let budget = Math.max(8000, maxChars - sys.reduce((s, m) => s + messageTextLength(m), 0));
   for (let i = rest.length - 1; i >= 0; i -= 1) {
-    const len = String(rest[i]?.content || '').length;
+    const len = messageTextLength(rest[i]);
     if (kept.length >= 2 && len > budget) break;
     kept.unshift(rest[i]);
     budget -= len;
@@ -465,6 +500,15 @@ async function probeServer(server) {
         return { ...server, online: false, status: 'offline', models: [], modelDetails: [], embeddingModels: [], host: null, error: '' };
       }
       const norm = normalizeModelRecords(res.json.models || []);
+      // /api/tags does not declare vision capabilities. Ask /api/show for a bounded
+      // number of entries; old versions or unavailable metadata stay unknown.
+      await Promise.all(norm.modelDetails.slice(0,8).map(async m => {
+        if (m.visionCapability !== 'unknown') return;
+        try {
+          const show = await httpJsonLoopback({ port:server.port,path:'/api/show',method:'POST',body:{model:m.id},timeoutMs:1200 });
+          if (show.status >= 200 && show.status < 300) m.visionCapability = explicitVisionCapability(show.json);
+        } catch {}
+      }));
       return {
         ...server,
         online: true,
@@ -554,9 +598,10 @@ async function chatLocalAi({ port, protocol = 'openai', model, messages, tools =
   const thinkingBudget = reasoningTokenBudgets[effort] ?? 0;
 
   if (protocol === 'ollama') {
+    const ollamaMessages = toOllamaMessages(wireMessages);
     const body = {
       model: modelId,
-      messages: wireMessages,
+      messages: ollamaMessages,
       stream: wantStream,
       think: allowThink,
       ...(validTools ? { tools: validTools } : {}),
@@ -569,12 +614,12 @@ async function chatLocalAi({ port, protocol = 'openai', model, messages, tools =
     };
     if (wantStream) {
       return withTransientRetry(
-        () => streamHttpChat({ port: p, path: '/api/chat', body: { ...body, messages: trimMessagesToBudget(wireMessages) }, protocol: 'ollama', modelId, timeoutMs: 120_000, signal, onDelta }),
+        () => streamHttpChat({ port: p, path: '/api/chat', body: { ...body, messages: trimMessagesToBudget(ollamaMessages) }, protocol: 'ollama', modelId, timeoutMs: 120_000, signal, onDelta }),
         { signal, port: p, retries: 1 },
       );
     }
     const res = await withTransientRetry(
-      () => httpJsonLoopback({ port: p, path: '/api/chat', method: 'POST', body: { ...body, messages: trimMessagesToBudget(wireMessages) }, timeoutMs: 120_000, signal }),
+      () => httpJsonLoopback({ port: p, path: '/api/chat', method: 'POST', body: { ...body, messages: trimMessagesToBudget(ollamaMessages) }, timeoutMs: 120_000, signal }),
       { signal, port: p, retries: 1 },
     );
     if (res.status < 200 || res.status >= 300) {
@@ -649,5 +694,7 @@ module.exports = {
   chatLocalAi,
   classifyModelKind,
   normalizeModelRecords,
+  explicitVisionCapability,
+  toOllamaMessages,
   createAbortError,
 };

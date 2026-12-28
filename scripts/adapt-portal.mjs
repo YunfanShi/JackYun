@@ -108,6 +108,8 @@ for (const [overlayFile, target] of [
   ['desktop-ai-thread-index.ts', 'src/components/ai/desktop-ai-thread-index.ts'],
   ['desktop-ai-thread-tools.tsx', 'src/components/ai/desktop-ai-thread-tools.tsx'],
   ['desktop-ai-stream.ts', 'src/components/ai/desktop-ai-stream.ts'],
+  ['mobile-ai-workspace.tsx', 'src/components/ai/mobile-ai-workspace.tsx'],
+  ['mobile-ai-models.ts', 'src/components/ai/mobile-ai-models.ts'],
   ['desktop-ai-history-window.ts', 'src/components/ai/desktop-ai-history-window.ts'],
   ['desktop-ai-history-search.tsx', 'src/components/ai/desktop-ai-history-search.tsx'],
   ['desktop-ai-branches.ts', 'src/components/ai/desktop-ai-branches.ts'],
@@ -254,16 +256,17 @@ if (!rootLayout.includes('<DesktopBootSplash />')) {
   }
 }
 const defaultThemeAnchor = "var s=localStorage.getItem('jackyun_theme'),t=s==='gray'||s==='dark'?s:'light'";
-const cryptoPolyfillSnippet = "if(typeof crypto!=='undefined'&&typeof crypto.randomUUID!=='function'&&typeof crypto.getRandomValues==='function'){crypto.randomUUID=function(){var b=new Uint8Array(16);crypto.getRandomValues(b);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;var h='';for(var i=0;i<16;i++)h+=(b[i]<16?'0':'')+b[i].toString(16);return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};}";
+const es2023PolyfillSnippet = "if(!Array.prototype.toSorted){Array.prototype.toSorted=function(fn){return Array.prototype.slice.call(this).sort(fn);};}if(!Array.prototype.toReversed){Array.prototype.toReversed=function(){return Array.prototype.slice.call(this).reverse();};}if(!Array.prototype.toSpliced){Array.prototype.toSpliced=function(){var a=Array.prototype.slice.call(this);Array.prototype.splice.apply(a,arguments);return a;};}if(!Array.prototype.with){Array.prototype.with=function(i,v){var a=Array.prototype.slice.call(this);var idx=i<0?a.length+i:i;if(idx<0||idx>=a.length)throw new RangeError('Invalid index');a[idx]=v;return a;};}if(!Array.prototype.findLast){Array.prototype.findLast=function(fn,t){for(var i=this.length-1;i>=0;i--)if(fn.call(t,this[i],i,this))return this[i];};}if(!Array.prototype.findLastIndex){Array.prototype.findLastIndex=function(fn,t){for(var i=this.length-1;i>=0;i--)if(fn.call(t,this[i],i,this))return i;return -1;};}";
+const cryptoPolyfillSnippet = "if(typeof crypto!=='undefined'&&typeof crypto.randomUUID!=='function'&&typeof crypto.getRandomValues==='function'){crypto.randomUUID=function(){var b=new Uint8Array(16);crypto.getRandomValues(b);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;var h='';for(var i=0;i<16;i++)h+=(b[i]<16?'0':'')+b[i].toString(16);return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};}" + es2023PolyfillSnippet;
 if (rootLayout.includes(defaultThemeAnchor)) {
   rootLayout = rootLayout.replace(
     defaultThemeAnchor,
     `${cryptoPolyfillSnippet}var s=localStorage.getItem('jackyun_theme'),t=s==='light'||s==='gray'||s==='dark'?s:'dark'`,
   );
-} else if (!rootLayout.includes('crypto.randomUUID=function()')) {
+} else if (!rootLayout.includes('Array.prototype.toSorted')) {
   const alreadyDarkAnchor = "var s=localStorage.getItem('jackyun_theme'),t=s==='light'||s==='gray'||s==='dark'?s:'dark'";
   if (rootLayout.includes(alreadyDarkAnchor)) {
-    rootLayout = rootLayout.replace(alreadyDarkAnchor, `${cryptoPolyfillSnippet}${alreadyDarkAnchor}`);
+    rootLayout = rootLayout.replace(alreadyDarkAnchor, `${es2023PolyfillSnippet}${alreadyDarkAnchor}`);
   }
 }
 await writeFile(rootLayoutPath, rootLayout);

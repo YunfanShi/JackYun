@@ -1,10 +1,76 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.5.11",
+  "currentVersion": "0.5.12",
   "portalBaseVersion": "3.86.2",
-  "updatedAt": "2026-12-27",
+  "updatedAt": "2026-12-28",
   "releases": [
+    {
+      "version": "0.5.12",
+      "date": "2026-12-28",
+      "channel": "stable",
+      "user": {
+        "title": "全局物理动效与纸感浅色主题、专注表盘随记、CUE 易混辨析、Android 本地优先 + 移动 Continuity 全家桶",
+        "summary": "重做 Alabaster Paper 学术纸感浅色主题与 9 项全局流体微动效；专注中心新增物理旋转表盘、N 键随记与 5 分钟护眼结算卡；CUE 复习新增上次作答对照与双栏易混辨析卡；首页新增 SEIUE 7 天每日作业负荷条；Companion 升至 v2.10.7 实现静默自动同步与下一批零重复；Android 全面改为本地优先架构并集成文档工作室、手写批注、离线笔记、小组件与 Mac 跨设备接力。",
+        "categories": [
+          "动效与审美",
+          "专注与学习",
+          "Android 生态",
+          "Companion"
+        ],
+        "highlights": [
+          {
+            "label": "9 项全局流体微动效 + Alabaster Paper 学术纸感浅色主题",
+            "detail": "侧栏与全站分段 Tab 液态弹簧滑块、切页卡片错落入场、KPI 数字缓动计数、进度条从左生长、弹窗从点击锚点展开、CUE 轻 3D 翻卡、待办勾选微火花与轻触波纹；全面优化暖纸白浅色主题与等宽数字排版。"
+          },
+          {
+            "label": "物理旋转表盘专注台 + N 键专注随记 + 护眼结算",
+            "detail": "支持外圈拖拽旋钮设定 1–180 分钟专注、逐位机械滚轮倒计时、专注中按 N 不打断计时速记并一键转待办（支持撤销）、结束自动弹出 5 分钟护眼休息与总结卡。"
+          },
+          {
+            "label": "CUE 易混辨析双栏卡 + 上次作答对照 + SEIUE 7 天负荷条",
+            "detail": "翻卡自动对比上次作答记录与薄弱卡点，智能匹配同单元相近概念双栏辨析；首页 SEIUE 面板新增未来 7 天每日作业负荷热力条。"
+          },
+          {
+            "label": "Android 本地优先 + Companion v2.10.7 静默自动同步",
+            "detail": "修复 Android 启动误入 jackyun.top、WebView ES2023 toSorted 崩溃、LAN offline-pack 500 及 packages 403 误报；修复错误详情 8 秒自动消失；Companion v2.10.7 改为静默自动直发评分、合并多波次且彻底解决点下一批重发旧卡的问题。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "Fluid Motion Engine, Rotary Focus Studio, CUE Contrast, Local-First Android & Companion v2.10.7",
+        "summary": "Adds global GPU-composited fluid motion engine, Alabaster Paper light theme, rotary focus dial with N-key jots, CUE sibling contrast cards, SEIUE 7-day load strip, ES2023 Array polyfills, non-expiring expanded error notices, and Companion v2.10.7 auto-sync.",
+        "categories": [
+          "UI/UX",
+          "Focus",
+          "CUE",
+          "Android",
+          "Companion"
+        ],
+        "changes": {
+          "added": [
+            "desktop-fluid-motion.tsx: global liquid sidebar & tablist pills, staggered card entrance, KPI count-up, progress bar growth, anchor-origin dialog pop, CUE 3D micro-flip, checkbox spark burst, and tap ripples.",
+            "desktop-focus-dial-studio.tsx: interactive 1-180m rotary dial, mechanical rolling digits, N-key auto-saved focus jots with 1-click task conversion & undo, and 5-minute eye-rest break summary.",
+            "cue-contrast-history.tsx: last-attempt blind-spot comparison & same-unit sibling confusion contrast cards.",
+            "desktop-dashboard.tsx: 7-day SEIUE daily assignment load heatmap strip.",
+            "Android native DocumentStudioActivity, StudyWidgetProvider, OfflineFocusAlarm, offline notes & Continuity session handoff."
+          ],
+          "changed": [
+            "desktop-design-system.css: Alabaster Paper warm editorial light theme & tabular-nums typography.",
+            "MainActivity.kt: default to local-first bundled offline workbench instead of remote jackyun.top.",
+            "Companion v2.10.7: silent auto-commit on [[JY:...]], chronological multi-wave merge, and strict hint-rescued grading rubric."
+          ],
+          "fixed": [
+            "desktop-guard.cjs: define missing dataDir in /__desktop/v1/offline-pack route (fixed HTTP 500).",
+            "adapt-portal.mjs: inject ES2023 Array.prototype.toSorted/toReversed/toSpliced/with/findLast polyfill in <head> for older Android WebViews.",
+            "error-notices.js: never auto-expire or clear on blur while an error details panel is expanded.",
+            "lan-host-gateway.cjs: return 200 empty list for read-only GET /__desktop/v1/packages on LAN.",
+            "schedule-control.tsx & content.js: prevent request-next-batch race condition from re-sending just-rated CUEs."
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.5.11",
       "date": "2026-12-27",

@@ -49,24 +49,25 @@
 }
 
 :root[data-theme="light"] {
-  --background: #f1f4fa;
-  --foreground: #0d0f14;
-  --card: rgba(255, 255, 255, 0.72);
-  --card-elevated: rgba(255, 255, 255, 0.88);
-  --card-border: rgba(15, 23, 42, 0.08);
-  --card-border-hover: rgba(15, 23, 42, 0.15);
-  --sidebar-bg: rgba(255, 255, 255, 0.68);
-  --sidebar-border: rgba(15, 23, 42, 0.08);
-  --muted-foreground: rgba(15, 23, 42, 0.58);
+  /* Alabaster Paper — Editorial Academic Light Theme (inspired by AP Lab craft) */
+  --background: #f7f7f4;
+  --foreground: #222421;
+  --card: #fdfdfa;
+  --card-elevated: #fffffd;
+  --card-border: #d8d9d2;
+  --card-border-hover: #b5b7ae;
+  --sidebar-bg: #f1f2ec;
+  --sidebar-border: #d8d9d2;
+  --muted-foreground: #676a63;
   --brand: #2563eb;
   --brand-strong: #1d4ed8;
-  --accent: #2563eb;
-  --canvas-glow: radial-gradient(ellipse 80% 42% at 50% -12%, rgba(59, 130, 246, 0.08), transparent 72%);
-  --surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
-  --surface-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 1), 0 16px 32px -12px rgba(15, 23, 42, 0.17);
-  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
-  --btn-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 18px -6px rgba(15, 23, 42, 0.15);
-  --btn-shadow-active: inset 0 1px 2px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --accent: #c65026;
+  --canvas-glow: radial-gradient(ellipse 80% 42% at 50% -12%, rgba(198, 80, 38, 0.055), transparent 72%);
+  --surface-shadow: inset 0 1px 0 rgba(255, 255, 253, 0.96), 0 8px 22px -14px rgba(34, 36, 33, 0.12);
+  --surface-shadow-hover: inset 0 1px 0 #ffffff, 0 14px 28px -12px rgba(34, 36, 33, 0.16);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --btn-shadow-hover: inset 0 1px 0 #ffffff, 0 6px 16px -6px rgba(34, 36, 33, 0.14);
+  --btn-shadow-active: inset 0 1px 2px rgba(34, 36, 33, 0.14), 0 1px 2px rgba(34, 36, 33, 0.06);
 }
 
 /* Brand-tinted text selection */
@@ -107,6 +108,119 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   letter-spacing: -0.008em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mechanical rolling countdown digit & micro-motion primitives */
+@keyframes jyDigitRollIn {
+  from {
+    transform: translate3d(0, -82%, 0);
+    opacity: 0.25;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.jy-digit-cell {
+  display: inline-flex;
+  overflow: hidden;
+  line-height: 1;
+  vertical-align: baseline;
+}
+
+.jy-digit-roll {
+  display: inline-block;
+  animation: jyDigitRollIn 230ms cubic-bezier(0.26, 0.62, 0.24, 1) both;
+}
+
+@keyframes jyCheckPop {
+  0% { transform: scale(0.84); }
+  55% { transform: scale(1.1); }
+  100% { transform: scale(1); }
+}
+
+.jy-check-pop {
+  animation: jyCheckPop 280ms var(--jy-ease-spring) both;
+}
+
+@keyframes jySparkBurst {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.95;
+  }
+  to {
+    transform: translate3d(var(--tx, 18px), var(--ty, -18px), 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+.jy-spark-dot {
+  position: fixed;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent, #34d399);
+  pointer-events: none;
+  z-index: 9999;
+  animation: jySparkBurst 400ms var(--jy-ease-out) forwards;
+}
+
+/* Elastic liquid pill transition for active nav links & segmented tabs */
+.jy-nav-liquid-pill,
+.jy-tab-liquid-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 7.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition:
+    transform 340ms cubic-bezier(0.34, 1.32, 0.64, 1),
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+  will-change: transform, width, height;
+}
+
+[role="tablist"] [role="tab"] {
+  position: relative;
+  z-index: 1;
+}
+
+.jy-tap-ripple {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: currentColor;
+  pointer-events: none;
+  z-index: 0;
+}
+
+[data-portal-shell] aside#portal-navigation a {
+  position: relative;
+  z-index: 1;
+  transition: transform 220ms var(--jy-ease-spring), background-color 180ms ease, color 160ms ease, box-shadow 200ms ease;
+}
+
+[data-portal-shell] aside#portal-navigation a:active {
+  transform: scale3d(0.975, 0.95, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jy-digit-roll,
+  .jy-check-pop,
+  .jy-spark-dot,
+  .jy-nav-liquid-pill,
+  .jy-tap-ripple {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 /* Native desktop chrome ergonomics: prevent web-like accidental text selection on UI controls */

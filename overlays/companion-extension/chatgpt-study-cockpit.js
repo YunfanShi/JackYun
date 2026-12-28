@@ -1217,11 +1217,11 @@
         card.appendChild(box);
       } else if (liveCueBridge.lastSynced && liveCueBridge.lastSynced.count > 0) {
         const ls = liveCueBridge.lastSynced;
-        const ts = new Date(ls.syncedAt || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        const summary = (ls.items || []).slice(0, 6).map((x) => `${x.code} ${x.label}`).join(' · ');
+        const ts = new Date(ls.syncedAt || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+        const summary = (ls.items || []).slice(0, 4).map((x) => `${x.code} ${x.label}`).join(' · ');
         const banner = document.createElement('div');
         banner.className = 'score-synced-banner';
-        banner.innerHTML = `<div style="font-weight:700;">✓ ${escapeHtml(ts)} 已同步 ${ls.count} 题评分到 JackYun</div><div style="opacity:0.88;">${escapeHtml(summary)}${(ls.items || []).length > 6 ? ' …' : ''}</div>`;
+        banner.innerHTML = `<div style="font-weight:600;">✓ ${escapeHtml(ts)} 已自动同步 ${ls.count} 题 · 点卡片可改档</div><div style="opacity:0.8;font-size:11px;">${escapeHtml(summary)}${(ls.items || []).length > 4 ? ' …' : ''}</div>`;
         card.appendChild(banner);
       }
 
@@ -1888,23 +1888,7 @@
       lastSynced: d.lastSynced || liveCueBridge.lastSynced || null,
     };
 
-    // High-visibility notification when new scores are detected or synced
-    const draftSig = d.draft?.items?.length ? (d.draft.sig || d.draft.items.map((x) => `${x.slot}:${x.grade}`).join(',')) : '';
-    if (draftSig && draftSig !== lastNotifiedDraftSig) {
-      lastNotifiedDraftSig = draftSig;
-      const preview = d.draft.items.slice(0, 3).map((x) => `${x.code || `#${x.slot}`}=${GRADE_LABELS[x.grade] || ''}`).join(' · ');
-      showScorePopToast(`⚡ 收到 ${d.draft.items.length} 题评分：${preview}`);
-      playScoreChime('detect');
-      // Smoothly scroll CUE panel back to top so the pinned score card is immediately visible
-      const bodyEl = cockpitShadow?.querySelector('.body');
-      if (bodyEl && isOpen && activeTab === 'cue') bodyEl.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-    if (d.lastSynced?.syncedAt && d.lastSynced.syncedAt !== lastNotifiedSyncedAt) {
-      lastNotifiedSyncedAt = d.lastSynced.syncedAt;
-      showScorePopToast(`✓ 已同步 ${d.lastSynced.count} 题评分到 JackYun`);
-      playScoreChime('synced');
-    }
-
+    // Quietly update sidebar badge & receipt — no noisy floating popups or sound spam
     const dockBadge = cockpitShadow?.querySelector('.dock-badge');
     if (dockBadge) {
       const n = d.draft?.items?.length || 0;

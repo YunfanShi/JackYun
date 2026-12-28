@@ -1,6 +1,8 @@
 'use strict';
 
 const http = require('node:http');
+const https = require('node:https');
+const { sessionFingerprint, sessionProofFor, readLanTlsConfig, isSameOriginMutation } = require('./lan-security.cjs');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
@@ -235,6 +237,9 @@ function createLanHostGateway({
   version = '0.4.6',
   hostName = os.hostname().replace(/\.local$/i, ''),
   enableBonjour = process.platform === 'darwin',
+  sessionsPath,
+  tlsConfig,
+  listenHost = '0.0.0.0',
 } = {}) {
   let server = null;
   let listenPort = null;
@@ -247,12 +252,16 @@ function createLanHostGateway({
   let bonjourProc = null;
   let bonjourActive = false;
   let lastIpSignature = '';
+  let activeTls = null;
+  let networkMonitor = null;
+  let lastSessionSave = 0;
+  const transportScheme = () => activeTls ? 'https' : 'http';
   const sessions = new Map(); // sessionId -> { id, ip, ua, createdAt, lastSeenAt }
   const recentActivities = []; // Ring buffer (max 16) of live LAN mobile/tablet actions
   const relayItems = []; // Ring buffer (max 12) for cross-device clipboard, links & Handoff
   const recentUploads = []; // Ring buffer (max 12) for streamed LAN file transfers
   let lastScanRequest = null;
-  const sseClients = new Set();
+  const sseClients = new Map(); // response -> paired session
   const scannerBridge = {
     active: false,
     port: 0,
@@ -264,7 +273,7 @@ function createLanHostGateway({
 
   function broadcastSseEvent(eventName, payload) {
     const line = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of sseClients) {
+    for (const res of sseClients.keys()) {
       try {
         res.write(line);
       } catch {
@@ -415,7 +424,7 @@ function createLanHostGateway({
   function getSessionsFilePath() {
     const baseDir = String(process.env.JACKYUN_DATA_DIR || '').trim()
       || require('node:path').join(os.homedir(), 'Library', 'Application Support', 'top.jackyun.desktop');
-    return require('node:path').join(baseDir, 'lan-host-sessions.json');
+    return sessionsPath || require('node:path').join(baseDir, 'lan-host-sessions.json');
   }
 
   function saveSessionsToDisk() {
@@ -428,6 +437,7 @@ function createLanHostGateway({
       const items = Array.from(sessions.values());
       fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, savedAt: Date.now(), sessions: items }), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmpPath, filePath);
+      lastSessionSave = Date.now();
     } catch {}
   }
 
@@ -440,7 +450,7 @@ function createLanHostGateway({
       const now = Date.now();
       if (Array.isArray(parsed?.sessions)) {
         for (const s of parsed.sessions) {
-          if (s && typeof s.id === 'string' && s.id.length >= 16 && now - Number(s.lastSeenAt || 0) <= SESSION_TTL_MS) {
+          if (s && typeof s.id === 'string' && /^[a-f0-9]{48}$/.test(s.id) && now - Number(s.lastSeenAt || 0) <= SESSION_TTL_MS) {
             sessions.set(s.id, s);
           }
         }
@@ -456,10 +466,26 @@ function createLanHostGateway({
     for (const [id, sess] of sessions.entries()) {
       if (now - sess.lastSeenAt > SESSION_TTL_MS) {
         sessions.delete(id);
+        closeSessionStreams(id);
         changed = true;
       }
     }
     if (changed) saveSessionsToDisk();
+  }
+
+  function closeSessionStreams(id) {
+    for (const [res, sessionId] of sseClients) {
+      if (!id || sessionId === id) {
+        sseClients.delete(res);
+        try { res.end(); } catch {}
+      }
+    }
+  }
+
+  function invalidateQrGrace() {
+    lastConsumedQrToken = null;
+    lastConsumedQrIp = '';
+    lastConsumedQrAt = 0;
   }
 
   function refreshQrToken() {
@@ -474,7 +500,8 @@ function createLanHostGateway({
     try {
       const serviceName = `JackYun (${hostName})`;
       const primaryIp = getRankedLanInterfaces()[0]?.ip || '';
-      const txtRecords = [`version=${version}`, 'path=/dashboard'];
+      const txtRecords = [`version=${version}`, 'path=/dashboard', `scheme=${transportScheme()}`];
+      if (activeTls?.host) txtRecords.push(`tlsHost=${activeTls.host}`);
       if (primaryIp) txtRecords.push(`lanIp=${primaryIp}`);
       bonjourProc = spawn(
         '/usr/bin/dns-sd',
@@ -482,14 +509,14 @@ function createLanHostGateway({
         { stdio: 'ignore' },
       );
       bonjourActive = true;
-      bonjourProc.on('error', () => {
+      const proc = bonjourProc;
+      const clear = () => {
+        if (bonjourProc !== proc) return;
         bonjourActive = false;
         bonjourProc = null;
-      });
-      bonjourProc.on('exit', () => {
-        bonjourActive = false;
-        bonjourProc = null;
-      });
+      };
+      proc.on('error', clear);
+      proc.on('exit', clear);
     } catch {
       bonjourActive = false;
       bonjourProc = null;
@@ -518,15 +545,15 @@ function createLanHostGateway({
         startBonjour(listenPort);
       }
     }
-    const urls = running ? ips.map((ip) => `http://${ip}:${listenPort}`) : [];
+    const urls = running ? (activeTls ? [`https://${activeTls.host}:${listenPort}`] : ips.map((ip) => `http://${ip}:${listenPort}`)) : [];
     const mdnsHost = `${hostName}.local`;
-    const mdnsUrl = running ? `http://${mdnsHost}:${listenPort}` : null;
+    const mdnsUrl = running ? `${transportScheme()}://${activeTls?.host || mdnsHost}:${listenPort}` : null;
     if (running && (!qrToken || Date.now() > qrTokenExpiresAt - 60_000)) {
       refreshQrToken();
     }
     const endpoints = running
       ? rankedIfaces.map((item) => {
-          const baseUrl = `http://${item.ip}:${listenPort}`;
+          const baseUrl = `${transportScheme()}://${activeTls?.host || item.ip}:${listenPort}`;
           const joinUrl = qrToken ? `${baseUrl}/__lan_join?token=${qrToken}` : baseUrl;
           let qrSvg = null;
           try {
@@ -545,7 +572,7 @@ function createLanHostGateway({
         })
       : [];
     const primaryEndpoint = endpoints[0] || null;
-    const primaryUrl = primaryEndpoint?.url || mdnsUrl || (running ? `http://127.0.0.1:${listenPort}` : null);
+    const primaryUrl = primaryEndpoint?.url || mdnsUrl || (running ? `${transportScheme()}://127.0.0.1:${listenPort}` : null);
     const qrJoinUrl = primaryEndpoint?.qrJoinUrl || (running && primaryUrl && qrToken ? `${primaryUrl}/__lan_join?token=${qrToken}` : null);
     let qrSvgDataUrl = primaryEndpoint?.qrSvgDataUrl || null;
     if (!qrSvgDataUrl && qrJoinUrl) {
@@ -558,7 +585,8 @@ function createLanHostGateway({
     const clients = [...sessions.values()]
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .map((s) => ({
-        id: s.id.slice(0, 8),
+        id: sessionFingerprint(s.id).slice(0, 24),
+        createdAt: s.createdAt,
         ip: s.ip,
         device: summarizeUserAgent(s.ua),
         lastSeenAt: s.lastSeenAt,
@@ -566,6 +594,8 @@ function createLanHostGateway({
 
     return {
       running,
+      encrypted: running && Boolean(activeTls),
+      transport: running ? transportScheme() : null,
       port: listenPort,
       pin: running ? pin : null,
       hostName,
@@ -601,6 +631,9 @@ function createLanHostGateway({
   }
 
   function issueSessionCookie(request, response) {
+    // Replace any current session for this browser so repeated logins do not accumulate trust.
+    const currentId = parseCookies(request.headers.cookie).get(SESSION_COOKIE_NAME);
+    if (currentId && sessions.delete(currentId)) closeSessionStreams(currentId);
     const id = crypto.randomBytes(24).toString('hex');
     const now = Date.now();
     const rawIp = String(request.socket?.remoteAddress || '').replace(/^::ffff:/, '');
@@ -609,12 +642,13 @@ function createLanHostGateway({
       ip: rawIp || 'lan',
       ua: String(request.headers['user-agent'] || '').slice(0, 180),
       createdAt: now,
+      encrypted: Boolean(activeTls),
       lastSeenAt: now,
     });
     const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
     response.setHeader(
       'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}`,
+      `${SESSION_COOKIE_NAME}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${activeTls ? '; Secure' : ''}`,
     );
     return id;
   }
@@ -625,8 +659,10 @@ function createLanHostGateway({
     const sid = cookies.get(SESSION_COOKIE_NAME);
     if (!sid) return null;
     const sess = sessions.get(sid);
-    if (!sess) return null;
+    if (!sess || Boolean(sess.encrypted) !== Boolean(activeTls)) return null;
     sess.lastSeenAt = Date.now();
+    sess.ip = String(request.socket?.remoteAddress || '').replace(/^::ffff:/, '') || sess.ip;
+    if (sess.lastSeenAt - lastSessionSave > 60_000) saveSessionsToDisk();
     return sess;
   }
 
@@ -694,13 +730,14 @@ function createLanHostGateway({
     upstreamReq.on('error', (err) => {
       if (!response.headersSent) {
         response.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-        response.end(JSON.stringify({ error: `主机转发失败：${err.message}` }));
+        response.end(JSON.stringify({ error: "Mac 数据服务暂不可用", code: "UPSTREAM_UNAVAILABLE" }));
       } else {
         response.end();
       }
     });
 
     request.on('aborted', () => upstreamReq.destroy());
+    response.on('close', () => { if (!response.writableEnded) upstreamReq.destroy(); });
     request.pipe(upstreamReq);
   }
 
@@ -715,6 +752,11 @@ function createLanHostGateway({
     }
 
     const pathname = parsedUrl.pathname;
+    if (!isSameOriginMutation(request, Boolean(activeTls))) {
+      response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: false, error: '拒绝跨站写入' }));
+      return;
+    }
 
     // 1. Public discovery & fast latency ping for Android/iOS Hotspot & LAN probes
     if ((pathname === '/__lan_discover' || pathname === '/__lan_ping') && request.method === 'GET') {
@@ -732,8 +774,20 @@ function createLanHostGateway({
           version,
           port: listenPort,
           requiresPin: true,
+          resumeProofVersion: 1,
+          encrypted: Boolean(activeTls),
         }),
       );
+      return;
+    }
+
+    // Discovery never authorizes a client. A fresh nonce lets an already paired Android
+    // verify possession of the session before moving credentials to a different IP address.
+    if (pathname === '/__lan_resume_proof' && request.method === 'GET') {
+      pruneExpiredSessions();
+      const proof = sessionProofFor(sessions, String(request.headers['x-jackyun-session-hash'] || ''), String(request.headers['x-jackyun-nonce'] || ''));
+      response.writeHead(proof ? 200 : 401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(proof ? { ok: true, proof } : { ok: false }));
       return;
     }
 
@@ -903,16 +957,18 @@ function createLanHostGateway({
       });
       response.write(`event: connected\ndata: ${JSON.stringify({ ok: true, hostName, ts: Date.now() })}\n\n`);
       response.write(`event: scanner-status\ndata: ${JSON.stringify(getScannerBridgePublicState())}\n\n`);
-      sseClients.add(response);
+      sseClients.set(response, sess.id);
       const keepAlive = setInterval(() => {
         try {
+          pruneExpiredSessions();
+          if (!sessions.has(sess.id)) { response.end(); return; }
           response.write(': ping\n\n');
         } catch {
           clearInterval(keepAlive);
           sseClients.delete(response);
         }
       }, 25000);
-      request.on('close', () => {
+      response.on('close', () => {
         clearInterval(keepAlive);
         sseClients.delete(response);
       });
@@ -1102,7 +1158,16 @@ function createLanHostGateway({
       }
       const fs = require('node:fs');
       const pathMod = require('node:path');
-      const rawName = decodeURIComponent(String(request.headers['x-file-name'] || parsedUrl.searchParams.get('name') || 'upload.bin'));
+      const encodedName = String(request.headers['x-file-name'] || 'upload.bin');
+      let rawName = parsedUrl.searchParams.get('name') || encodedName;
+      if (request.headers['x-file-name']) {
+        try { rawName = decodeURIComponent(encodedName); }
+        catch {
+          response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '文件名编码无效' }));
+          return;
+        }
+      }
       const safeName = sanitizeUploadName(rawName);
       const dir = getLanUploadsDir();
       const targetName = `${Date.now().toString(36)}-${safeName}`;
@@ -1129,7 +1194,7 @@ function createLanHostGateway({
       out.on('finish', () => {
         if (aborted) return;
         const entry = {
-          id: `up-${Date.now().toString(36)}`,
+          id: `up-${Date.now().toString(36)}-${crypto.randomBytes(5).toString('hex')}`,
           ts: Date.now(),
           device,
           name: safeName,
@@ -1164,7 +1229,31 @@ function createLanHostGateway({
 
     if (pathname === '/__lan_uploads' && request.method === 'GET') {
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      response.end(JSON.stringify({ ok: true, files: recentUploads.slice(0, 12) }));
+      response.end(JSON.stringify({ ok: true, files: recentUploads.slice(0, 12).map(({ savedPath, ...item }) => item) }));
+      return;
+    }
+
+    if (pathname.startsWith('/__lan_uploads/') && request.method === 'GET') {
+      const id = pathname.slice('/__lan_uploads/'.length);
+      // Only files recorded by this gateway, never arbitrary host disk paths.
+      const entry = recentUploads.find((item) => item.id === id);
+      if (!entry) { response.writeHead(404); response.end(); return; }
+      const fs = require('node:fs');
+      try {
+        const stat = fs.statSync(entry.savedPath);
+        if (!stat.isFile()) throw new Error('missing');
+        const stream = fs.createReadStream(entry.savedPath);
+        response.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': stat.size,
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(entry.name)}`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        stream.on('error', () => response.destroy());
+        response.on('close', () => stream.destroy());
+        stream.pipe(response);
+      } catch { response.writeHead(404); response.end(); }
       return;
     }
 
@@ -1178,18 +1267,25 @@ function createLanHostGateway({
         detail: '',
       });
       if (sid && sessions.delete(sid)) {
+        closeSessionStreams(sid);
         saveSessionsToDisk();
       }
       response.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
-        'Set-Cookie': `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+        'Set-Cookie': `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${activeTls ? '; Secure' : ''}`,
       });
       response.end(JSON.stringify({ ok: true, loginUrl: '/__lan_login' }));
       return;
     }
 
     // 5. Block Mac-native-only sensitive endpoints for remote LAN clients
+    // Allow read-only GET /__desktop/v1/packages to return an empty list instead of 403 so LAN dashboards don't pop JY-1002
+    if (request.method === 'GET' && (pathname === '/__desktop/v1/packages' || pathname === '/__desktop/packages')) {
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: true, packages: [], lanReadOnly: true }));
+      return;
+    }
     if (isRemotePathBlocked(pathname)) {
       response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       response.end(JSON.stringify({ error: '此原生桌面功能仅限在 Mac 主机端操作', remoteBlocked: true }));
@@ -1210,20 +1306,26 @@ function createLanHostGateway({
   }
 
   async function bindPortRange(startPort) {
-    const candidates = startPort === 0
-      ? [0]
-      : Array.from({ length: 10 }, (_, idx) => startPort + idx);
+    // Android, Bonjour, QR and the unified gateway must agree on the configured port.
+    // Do not silently bind a different port when 45820 is occupied.
+    const candidates = [startPort];
 
     let lastErr = null;
     for (const candidate of candidates) {
-      const srv = http.createServer((req, res) => {
-        void handleGatewayRequest(req, res);
-      });
+      const handler = (req, res) => {
+        void handleGatewayRequest(req, res).catch(() => {
+          if (!res.headersSent && !res.destroyed) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ error: '局域网请求失败', code: 'LAN_GATEWAY_ERROR' }));
+          } else if (!res.destroyed) res.destroy();
+        });
+      };
+      const srv = activeTls ? https.createServer(activeTls.options, handler) : http.createServer(handler);
       srv.__jackyunLanGateway = true;
       try {
         await new Promise((resolve, reject) => {
           srv.once('error', reject);
-          srv.listen(candidate, '0.0.0.0', () => {
+          srv.listen(candidate, listenHost, () => {
             srv.off('error', reject);
             resolve();
           });
@@ -1235,33 +1337,62 @@ function createLanHostGateway({
         try { srv.close(); } catch {}
       }
     }
+    if (lastErr?.code === 'EADDRINUSE') throw new Error(`局域网端口 ${startPort} 已被占用，请关闭占用程序后重试`);
     throw lastErr || new Error('无法监听局域网共享端口');
   }
 
-  async function start({ port = DEFAULT_LAN_HOST_PORT, customPin = '' } = {}) {
+  let lifecycle = Promise.resolve();
+  function queueLifecycle(operation) {
+    const next = lifecycle.then(operation, operation);
+    lifecycle = next.catch(() => {});
+    return next;
+  }
+  function start(options = {}) { return queueLifecycle(() => startInternal(options)); }
+  function stop() { return queueLifecycle(stopInternal); }
+
+  async function startInternal({ port = DEFAULT_LAN_HOST_PORT, customPin = '' } = {}) {
     if (server && listenPort) {
       return getStatus();
     }
+    activeTls = tlsConfig === undefined ? readLanTlsConfig() : tlsConfig;
+    // A session established over cleartext must be re-paired before HTTPS is enabled.
+    for (const [id, session] of sessions) if (Boolean(session.encrypted) !== Boolean(activeTls)) sessions.delete(id);
+    saveSessionsToDisk();
     const { srv, port: boundPort } = await bindPortRange(port);
     server = srv;
     listenPort = boundPort;
     pin = String(customPin || '').trim() || generateSixDigitPin();
     refreshQrToken();
+    lastIpSignature = getLanIPv4Addresses().join(',');
     startBonjour(boundPort);
+    networkMonitor = setInterval(() => {
+      const signature = getLanIPv4Addresses().join(',');
+      if (signature !== lastIpSignature || (!bonjourActive && enableBonjour)) {
+        lastIpSignature = signature;
+        startBonjour(boundPort);
+      }
+      pruneExpiredSessions();
+    }, 10000);
+    networkMonitor.unref?.();
     return getStatus();
   }
 
-  async function stop() {
+  async function stopInternal() {
     stopBonjour();
+    clearInterval(networkMonitor);
+    networkMonitor = null;
+    closeSessionStreams();
     sessions.clear();
+    saveSessionsToDisk();
     pin = null;
     qrToken = null;
     qrTokenExpiresAt = 0;
+    invalidateQrGrace();
     const prev = server;
     server = null;
     listenPort = null;
     if (prev) {
-      await new Promise((resolve) => prev.close(() => resolve()));
+      await new Promise((resolve) => { prev.close(() => resolve()); prev.closeAllConnections?.(); });
     }
     return getStatus();
   }
@@ -1270,14 +1401,34 @@ function createLanHostGateway({
     if (!server || !listenPort) return getStatus();
     pin = String(customPin || '').trim() || generateSixDigitPin();
     sessions.clear();
+    closeSessionStreams();
+    saveSessionsToDisk();
+    invalidateQrGrace();
     refreshQrToken();
     return getStatus();
   }
 
   function kickAllClients() {
+    closeSessionStreams();
     sessions.clear();
     saveSessionsToDisk();
+    invalidateQrGrace();
     refreshQrToken();
+    return getStatus();
+  }
+
+  function revokeClient(publicId) {
+    if (typeof publicId !== 'string' || !/^[a-f0-9]{24}$/.test(publicId)) throw new Error('无效设备编号');
+    for (const [id] of sessions) {
+      if (sessionFingerprint(id).slice(0, 24) === publicId) {
+        sessions.delete(id);
+        closeSessionStreams(id);
+        saveSessionsToDisk();
+        invalidateQrGrace();
+        refreshQrToken();
+        break;
+      }
+    }
     return getStatus();
   }
 
@@ -1288,8 +1439,9 @@ function createLanHostGateway({
     stop,
     rotatePin,
     kickAllClients,
+    revokeClient,
     refreshQr() {
-      if (server && listenPort) refreshQrToken();
+      if (server && listenPort) { invalidateQrGrace(); refreshQrToken(); }
       return getStatus();
     },
     getStatus,
@@ -1349,6 +1501,8 @@ function handleLanHostApi(request, response, options = {}) {
         result = gateway.rotatePin(typeof body.customPin === 'string' ? body.customPin : '');
       } else if (action === 'kick-all') {
         result = gateway.kickAllClients();
+      } else if (action === 'revoke-client') {
+        result = gateway.revokeClient(body.clientId);
       } else if (action === 'refresh-qr') {
         result = gateway.refreshQr();
       } else {

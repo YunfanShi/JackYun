@@ -1,7 +1,11 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID, createHash } = require('node:crypto');
 const { openLearningDb, isCueDueOnDate, localDateKey } = require('./learning-db.cjs');
 const { openFocusDb } = require('./focus-db.cjs');
+const { collectOfflineNotes, applyOfflineNote, applyStudyHandoff, readStudyHandoff } = require('./offline-notes.cjs');
 
 function mapGradeToStatus(grade) {
   const g = Number(grade);
@@ -9,6 +13,21 @@ function mapGradeToStatus(grade) {
   if (g === 2) return 'partial';
   if (g === 3 || g === 4) return 'stable';
   return '';
+}
+
+// Authenticated packs identify a particular database across DHCP/hotspot address changes.
+function getOfflineHostId(dataDir) {
+  const file = path.join(dataDir, 'offline-host-id');
+  try { return fs.readFileSync(file, 'utf8').trim(); }
+  catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    const id = randomUUID();
+    try { fs.writeFileSync(file, id, { flag: 'wx', mode: 0o600 }); return id; }
+    catch (writeError) {
+      if (writeError.code !== 'EEXIST') throw writeError;
+      return fs.readFileSync(file, 'utf8').trim();
+    }
+  }
 }
 
 function buildOfflinePack(dataDir, options = {}) {
@@ -54,19 +73,28 @@ function buildOfflinePack(dataDir, options = {}) {
     id: String(c.id || ''),
     subjectName: String(c.subjectName || '未分类'),
     unit: String(c.unit || ''),
-    prompt: String(c.prompt || '').slice(0, 800),
+    prompt: String(c.prompt || ''),
     subtitle: String(c.subtitle || '').slice(0, 300),
-    answer: String(c.answer || '').slice(0, 2000),
-    markingPoints: Array.isArray(c.markingPoints) ? c.markingPoints.slice(0, 12).map((p) => String(p)) : [],
+    answer: String(c.answer || ''),
+    choices: Array.isArray(c.choices) ? c.choices.map(String) : [],
+    ...(Number.isInteger(c.correctChoice) ? { correctChoice: c.correctChoice } : {}),
+    masteredIntervalDays: Number(c.masteredIntervalDays || 0),
+    markingPoints: Array.isArray(c.markingPoints) ? c.markingPoints.map((p) => String(p)) : [],
     status: String(c.status || ''),
     dueDate: String(c.nextReviewDate || ''),
     isDue: isCueDueOnDate(c, today),
+    reviewSuspended: c.reviewSuspended === true,
+    snoozeUntil: String(c.snoozeUntil || ''),
+    reviewSkippedOn: String(c.reviewSkippedOn || ''),
+    lastReviewedAt: String(c.lastReviewedAt || ''),
     streak: Number(c.streak || 0),
+    fsrsReps: Number(c.fsrsReps || 0),
+    intervalDays: Number(c.intervalDays || 0),
     rating: c.status === 'stable' ? 4 : c.status === 'partial' ? 2 : c.status === 'unclear' ? 1 : 0,
     updatedAt: String(c.updatedAt || ''),
   }));
 
-  const rawTasksRes = typeof ldb.listManualTasks === 'function' ? ldb.listManualTasks() : [];
+  const rawTasksRes = typeof ldb.listManualTasks === 'function' ? ldb.listManualTasks({ limit: 300 }) : [];
   const rawTasks = Array.isArray(rawTasksRes) ? rawTasksRes : Array.isArray(rawTasksRes?.tasks) ? rawTasksRes.tasks : [];
   const tasks = rawTasks
     .filter((t) => t && t.status !== 'cancelled')
@@ -79,6 +107,7 @@ function buildOfflinePack(dataDir, options = {}) {
       priority: String(t.priorityTier || 'should'),
       durationMinutes: Number(t.durationMinutes || 25),
       dueDate: String(t.date || ''),
+      updatedAt: String(t.updatedAt || ''),
     }));
 
   const rawExamsRes = typeof ldb.listExamTracks === 'function' ? ldb.listExamTracks() : [];
@@ -86,9 +115,12 @@ function buildOfflinePack(dataDir, options = {}) {
   const examTracks = rawExams.slice(0, 50).map((e) => ({
     id: String(e.id || ''),
     title: String(e.title || ''),
-    subjectName: String(e.subjectName || ''),
+    subjectName: String(e.subjectName || e.subject || ''),
     examDate: String(e.examDate || ''),
-    totalPapers: Number(e.totalPapers || 0),
+    examTime: String(e.examTime || ''),
+    location: String(e.location || ''),
+    totalPapers: Number(e.targetPapers ?? e.totalPapers ?? 0),
+    paperUnit: String(e.paperUnit || '套'),
     completedPapers: Number(e.completedPapers || 0),
   }));
 
@@ -106,17 +138,25 @@ function buildOfflinePack(dataDir, options = {}) {
   return {
     ok: true,
     version: 2,
+    hostId: getOfflineHostId(dataDir),
     packedAt: new Date().toISOString(),
     today,
     cues,
+    cuesOmitted: Math.max(0, rawCues.length - cues.length),
     tasks,
+    tasksOmitted: Math.max(0, Number(rawTasksRes?.total || rawTasks.length) - rawTasks.length),
     examTracks,
     timetable,
+    ...collectOfflineNotes(dataDir),
+    handoff: readStudyHandoff(dataDir),
   };
 }
 
 function applyOfflinePackPush(dataDir, body = {}) {
   const ldb = openLearningDb(dataDir);
+  if (body.hostId != null && body.hostId !== getOfflineHostId(dataDir)) {
+    throw new Error('离线记录属于其他 Mac 主机');
+  }
   const cueReviews = Array.isArray(body.cueReviews)
     ? body.cueReviews
     : Array.isArray(body.reviews)
@@ -129,132 +169,140 @@ function applyOfflinePackPush(dataDir, body = {}) {
       ? body.newTasks
       : [];
 
+  let appliedNotes = 0;
+  let appliedHandoffs = 0;
   let appliedCues = 0;
   let appliedTasks = 0;
   let createdTasksCount = 0;
   let skipped = 0;
+  const acknowledged = { reviews: [], taskUpdates: [], newTasks: [], noteUpdates: [], handoffs: [] };
+  const conflicts = [];
+  // Return machine-readable per-operation failures, never note content or internal exceptions.
+  const rejected = [];
+  const reject = (kind, op, code) => {
+    if (typeof op?.opId === 'string' && op.opId && rejected.length < 1000)
+      rejected.push({ kind, opId: op.opId.slice(0, 120), code });
+  };
+  const ack = (kind, op) => {
+    if (typeof op?.opId === 'string' && op.opId) acknowledged[kind].push(op.opId);
+  };
 
-  for (const rev of cueReviews) {
+  for (const rev of [...cueReviews].sort((a, b) => String(a?.reviewedAt || '').localeCompare(String(b?.reviewedAt || '')))) {
     const cueId = typeof rev?.cueId === 'string' ? rev.cueId.trim() : '';
-    const status = typeof rev?.status === 'string' && ['stable', 'partial', 'unclear'].includes(rev.status)
-      ? rev.status
-      : mapGradeToStatus(rev?.grade);
-    if (!cueId || !status) {
-      skipped += 1;
-      continue;
-    }
-    const reviewedAt = typeof rev?.reviewedAt === 'string' && Number.isFinite(Date.parse(rev.reviewedAt))
-      ? rev.reviewedAt
-      : new Date().toISOString();
-    const reviewId = typeof rev?.opId === 'string' && rev.opId.trim()
-      ? `offline:${rev.opId.trim().slice(0, 120)}`
-      : `offline:${cueId}:${reviewedAt}`;
+    const status = ['stable', 'partial', 'unclear'].includes(rev?.status) ? rev.status : mapGradeToStatus(rev?.grade);
+    if (!cueId || !status) { skipped++; reject('reviews', rev, 'invalid-review'); continue; }
+    if (!ldb.getCue(cueId)) { skipped++; reject('reviews', rev, 'cue-missing'); continue; }
+    if (!Number.isFinite(Date.parse(rev?.reviewedAt))) { skipped++; reject('reviews',rev,'invalid-time'); continue; }
+    const reviewedAt = rev.reviewedAt;
+    const reviewId = rev?.opId ? `offline:${String(rev.opId).slice(0, 120)}` : `offline:${cueId}:${reviewedAt}`;
     try {
-      // Idempotency check: skip if this exact reviewId was already recorded
-      const recent = typeof ldb.listCueReviews === 'function' ? ldb.listCueReviews(cueId, 30) : [];
-      if (Array.isArray(recent) && recent.some((r) => r && r.id === reviewId)) {
-        skipped += 1;
-        continue;
-      }
-      ldb.recordCueReview({
-        id: reviewId,
-        cueId,
-        status,
-        reviewedAt,
-        note: typeof rev?.note === 'string' ? rev.note.slice(0, 400) : '离线随身包回传',
-      });
-      appliedCues += 1;
-    } catch {
-      skipped += 1;
-    }
+      const replay = ldb.hasCueReview(reviewId);
+      // Ask the DB to validate the existing review ID against its original content.
+      ldb.recordCueReview({ id: reviewId, cueId, status, ...(mapGradeToStatus(rev?.grade) === status ? { grade: Number(rev.grade) } : {}), reviewedAt, preserveNewer: true, note: '离线随身包回传' });
+      if (replay) skipped++; else appliedCues++;
+      ack('reviews', rev);
+    } catch { skipped++; reject('reviews', rev, 'review-write-failed'); }
   }
 
-  const existingTasksForUpdRes = taskUpdates.length > 0 && typeof ldb.listManualTasks === 'function' ? ldb.listManualTasks() : [];
-  const existingTasksForUpd = Array.isArray(existingTasksForUpdRes)
-    ? existingTasksForUpdRes
-    : Array.isArray(existingTasksForUpdRes?.tasks)
-      ? existingTasksForUpdRes.tasks
-      : [];
-  const taskById = new Map(existingTasksForUpd.map((t) => [String(t.id || ''), t]));
-
+  const taskById = new Map((ldb.listManualTasks()?.tasks || []).map(t => [String(t.id), t]));
+  const groups = new Map();
   for (const upd of taskUpdates) {
-    const taskId = typeof upd?.taskId === 'string'
-      ? upd.taskId.trim()
-      : typeof upd?.id === 'string'
-        ? upd.id.trim()
-        : '';
-    if (!taskId) {
-      skipped += 1;
-      continue;
+    const id = String(upd?.taskId || upd?.id || '').trim();
+    if (!id) { skipped++; reject('taskUpdates', upd, 'invalid-task'); continue; }
+    const group = groups.get(id) || [];
+    group.push(upd); groups.set(id, group);
+  }
+  for (const [id, group] of groups) {
+    group.sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
+    const upd = group.at(-1);
+    const existing = ldb.getManualTask(id);
+    const nextStatus = ['done', 'todo'].includes(upd.status) ? upd.status : (upd.done || upd.completed) ? 'done' : 'todo';
+    if (!existing) { skipped += group.length; group.forEach(op => reject('taskUpdates', op, 'task-missing')); continue; }
+    if (existing.status === nextStatus) {
+      skipped += group.length; group.forEach(op => ack('taskUpdates', op)); continue;
     }
-    // Newer-wins conflict check: if Mac task was modified AFTER the offline edit, keep Mac's newer state
-    const existingTask = taskById.get(taskId);
-    const updMs = typeof upd?.updatedAt === 'string' ? Date.parse(upd.updatedAt) : NaN;
-    const localMs = existingTask && typeof existingTask.updatedAt === 'string' ? Date.parse(existingTask.updatedAt) : NaN;
-    if (Number.isFinite(updMs) && Number.isFinite(localMs) && localMs > updMs + 1000) {
-      skipped += 1;
-      continue;
+    if (!Number.isFinite(Date.parse(upd.updatedAt))) { skipped += group.length; group.forEach(op => reject('taskUpdates', op, 'invalid-time')); continue; }
+    // Prefer the snapshot revision over wall-clock ordering: phone and Mac clocks
+    // can differ, and a device offline for days should not overwrite a later Mac edit.
+    const hasBase = typeof upd.baseUpdatedAt === 'string' && Number.isFinite(Date.parse(upd.baseUpdatedAt));
+    const snapshotChanged = hasBase ? upd.baseUpdatedAt !== existing.updatedAt :
+      Date.parse(existing.updatedAt) > Date.parse(upd.updatedAt) + 1000;
+    if (snapshotChanged) {
+      skipped += group.length;
+      conflicts.push({ taskId: id, title: existing.title, reason: 'Mac has a newer edit' });
+      group.forEach(op => ack('taskUpdates', op)); continue;
     }
-    const nextStatus = upd.status === 'done' || upd.status === 'todo'
-      ? upd.status
-      : (upd.done || upd.completed)
-        ? 'done'
-        : 'todo';
     try {
-      ldb.updateManualTask(taskId, { status: nextStatus });
-      appliedTasks += 1;
-    } catch {
-      skipped += 1;
-    }
+      const receiptId = typeof upd.opId === 'string' && upd.opId ? 'offline-status:' + createHash('sha256').update(upd.opId).digest('hex') : undefined;
+      ldb.updateManualTask(id, { status: nextStatus }, receiptId);
+      appliedTasks++; group.forEach(op => ack('taskUpdates', op));
+    } catch { skipped += group.length; group.forEach(op => reject('taskUpdates', op, 'task-write-failed')); }
   }
 
-  if (createdTasks.length > 0 && typeof ldb.createManualTasks === 'function') {
-    const existingRes = typeof ldb.listManualTasks === 'function' ? ldb.listManualTasks() : [];
-    const existing = Array.isArray(existingRes) ? existingRes : Array.isArray(existingRes?.tasks) ? existingRes.tasks : [];
-    const existingKeys = new Set(existing.map((t) => `${String(t.date || '')}::${String(t.title || '').trim().toLowerCase()}`));
-    const toCreate = [];
-    for (const item of createdTasks.slice(0, 50)) {
-      const title = typeof item?.title === 'string' ? item.title.trim() : '';
-      if (!title) {
-        skipped += 1;
-        continue;
+  for (const item of createdTasks) {
+    const title = typeof item?.title === 'string' ? item.title.trim() : '';
+    if (!title) { skipped++; reject('newTasks', item, 'invalid-task'); continue; }
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(item?.date || '') ? item.date : localDateKey();
+    const id = typeof item.opId === 'string' && item.opId ? `offline-task:${item.opId.slice(0, 85)}` : '';
+    if (id && (taskById.has(id) || ldb.getManualTask(id))) {
+      // A lost response may be followed by a local toggle before retry. Do not
+      // acknowledge a changed completion as applied, nor overwrite a Mac edit.
+      const existing = ldb.getManualTask(id);
+      const desired = item.completed || item.status === 'done' ? 'done' : 'todo';
+      if (existing && existing.status !== desired) {
+        skipped++; reject('newTasks', item, 'task-status-conflict'); continue;
       }
-      const date = typeof item?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.date) ? item.date : localDateKey();
-      const dedupeKey = `${date}::${title.toLowerCase()}`;
-      if (existingKeys.has(dedupeKey)) {
-        skipped += 1;
-        continue;
-      }
-      existingKeys.add(dedupeKey);
-      toCreate.push({
-        title: title.slice(0, 180),
-        date,
-        scopeBucket: 'today',
+      skipped++; ack('newTasks', item); continue;
+    }
+    if (!id && [...taskById.values()].some(t => t.date === date && t.title === title)) { skipped++; continue; }
+    try {
+      const result = ldb.createManualTasks([{
+        ...(id ? { id } : {}), title, date, scopeBucket: 'today',
+        status: item.completed || item.status === 'done' ? 'done' : 'todo',
         priorityTier: item?.priorityTier === 'must' ? 'must' : 'should',
-        durationMinutes: Number.isFinite(Number(item?.durationMinutes)) ? Math.max(5, Math.min(240, Number(item.durationMinutes))) : 25,
-        subject: typeof item?.subject === 'string' ? item.subject.trim().slice(0, 80) : '',
-      });
-    }
-    if (toCreate.length > 0) {
-      try {
-        const res = ldb.createManualTasks(toCreate);
-        createdTasksCount = Array.isArray(res?.created) ? res.created.length : toCreate.length;
-      } catch {
-        skipped += toCreate.length;
-      }
-    }
+        durationMinutes: Number.isFinite(Number(item.durationMinutes)) ? Math.max(5, Math.min(240, Number(item.durationMinutes))) : 25,
+        subject: typeof item.subject === 'string' ? item.subject.trim().slice(0, 80) : '',
+      }]);
+      const created = result.created?.[0];
+      if (!created) { skipped++; reject('newTasks', item, 'task-write-failed'); continue; }
+      taskById.set(created.id, created);
+      createdTasksCount++; ack('newTasks', item);
+    } catch { skipped++; reject('newTasks', item, 'task-write-failed'); }
+  }
+
+  for (const op of Array.isArray(body.noteUpdates) ? body.noteUpdates : []) {
+    try {
+      const result = applyOfflineNote(dataDir, op);
+      if (result.applied) appliedNotes++; else skipped++;
+      if (result.conflict) conflicts.push({ ...result.conflict, opId: op.opId });
+      ack('noteUpdates', op);
+    } catch { skipped++; reject('noteUpdates', op, 'note-write-failed'); }
+  }
+  for (const op of Array.isArray(body.handoffs) ? body.handoffs : []) {
+    try {
+      const noteConflict = op?.kind === 'note' ? conflicts.find(c => c.kind === 'note' && c.filename === op.targetId) : null;
+      const resolved = noteConflict ? { ...op, targetId: noteConflict.copy } : op;
+      if (applyStudyHandoff(dataDir, resolved)) appliedHandoffs++; else skipped++;
+      ack('handoffs', op);
+    } catch { skipped++; reject('handoffs', op, 'handoff-invalid'); }
   }
 
   return {
     ok: true,
+    appliedNotes,
+    appliedHandoffs,
     appliedCues,
     appliedTasks,
     createdTasksCount,
     skipped,
+    acknowledged,
+    rejected,
+    conflicts,
   };
 }
 
 module.exports = {
   buildOfflinePack,
   applyOfflinePackPush,
+  readStudyHandoff,
 };

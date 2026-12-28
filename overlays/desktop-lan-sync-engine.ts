@@ -6,6 +6,7 @@ export interface LanOutboxItem {
   payload: Record<string, unknown>;
   label: string;
   queuedAt: number;
+  blocked?: string;
 }
 
 export interface LanUploadProgress {
@@ -28,6 +29,7 @@ export interface LanLinkState {
   reconnectAttempt: number;
   nextRetrySec: number;
   sessionExpired?: boolean;
+  reason?: "ready" | "unreachable" | "auth-required" | "upstream-unavailable";
 }
 
 export interface LanMobileSnapshot {
@@ -60,12 +62,16 @@ export function readLanMobileSnapshot(): LanMobileSnapshot | null {
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs: number, options: RequestInit = {}): Promise<Response> {
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  const abort = () => ctrl.abort();
+  options.signal?.addEventListener('abort', abort, { once: true });
+  if (options.signal?.aborted) abort();
+  const timer = window.setTimeout(abort, timeoutMs);
   try {
-    return await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+    return await fetch(url, { cache: 'no-store', ...options, signal: ctrl.signal });
   } finally {
+    options.signal?.removeEventListener('abort', abort);
     window.clearTimeout(timer);
   }
 }
@@ -74,90 +80,85 @@ export function createLanResilienceProbe(onChange: (state: LanLinkState) => void
   let stopped = false;
   let timer: number | null = null;
   let countdownTimer: number | null = null;
+  let controller: AbortController | null = null;
   let consecutiveFails = 0;
   let wasOffline = false;
-  let currentQuality: LanLinkQuality = 'fast';
-
+  let state: LanLinkState = { quality: 'offline', online: false, latencyMs: null, reconnectAttempt: 0, nextRetrySec: 0 };
+  const emit = (patch: Partial<LanLinkState>) => { state = { ...state, ...patch }; if (!stopped) onChange(state); };
   const clearTimers = () => {
     if (timer !== null) { window.clearTimeout(timer); timer = null; }
     if (countdownTimer !== null) { window.clearInterval(countdownTimer); countdownTimer = null; }
   };
-
-  const scheduleNext = (delayMs: number, retryAttempt: number) => {
+  const scheduleNext = (delayMs: number) => {
     clearTimers();
-    if (stopped) return;
-    if (retryAttempt > 0) {
-      let leftSec = Math.max(1, Math.ceil(delayMs / 1000));
-      onChange({ quality: 'offline', online: false, latencyMs: null, reconnectAttempt: retryAttempt, nextRetrySec: leftSec });
-      countdownTimer = window.setInterval(() => {
-        leftSec = Math.max(0, leftSec - 1);
-        onChange({ quality: 'offline', online: false, latencyMs: null, reconnectAttempt: retryAttempt, nextRetrySec: leftSec });
-      }, 1000);
+    if (stopped || document.hidden) return;
+    const deadline = Date.now() + delayMs;
+    if (!state.online) {
+      emit({ nextRetrySec: Math.ceil(delayMs / 1000) });
+      countdownTimer = window.setInterval(() => emit({ nextRetrySec: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) }), 1000);
     }
-    timer = window.setTimeout(() => {
-      if (!document.hidden || retryAttempt > 0) void probeNow();
-      else scheduleNext(12_000, 0);
-    }, delayMs);
+    timer = window.setTimeout(() => void probeNow(), delayMs);
   };
-
   const probeNow = async () => {
-    if (stopped) return;
+    if (stopped || controller || document.hidden) return;
     clearTimers();
-    const timeoutMs = currentQuality === 'weak' || consecutiveFails > 0 ? 7500 : 4000;
+    const active = new AbortController();
+    controller = active;
+    const timeout = consecutiveFails ? 7500 : 4000;
     const t0 = performance.now();
-    let ok = false;
-    let latency = 0;
-
+    let reason: NonNullable<LanLinkState['reason']> = 'unreachable';
     try {
-      const res = await fetchWithTimeout('/__lan_ping', timeoutMs);
-      if (res.ok) {
-        ok = true;
-        latency = Math.max(1, Math.round(performance.now() - t0));
-      }
-    } catch {
-      try {
-        const res2 = await fetchWithTimeout('/api/health', timeoutMs);
-        if (res2.ok) {
-          ok = true;
-          latency = Math.max(1, Math.round(performance.now() - t0));
+      const res = await fetchWithTimeout('/__lan_client_info', timeout, { signal: active.signal });
+      if (res.status === 401 || res.status === 403) reason = 'auth-required';
+      else if (res.ok) {
+        const j = await res.json() as { ok?: boolean; isLanClient?: boolean };
+        if (j.ok && j.isLanClient) {
+          reason = 'upstream-unavailable';
+          const upstream = await fetchWithTimeout('/__desktop/v1/offline-pack?section=handoff', timeout, { signal: active.signal });
+          if (upstream.status === 401 || upstream.status === 403) reason = 'auth-required';
+          else if (upstream.ok && (upstream.headers.get('content-type') || '').includes('json')) {
+            const info = await upstream.json() as { ok?: boolean };
+            if (info.ok === true) reason = 'ready';
+          }
         }
-      } catch {}
-    }
-
-    if (stopped) return;
-    if (ok) {
+      } else if (res.status === 404 && !isRemoteLanOrigin()) {
+        const health = await fetchWithTimeout('/api/health', timeout, { signal: active.signal });
+        if (health.ok) reason = 'ready';
+      }
+    } catch {}
+    controller = null;
+    if (stopped || active.signal.aborted) return;
+    if (reason === 'ready') {
+      const latency = Math.max(1, Math.round(performance.now() - t0));
       const navConn = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
-      const slowRadio = navConn?.effectiveType === '2g' || navConn?.effectiveType === 'slow-2g' || navConn?.effectiveType === '3g';
-      const quality: LanLinkQuality = latency >= 220 || slowRadio ? 'weak' : 'fast';
-      currentQuality = quality;
+      const quality = latency >= 350 || ['2g','slow-2g','3g'].includes(navConn?.effectiveType || '') ? 'weak' : 'fast';
+      consecutiveFails = 0;
       const recovered = wasOffline;
       wasOffline = false;
-      consecutiveFails = 0;
-      onChange({ quality, online: true, latencyMs: latency, reconnectAttempt: 0, nextRetrySec: 0 });
+      emit({ quality, online: true, latencyMs: latency, reconnectAttempt: 0, nextRetrySec: 0, reason, sessionExpired: false });
       if (recovered) onRecovered?.();
-      scheduleNext(quality === 'weak' ? 14_000 : 8_000, 0);
+      scheduleNext(quality === 'weak' ? 14_000 : 8_000);
     } else {
       consecutiveFails += 1;
       wasOffline = true;
-      currentQuality = 'offline';
-      const backoffSec = Math.min(15, 2 * Math.pow(2, Math.min(3, consecutiveFails - 1)));
-      scheduleNext(backoffSec * 1000, consecutiveFails);
+      emit({ quality: 'offline', online: false, latencyMs: null, reconnectAttempt: consecutiveFails, reason, sessionExpired: reason === 'auth-required' });
+      scheduleNext(Math.min(30, 2 ** Math.min(5, consecutiveFails)) * 1000);
     }
   };
-
   const onOnline = () => void probeNow();
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void probeNow();
+    if (!document.hidden) void probeNow();
+    else clearTimers();
   };
   window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onVisible);
   void probeNow();
-
   return {
     triggerNow: () => void probeNow(),
     stop: () => {
       stopped = true;
       clearTimers();
+      controller?.abort();
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
     },
@@ -170,97 +171,109 @@ export function isRemoteLanOrigin(): boolean {
   return Boolean(h && h !== '127.0.0.1' && h !== 'localhost');
 }
 
+function readLanOutboxStrict(): LanOutboxItem[] {
+  const raw = window.localStorage.getItem(OUTBOX_KEY);
+  if (raw === null) return [];
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.some(item => !item || typeof item.id !== 'string' ||
+      typeof item.endpoint !== 'string' || !item.payload || typeof item.payload !== 'object')) {
+    throw new Error('离线操作队列损坏，已保留原文件，请检查存储');
+  }
+  return parsed;
+}
+
 export function getLanOutbox(): LanOutboxItem[] {
   if (typeof window === 'undefined') return [];
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(OUTBOX_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  try { return readLanOutboxStrict(); } catch { return []; }
 }
 
 function saveLanOutbox(items: LanOutboxItem[]): void {
-  try {
-    window.localStorage.setItem(OUTBOX_KEY, JSON.stringify(items.slice(-40)));
-    window.dispatchEvent(new CustomEvent('jackyun-lan-outbox-changed', { detail: { count: items.length } }));
-  } catch {}
+  // Never discard an older, unacknowledged operation to make room for a new one.
+  window.localStorage.setItem(OUTBOX_KEY, JSON.stringify(items));
+  window.dispatchEvent(new CustomEvent('jackyun-lan-outbox-changed', {
+    detail: { count: items.length, blocked: items.filter((item) => item.blocked).length },
+  }));
 }
 
 export function enqueueLanMutation(endpoint: string, payload: Record<string, unknown>, label: string): LanOutboxItem {
-  const item: LanOutboxItem = {
-    id: `ob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    endpoint,
-    payload,
-    label: label.slice(0, 60),
-    queuedAt: Date.now(),
-  };
-  const next = [...getLanOutbox(), item];
-  saveLanOutbox(next);
+  const id = typeof payload.operationId === 'string' ? payload.operationId :
+    `ob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const queue = readLanOutboxStrict();
+  const existing = queue.find((item) => item.id === id);
+  if (existing) return existing;
+  const item: LanOutboxItem = { id, endpoint, payload: { ...payload, operationId: id }, label: label.slice(0, 60), queuedAt: Date.now() };
+  // The item must be durably saved before sending; otherwise a disconnect can lose it.
+  saveLanOutbox([...queue, item]);
   return item;
 }
 
 let flushingPromise: Promise<{ flushed: number; remaining: number }> | null = null;
+const recentReceipts = new Map<string, unknown>();
 
 export async function flushLanOutbox(): Promise<{ flushed: number; remaining: number }> {
   if (flushingPromise) return flushingPromise;
   flushingPromise = (async () => {
-    const queue = getLanOutbox();
-    if (queue.length === 0) return { flushed: 0, remaining: 0 };
-    const remaining: LanOutboxItem[] = [];
     let flushed = 0;
-    for (let i = 0; i < queue.length; i += 1) {
-      const item = queue[i];
+    const attempted = new Set<string>();
+    for (;;) {
+      // A corrupted queue must be kept intact, never silently rewritten as [].
+      let queue: LanOutboxItem[];
+      try { queue = readLanOutboxStrict(); } catch { return { flushed, remaining: -1 }; }
+      const item = queue.find((entry) => !entry.blocked && !attempted.has(entry.id));
+      if (!item) break;
+      attempted.add(item.id);
       try {
-        const res = await fetch(item.endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(item.payload),
+        // Legacy queue entries also preserve the original id on every replay.
+        const res = await fetchWithTimeout(item.endpoint, 12_000, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...item.payload, operationId: item.payload.operationId || item.id }),
         });
-        if (res.ok || res.status === 400 || res.status === 409) {
-          flushed += 1;
-        } else {
-          remaining.push(...queue.slice(i));
-          break;
+        const j = await res.json().catch(() => null) as { result?: unknown; error?: unknown } | null;
+        if (res.ok && j && !j.error && Object.prototype.hasOwnProperty.call(j, 'result')) {
+          // Re-read current queue: operations added during the network request must survive.
+          saveLanOutbox(readLanOutboxStrict().filter((entry) => entry.id !== item.id));
+          recentReceipts.set(item.id, j.result);
+          if (recentReceipts.size > 100) recentReceipts.delete(recentReceipts.keys().next().value!);
+          flushed++;
+          continue;
         }
-      } catch {
-        remaining.push(...queue.slice(i));
+        if ([400, 404, 409, 413, 422].includes(res.status)) {
+          const code = `HTTP ${res.status}`;
+          saveLanOutbox(readLanOutboxStrict().map((entry) => entry.id === item.id ? { ...entry, blocked: code } : entry));
+          // Other operations may depend on this one. Keep the conflict visible and stop this batch.
+        }
         break;
-      }
+      } catch { break; }
     }
-    saveLanOutbox(remaining);
-    if (flushed > 0) {
-      void fetch('/__lan_activity', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: '自动补传离线操作', detail: `已同步 ${flushed} 项` }),
-        keepalive: true,
-      }).catch(() => {});
-    }
-    return { flushed, remaining: remaining.length };
-  })().finally(() => {
-    flushingPromise = null;
-  });
+    try { return { flushed, remaining: readLanOutboxStrict().length }; }
+    catch { return { flushed, remaining: -1 }; }
+  })().finally(() => { flushingPromise = null; });
   return flushingPromise;
+}
+
+// Explicit resolution options; never equate a 4xx with a successful write.
+export function retryBlockedLanMutations(): void {
+  saveLanOutbox(readLanOutboxStrict().map(({ blocked: _blocked, ...item }) => item));
+  void flushLanOutbox();
+}
+export function discardLanMutation(id: string): void {
+  saveLanOutbox(readLanOutboxStrict().filter((item) => item.id !== id));
 }
 
 export async function lanSqlMutate<T = unknown>(
   payload: Record<string, unknown>,
   label: string,
 ): Promise<{ ok: true; result: T; queued: false } | { ok: true; result: null; queued: true }> {
-  try {
-    const res = await fetch('/__desktop/v1/sql', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const j = (await res.json().catch(() => ({}))) as { result?: T };
-    return { ok: true, result: j.result as T, queued: false };
-  } catch {
-    enqueueLanMutation('/__desktop/v1/sql', payload, label);
-    return { ok: true, result: null, queued: true };
+  const item = enqueueLanMutation('/__desktop/v1/sql', payload, label);
+  await flushLanOutbox();
+  const pending = readLanOutboxStrict().find((entry) => entry.id === item.id);
+  if (pending?.blocked) throw new Error(`Mac 未接受此操作（${pending.blocked}），记录已保留供处理`);
+  if (!pending && recentReceipts.has(item.id)) {
+    const result = recentReceipts.get(item.id) as T;
+    recentReceipts.delete(item.id);
+    return { ok: true, result, queued: false };
   }
+  return { ok: true, result: null, queued: true };
 }
 
 export async function hydrateLanWorkspaceNow(
@@ -269,15 +282,16 @@ export async function hydrateLanWorkspaceNow(
   onStage?.('connecting', '正在连接 Mac 本地服务器…');
   try {
     const [sqlRes, ttRes] = await Promise.all([
-      fetch('/__desktop/v1/sql', {
+      fetchWithTimeout('/__desktop/v1/sql', 15_000, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'export-json' }),
       }),
-      fetch('/__desktop/v1/timetable', { cache: 'no-store' }).catch(() => null),
+      fetchWithTimeout('/__desktop/v1/timetable', 10_000).catch(() => null),
     ]);
     onStage?.('syncing', '正在同步课表、错题与待办…');
     let stateObj: Record<string, unknown> = {};
+    if (!sqlRes.ok) throw new Error('Mac 数据服务不可用');
     if (sqlRes.ok) {
       const j = (await sqlRes.json().catch(() => ({}))) as { result?: string | null };
       if (typeof j?.result === 'string' && j.result.length > 2) {

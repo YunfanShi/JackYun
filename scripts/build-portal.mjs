@@ -8,6 +8,9 @@ const portal = resolve(process.env.JACKYUN_PORTAL_DIR || join(root, 'website', '
 const adapt = spawnSync(process.execPath, [join(root, 'scripts/adapt-portal.mjs')], { stdio: 'inherit', env: process.env });
 if (adapt.status !== 0) process.exit(adapt.status || 1);
 
+const fsrs = spawnSync(process.execPath, [join(root, 'scripts/build-cue-fsrs-runtime.mjs')], { stdio: 'inherit', env: process.env });
+if (fsrs.status !== 0) process.exit(fsrs.status || 1);
+
 const packCompanion = spawnSync(process.execPath, [join(root, 'scripts/pack-companion.mjs')], { stdio: 'inherit', env: process.env });
 if (packCompanion.status !== 0) process.exit(packCompanion.status || 1);
 

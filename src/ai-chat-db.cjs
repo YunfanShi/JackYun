@@ -226,6 +226,14 @@ function openAiChatDb(dataDir) {
     return db.prepare('SELECT * FROM ai_conversations WHERE id = ?').get(cleanId);
   }
 
+  // Retrying a lost initial response must not reset pin/archive/settings of an existing thread.
+  function createConversationIfMissing(conversation) {
+    const current = getConversation(conversation?.id);
+    if (current) return current;
+    upsertConversation(conversation || {});
+    return getConversation(conversation?.id);
+  }
+
   function upsertMessage(conversationId, msg, seqOverride) {
     const convId = String(conversationId || '').slice(0, 80);
     if (!convId) throw new Error('缺少 conversationId');
@@ -402,6 +410,7 @@ function openAiChatDb(dataDir) {
     getConversation,
     getMessages,
     upsertConversation,
+    createConversationIfMissing,
     upsertMessage,
     removeDivider(conversationId, messageId) {
       db.prepare('DELETE FROM ai_messages WHERE conversation_id = ? AND id = ? AND context_divider = 1').run(String(conversationId), String(messageId));
@@ -463,7 +472,7 @@ function handleAiChatsApi(request, response, url) {
     const q = url.searchParams.get('q') || '';
     return sendJson(response, 200, {
       result: {
-        conversations: db.listConversations({ query: q }),
+        conversations: db.listConversations({ query: q, includeMessages: url.searchParams.get('includeMessages') !== '0' }),
         stats: db.getStats(),
       },
     });
@@ -479,6 +488,13 @@ function handleAiChatsApi(request, response, url) {
       }
       if (action === 'get-conversation') {
         return sendJson(response, 200, { result: { conversation: db.getConversation(body.id) } });
+      }
+      if (action === 'create-conversation-if-missing') {
+        const conv = body.conversation;
+        if (!conv || typeof conv.id !== 'string' || !conv.id.trim() || conv.id.length > 80) {
+          return sendJson(response, 400, { error: '无效会话 ID' });
+        }
+        return sendJson(response, 200, { result: { conversation: db.createConversationIfMissing(conv) } });
       }
       if (action === 'upsert-conversation') {
         const conv = db.upsertConversation(body.conversation || body);

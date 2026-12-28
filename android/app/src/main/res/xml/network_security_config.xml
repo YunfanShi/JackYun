@@ -8,6 +8,15 @@
         <domain includeSubdomains="true">supabase.co</domain>
         <domain includeSubdomains="true">googleapis.com</domain>
     </domain-config>
+    <!-- An explicitly user-installed LAN CA may authenticate .local names only.
+         Public domains and other hosts still trust system roots exclusively. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">local</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </domain-config>
     <!-- Allow cleartext HTTP for local LAN JackYun Desktop/Web hosts (RFC1918 IPs & .local) -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>

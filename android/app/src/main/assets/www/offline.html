@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <title>JackYun 离线学习工作台</title>
   <style>
     :root {
@@ -210,6 +211,7 @@
     }
     .toast.show { display: block; }
   </style>
+  <link rel="stylesheet" href="offline-layout.css" />
 </head>
 <body>
 <div class="app-shell">
@@ -231,32 +233,48 @@
     <!-- TAB 1: TODAY -->
     <section class="tab-pane active" id="pane-today">
       <div class="kpi-grid">
-        <div class="kpi-card" onclick="switchTab('cue')">
-          <div class="kpi-label">离线错题</div>
+        <button class="kpi-card" onclick="switchTab('cue')">
+          <div class="kpi-label">待复习 CUE</div>
           <div class="kpi-value" id="kpiCues">0</div>
-          <div class="kpi-sub" id="kpiCuesSub">点击开刷</div>
-        </div>
+          <div class="kpi-sub" id="kpiCuesSub">待复习</div>
+        </button>
         <div class="kpi-card">
-          <div class="kpi-label">今日待办</div>
+          <div class="kpi-label">未完成待办</div>
           <div class="kpi-value" id="kpiTasks">0/0</div>
           <div class="kpi-sub">离线可勾选</div>
         </div>
-        <div class="kpi-card" onclick="switchTab('schedule')">
+        <button class="kpi-card" onclick="switchTab('schedule')">
           <div class="kpi-label">最近考试</div>
           <div class="kpi-value" id="kpiExam">--</div>
           <div class="kpi-sub" id="kpiExamSub">查看倒计时</div>
-        </div>
+        </button>
       </div>
 
       <div class="card">
+        <label class="card-title" for="globalSearch">随身搜索</label>
+        <input class="input" id="globalSearch" placeholder="搜索 CUE、笔记、待办" oninput="renderGlobalSearch()" />
+        <div id="globalResults"></div>
+      </div>
+      <div id="handoffCard" class="card" hidden>
+        <div class="card-title">来自 Mac 的学习接力</div>
+        <p class="muted" id="handoffLabel"></p>
+        <button class="btn btn-primary" onclick="resumeHandoff()">继续学习</button>
+      </div>
+      <div class="card">
         <div class="card-header">
-          <div class="card-title">今日待办（离线可增删勾选）</div>
+          <div class="card-title">待办</div>
           <div class="card-meta" id="todayPendingMeta">0 待回传</div>
         </div>
         <div class="input-row">
           <input class="input" id="newTaskInput" placeholder="输入新待办，离线自动排队回传 Mac…" />
           <button class="btn btn-primary" onclick="addOfflineTask()">添加</button>
         </div>
+        <details>
+          <summary class="muted">任务日期、学科与时长</summary>
+          <div class="input-row"><input class="input" type="date" id="taskDate" aria-label="任务日期"/><input class="input" id="taskSubject" placeholder="学科" maxlength="80"/></div>
+          <div class="input-row"><select class="input" id="taskPriority" aria-label="优先级"><option value="should">普通</option><option value="must">必须完成</option></select><input class="input" id="taskDuration" type="number" min="5" max="240" placeholder="分钟（25）" aria-label="计划时长"/></div>
+        </details>
+        <label class="muted">任务范围 <select class="input" id="taskFilter" onchange="renderToday()"><option value="today">今天 / 逾期</option><option value="upcoming">未来安排</option><option value="completed">已完成</option><option value="all">全部</option></select></label>
         <div id="taskListEl"></div>
       </div>
     </section>
@@ -264,14 +282,49 @@
     <!-- TAB 2: CUE FLASHCARDS -->
     <section class="tab-pane" id="pane-cue">
       <div class="input-row">
-        <input class="input" id="cueSearchInput" placeholder="搜索错题题干、学科或知识点…" oninput="renderCueView()" />
+        <input class="input" id="cueSearchInput" placeholder="查找知识点…" aria-label="搜索 CUE" oninput="resetCueView()" />
       </div>
+      <div class="cue-toolbar">
+        <div class="segmented" aria-label="复习范围">
+          <button id="dueMode" aria-pressed="true" onclick="setCueMode('due')">到期复习</button>
+          <button id="allMode" aria-pressed="false" onclick="setCueMode('all')">全部 CUE</button>
+        </div>
+        <span id="reviewSessionMeta" class="card-meta"></span>
+      </div>
+      <label class="muted">每日随身复习上限 <select class="input" id="reviewLimit" onchange="changeReviewLimit()"><option value="10">10 张</option><option value="25" selected>25 张</option><option value="50">50 张</option><option value="2000">不限（已缓存）</option></select></label>
       <div class="pills" id="cueSubjectPills"></div>
+      <div class="cue-progress" aria-hidden="true"><span id="cueProgress"></span></div>
       <div id="cueDeckEl"></div>
     </section>
 
+    <section class="tab-pane" id="pane-notes">
+      <div class="notes-grid">
+        <div class="card">
+          <div class="card-header"><div class="card-title">离线笔记</div><span id="notesCount" class="card-meta"></span></div>
+          <div class="input-row"><input class="input" id="noteSearch" placeholder="搜索笔记" aria-label="搜索笔记" oninput="renderNotesList()"/></div>
+          <div class="input-row"><input class="input" id="newNoteName" placeholder="新笔记标题" aria-label="新笔记标题"/><button class="btn" onclick="createOfflineNote()">新建</button></div>
+          <div id="notesList"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><div class="card-title" id="noteTitle">选择笔记</div><span class="card-meta" id="noteStatus"></span></div>
+          <label for="noteEditor" class="muted">Markdown</label>
+          <textarea class="input notes-editor" id="noteEditor" disabled placeholder="选择或新建一篇笔记" oninput="persistNoteDraft()"></textarea>
+          <div class="row">
+            <button class="btn btn-primary" id="saveNoteBtn" disabled onclick="saveOfflineNote()">保存到离线队列</button>
+            <button class="btn" id="noteHandoffBtn" disabled onclick="handoffNote()">接力到 Mac</button>
+          </div>
+          <p class="muted">同步时如果两端都修改过同一文件，会在 Mac 笔记库保留冲突副本。</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">文档工具</div>
+        <p class="muted">多页扫描、导入 PDF 与手写标注。</p>
+        <button class="btn" onclick="openDocumentStudio()">打开文档工作室</button>
+      </div>
+    </section>
+
     <!-- TAB 3: TIMETABLE & EXAMS -->
-    <section class="tab-pane" id="pane-schedule">
+    <section class="tab-pane" id="pane-schedule"><div class="schedule-grid">
       <div class="card">
         <div class="card-header">
           <div class="card-title">考试倒计时</div>
@@ -286,7 +339,7 @@
         </div>
         <div class="pills" id="weekdayPills"></div>
         <div id="timetableListEl"></div>
-      </div>
+      </div></div>
     </section>
 
     <!-- TAB 4: FOCUS TIMER -->
@@ -297,6 +350,7 @@
           <div class="card-meta" id="timerStateMeta">就绪</div>
         </div>
         <div class="timer-display" id="timerDisplay">25:00</div>
+        <p class="muted">支持系统后台结束提醒（系统省电模式下可能延迟）。</p>
         <div class="row" style="justify-content:center; margin-bottom:14px;">
           <button class="btn btn-sm" onclick="setTimerMinutes(15)">15m</button>
           <button class="btn btn-sm" onclick="setTimerMinutes(25)">25m</button>
@@ -327,42 +381,71 @@
         <div style="margin-bottom:12px;">
           <input class="input" id="macPinInput" type="tel" maxlength="6" placeholder="Mac 6 位配对码" />
         </div>
-        <div class="row" style="flex-direction:column;">
-          <button class="btn btn-primary btn-block" id="syncMacBtn" onclick="syncWithMac(false)">🔄 立即双向同步离线数据（推回进度 + 拉新题）</button>
-          <button class="btn btn-block" onclick="syncWithMac(true)">⚡ 登录并进入 Mac 实时全功能模式</button>
-          <button class="btn btn-block" onclick="openNativeMacHub()">⚙️ 打开原生 Mac 互联中心</button>
-          <button class="btn btn-block" onclick="switchToCloud()">☁️ 访问官方云端 (jackyun.top)</button>
+        <div class="card">
+          <div class="card-header"><div class="card-title">连接诊断</div><span class="card-meta" id="nativeConnectionState">检测中</span></div>
+          <p class="muted" id="connectionDetail"></p>
+          <p class="muted" id="transportDetail">HTTPS 需 Mac 配置可信证书。HTTP 局域网传输不加密。</p>
+          <div class="row"><button class="btn btn-sm" onclick="retryConnection()">重新检测</button><button class="btn btn-sm" onclick="shareDiagnostics()">分享诊断</button></div>
+        </div>
+        <p id="syncResult" class="sync-note" role="status"></p>
+        <section class="card" id="pendingOpsCard">
+          <div class="card-header"><div class="card-title">待同步记录</div><span class="card-meta" id="pendingOpsCount"></span></div>
+          <p class="muted">失败的记录不会自动删除。可导出备份，再核对 Mac 上的原始数据。</p>
+          <div id="pendingOpsList"></div>
+          <button class="btn btn-block" id="morePendingBtn" hidden onclick="showMorePending()">显示更多</button>
+          <div class="row"><button class="btn" id="exportRecoveryBtn" onclick="exportRecovery()">导出待同步记录</button>
+          <button class="btn" onclick="importRecovery()">从备份恢复</button></div>
+          <p class="muted">备份可能含私人学习内容，请保存在可信位置。</p>
+        </section>
+        <section class="card" id="syncConflictCard" hidden>
+          <div class="card-header"><div class="card-title">同步冲突记录</div><button class="btn btn-sm" onclick="clearSyncConflicts()">清除记录</button></div>
+          <div id="syncConflictList"></div>
+        </section>
+        <div class="sync-actions">
+          <button class="btn btn-primary btn-block" id="syncMacBtn" onclick="syncWithMac(false)">同步离线数据</button>
+          <button class="btn btn-block" onclick="syncWithMac(true)">进入 Mac 实时模式</button>
+          <button class="btn btn-block" id="keepQueueLiveBtn" hidden onclick="openMacKeepingQueue()">暂不回传，打开已配对 Mac</button>
+          <button class="btn btn-block" onclick="openNativeMacHub()">管理连接</button>
+          <button class="btn btn-block" onclick="switchToCloud()">打开云端</button>
         </div>
       </div>
     </section>
   </main>
 
-  <nav class="tabbar">
-    <button class="tab-btn active" id="tab-today" onclick="switchTab('today')"><span class="icon">✓</span><span>今天</span></button>
-    <button class="tab-btn" id="tab-cue" onclick="switchTab('cue')"><span class="icon">⚡</span><span>错题</span></button>
-    <button class="tab-btn" id="tab-schedule" onclick="switchTab('schedule')"><span class="icon">📅</span><span>课表</span></button>
-    <button class="tab-btn" id="tab-focus" onclick="switchTab('focus')"><span class="icon">⏱</span><span>专注</span></button>
-    <button class="tab-btn" id="tab-mac" onclick="switchTab('mac')"><span class="icon">💻</span><span>同步</span></button>
+  <nav class="tabbar" aria-label="学习工作台">
+    <button class="tab-btn active" id="tab-today" onclick="switchTab('today')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg></span><span>今天</span></button>
+    <button class="tab-btn" id="tab-cue" onclick="switchTab('cue')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="4" width="14" height="16" rx="2"/><path d="M3 7v14M9 9h8M9 13h6"/></svg></span><span>复习</span></button>
+    <button class="tab-btn" id="tab-schedule" onclick="switchTab('schedule')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4M17 3v4M3 10h18"/></svg></span><span>课表</span></button>
+    <button class="tab-btn" id="tab-focus" onclick="switchTab('focus')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg></span><span>专注</span></button>
+    <button class="tab-btn" id="tab-notes" onclick="switchTab('notes')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7"/></svg></span><span>笔记</span></button>
   </nav>
 </div>
 
-<div class="toast" id="toastEl"></div>
+<div class="toast" id="toastEl" role="status"></div>
 
+<script src="offline-model.js"></script>
 <script>
+  const M = window.JackYunOffline;
   const bridge = window.JackYunAndroid || null;
-  let pack = { cues: [], tasks: [], timetable: [], exams: [], exportedAt: null };
-  let outbox = { reviews: [], taskUpdates: [], newTasks: [] };
+  let pack = M.normalizePack();
+  let outbox = M.normalizeOutbox();
+  let currentNote = null;
+  let noteDraftDirty = false;
+  let cueMode = 'due';
+  let syncing = false;
+  let activeTab = 'today';
+  let pendingVisibleLimit=50;
+  let syncFailureCount = 0;
+  let nextAutoSyncAt = 0;
+  let storageReadError = false;
+  let reviewLimit = 25;
+  let automaticSync = false;
   let activeSubject = '全部';
   let cueIndex = 0;
   let cueAnswerVisible = false;
-  let selectedDay = (new Date().getDay() || 7);
-  if (selectedDay > 5) selectedDay = 1;
+  let selectedDay = new Date().getDay();
   let enterLiveAfterSync = false;
 
-  // Timer state
-  let timerTotalSec = 25 * 60;
-  let timerRemainSec = 25 * 60;
-  let timerHandle = null;
 
   function showToast(msg) {
     const el = document.getElementById('toastEl');
@@ -381,13 +464,7 @@
       const rawPack = bridge && bridge.loadOfflinePack ? bridge.loadOfflinePack() : localStorage.getItem('jackyun_offline_pack_v2');
       if (rawPack) {
         const parsed = JSON.parse(rawPack);
-        pack = {
-          cues: Array.isArray(parsed.cues) ? parsed.cues : [],
-          tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-          timetable: Array.isArray(parsed.timetable) ? parsed.timetable : [],
-          exams: Array.isArray(parsed.exams) ? parsed.exams : [],
-          exportedAt: parsed.exportedAt || parsed.generatedAt || null
-        };
+        pack = M.normalizePack(parsed);
       }
     } catch (_) {}
 
@@ -395,13 +472,12 @@
       const rawOutbox = bridge && bridge.loadOfflineOutbox ? bridge.loadOfflineOutbox() : localStorage.getItem('jackyun_offline_outbox_v2');
       if (rawOutbox) {
         const parsed = JSON.parse(rawOutbox);
-        outbox = {
-          reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
-          taskUpdates: Array.isArray(parsed.taskUpdates) ? parsed.taskUpdates : [],
-          newTasks: Array.isArray(parsed.newTasks) ? parsed.newTasks : []
-        };
-      }
-    } catch (_) {}
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.readError ||
+          Object.values(parsed).some(v => !Array.isArray(v))) throw Error('outbox damaged');
+        outbox = M.normalizeOutbox(parsed);
+      } else outbox = M.normalizeOutbox();
+      storageReadError = false;
+    } catch (_) { storageReadError = true; }
 
     // Pre-fill saved Mac URL if available
     try {
@@ -417,18 +493,24 @@
   function saveOutbox() {
     const str = JSON.stringify(outbox);
     try {
-      if (bridge && bridge.saveOfflineOutbox) bridge.saveOfflineOutbox(str);
-      localStorage.setItem('jackyun_offline_outbox_v2', str);
-    } catch (_) {}
-    updateHeaderStats();
+      if (bridge && bridge.saveOfflineOutbox) {
+        if (!bridge.saveOfflineOutbox(str)) throw Error('storage');
+      } else localStorage.setItem('jackyun_offline_outbox_v2', str);
+      updateHeaderStats();
+      if (activeTab === 'mac') renderPendingOperations();
+      return true;
+    } catch (_) {
+      loadLocalData();
+      showToast('保存失败，请重试。原记录仍保留。');
+      return false;
+    }
   }
-
-  function savePackLocal() {
-    const str = JSON.stringify(pack);
-    try {
-      if (bridge && bridge.saveOfflinePack) bridge.saveOfflinePack(str);
-      localStorage.setItem('jackyun_offline_pack_v2', str);
-    } catch (_) {}
+  function canEdit() {
+    if (storageReadError) { showToast('离线记录读取失败，已暂停写入以保护原数据'); return false; }
+    let nativeSync = false;
+    try { nativeSync = JSON.parse(bridge?.getConnectionDiagnostics?.() || '{}').syncing === true; } catch (_) {}
+    if (syncing || nativeSync) { showToast('同步正在进行，请稍候'); return false; }
+    return true;
   }
 
   function makeOpId(prefix) {
@@ -436,7 +518,7 @@
   }
 
   function pendingCount() {
-    return (outbox.reviews.length || 0) + (outbox.taskUpdates.length || 0) + (outbox.newTasks.length || 0);
+    return Object.values(outbox).reduce((sum, rows) => sum + rows.length, 0);
   }
 
   function updateHeaderStats() {
@@ -452,32 +534,36 @@
       pillText.textContent = '连接 Mac';
     }
     const timeLabel = pack.exportedAt ? new Date(pack.exportedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '尚未同步';
-    sub.textContent = `缓存时间：${timeLabel} · ${pack.cues.length} 错题`;
-    document.getElementById('todayPendingMeta').textContent = pCount > 0 ? `${pCount} 条变更待回传` : '已同步';
+    sub.textContent = storageReadError ? "离线队列读取失败 · 已保护原数据" : `缓存时间：${timeLabel} · ${pack.cues.length} 张 CUE`;
+    document.getElementById('todayPendingMeta').textContent = pCount > 0 ? `${pCount} 条变更待回传` : '无待回传变更';
   }
 
   function switchTab(name) {
     haptic('light');
-    ['today', 'cue', 'schedule', 'focus', 'mac'].forEach(t => {
+    ['today', 'cue', 'schedule', 'focus', 'notes', 'mac'].forEach(t => {
       document.getElementById('pane-' + t).classList.toggle('active', t === name);
-      document.getElementById('tab-' + t).classList.toggle('active', t === name);
+      document.getElementById('tab-' + t)?.classList.toggle('active', t === name);
+      document.getElementById('tab-' + t)?.setAttribute('aria-current', t === name ? 'page' : 'false');
     });
-    if (name === 'mac') renderDiscoveredHosts();
+    document.querySelector('.main').scrollTop = 0;
+    activeTab = name;
+    if (name === 'mac') { renderDiscoveredHosts(); renderSyncConflicts(); renderConnectionDiagnostics(); renderPendingOperations(); }
     if (name === 'cue') renderCueView();
     if (name === 'schedule') renderScheduleView();
+    if (name === 'notes') renderNotesList();
   }
 
   function renderToday() {
-    const allTasks = [...pack.tasks, ...outbox.newTasks.map(nt => ({
-      id: nt.opId, title: nt.title, completed: !!nt.completed, subject: nt.subject || '离线新建', _isNew: true
-    }))];
+    renderHandoff();
+    const allTasks = M.mergedTasks(pack, outbox);
     const doneCount = allTasks.filter(t => t.completed || t.status === 'done').length;
-    document.getElementById('kpiCues').textContent = pack.cues.length;
-    document.getElementById('kpiTasks').textContent = `${doneCount}/${allTasks.length}`;
+    document.getElementById('kpiCues').textContent = M.dueCues(pack, outbox).length;
+    document.getElementById('kpiCuesSub').textContent = pack.cues.length + ' 张已缓存' + (pack.cuesOmitted ? ' · ' + pack.cuesOmitted + ' 张未缓存' : '');
+    document.getElementById('kpiTasks').textContent = allTasks.length - doneCount;
 
     // Nearest exam
     const upcoming = (pack.exams || [])
-      .map(e => ({ ...e, diff: Math.ceil((new Date(e.examDate || e.date || 0).getTime() - Date.now()) / 86400000) }))
+      .map(e => ({ ...e, diff: M.daysUntil(e.examDate || e.date) }))
       .filter(e => Number.isFinite(e.diff) && e.diff >= 0)
       .sort((a, b) => a.diff - b.diff);
     if (upcoming.length > 0) {
@@ -489,17 +575,19 @@
     }
 
     const listEl = document.getElementById('taskListEl');
-    if (allTasks.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">暂无离线待办。<br/>你可以在上方直接新建，或在「同步」页连上 Mac 拉取全部数据。</div>';
+    const filtered = M.filterTasks(allTasks, document.getElementById("taskFilter").value || "today");
+    document.getElementById("todayPendingMeta").textContent = (pendingCount() ? pendingCount()+" 条变更待回传" : "无待回传变更") + (pack.tasksOmitted ? " · "+pack.tasksOmitted+" 条未缓存" : "");
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">当前范围没有待办。可切换范围或新增任务。</div>';
       return;
     }
-    listEl.innerHTML = allTasks.map((t, idx) => {
+    listEl.innerHTML = filtered.map(({task:t,index:idx}) => {
       const done = !!(t.completed || t.status === 'done');
       const safeTitle = escapeHtml(t.title || t.text || '未命名任务');
-      const tag = escapeHtml(t.subject || t.category || '');
+      const tag = escapeHtml([t.subject || t.category, t.dueDate, t.durationMinutes ? t.durationMinutes + 'm' : '', t.priority === 'must' || t.priorityTier === 'must' ? '必须' : ''].filter(Boolean).join(' · '));
       return `
-        <div class="task-item">
-          <div class="task-check ${done ? 'done' : ''}" onclick="toggleTask(${idx})">${done ? '✓' : ''}</div>
+        <div class="task-item" id="task-${escapeHtml(encodeURIComponent(t.id))}">
+          <button aria-label="标记待办完成状态" class="task-check ${done ? 'done' : ''}" onclick="toggleTask(${idx})">${done ? '✓' : ''}</button>
           <div class="task-title ${done ? 'done' : ''}">${safeTitle}</div>
           ${tag ? `<span class="task-tag">${tag}</span>` : ''}
         </div>
@@ -508,32 +596,24 @@
   }
 
   function toggleTask(idx) {
+    if (!canEdit()) return;
+    const t = M.mergedTasks(pack, outbox)[idx];
+    if (!t) return;
     haptic('light');
-    if (idx < pack.tasks.length) {
-      const t = pack.tasks[idx];
-      const nextDone = !(t.completed || t.status === 'done');
-      t.completed = nextDone;
-      t.status = nextDone ? 'done' : 'todo';
-      outbox.taskUpdates.push({
-        opId: makeOpId('task'),
-        id: t.id,
-        completed: nextDone,
-        status: nextDone ? 'done' : 'todo',
-        updatedAt: new Date().toISOString()
-      });
-      savePackLocal();
-      saveOutbox();
+    const done = !(t.completed || t.status === 'done');
+    if (t._isNew) {
+      const nt = outbox.newTasks.find(x => x.opId === t.id);
+      if (nt) { nt.completed = done; nt.statusUpdatedAt = new Date().toISOString(); }
     } else {
-      const nt = outbox.newTasks[idx - pack.tasks.length];
-      if (nt) {
-        nt.completed = !nt.completed;
-        saveOutbox();
-      }
+      outbox.taskUpdates = outbox.taskUpdates.filter(x => String(x.taskId || x.id) !== String(t.id));
+      outbox.taskUpdates.push({ opId: makeOpId('task'), id: t.id, completed: done,
+        status: done ? 'done' : 'todo', baseUpdatedAt:t.updatedAt || '', updatedAt: new Date().toISOString() });
     }
-    renderToday();
+    saveOutbox(); renderToday();
   }
 
   function addOfflineTask() {
+    if (!canEdit()) return;
     const inp = document.getElementById('newTaskInput');
     const title = inp.value.trim();
     if (!title) return;
@@ -542,17 +622,22 @@
       opId: makeOpId('newtask'),
       title,
       completed: false,
+      date: document.getElementById("taskDate").value || M.localDate(),
+      subject: document.getElementById("taskSubject").value.trim(),
+      priorityTier: document.getElementById("taskPriority").value || "should",
+      durationMinutes: Math.max(5, Math.min(240, Number(document.getElementById("taskDuration").value) || 25)),
       createdAt: new Date().toISOString()
     });
+    if (!saveOutbox()) { renderToday(); return; }
     inp.value = '';
-    saveOutbox();
     renderToday();
     showToast('已加入离线待办，连 Mac 后自动同步');
   }
 
   function getFilteredCues() {
     const q = (document.getElementById('cueSearchInput')?.value || '').trim().toLowerCase();
-    return pack.cues.filter(c => {
+    const source = cueMode === 'due' ? M.dailySession(pack, outbox, reviewLimit).cards : pack.cues;
+    return source.filter(c => {
       const subj = c.subject || c.subjectName || '未分类';
       if (activeSubject !== '全部' && subj !== activeSubject) return false;
       if (!q) return true;
@@ -564,17 +649,23 @@
   function renderCueView() {
     const subjects = ['全部', ...Array.from(new Set(pack.cues.map(c => c.subject || c.subjectName || '未分类')))];
     document.getElementById('cueSubjectPills').innerHTML = subjects.map(s => `
-      <button class="pill ${s === activeSubject ? 'active' : ''}" onclick="selectSubject('${escapeAttr(s)}')">${escapeHtml(s)}</button>
+      <button class="pill ${s === activeSubject ? 'active' : ''}" data-subject="${escapeHtml(s)}">${escapeHtml(s)}</button>
     `).join('');
 
     const list = getFilteredCues();
+    const session = M.dailySession(pack, outbox, reviewLimit);
+    const reviewed = session.completed;
+    document.getElementById('reviewSessionMeta').textContent = '今日已复习 ' + reviewed + ' 张 · ' + (cueMode === 'due' ? '实际尚待 ' + session.totalDue : '浏览 ' + list.length + ' 张');
+    document.getElementById('cueProgress').style.width = (reviewed + list.length ? 100 * reviewed / (reviewed + list.length) : 0) + '%';
     const deck = document.getElementById('cueDeckEl');
     if (list.length === 0) {
-      deck.innerHTML = `<div class="card empty-state">当前没有可刷的离线错题。<br/><br/><button class="btn btn-primary" onclick="switchTab('mac')">去连接 Mac 同步题库</button></div>`;
+      deck.textContent = cueMode === 'due' && session.totalDue && session.cards.length === 0 ? '已达到今日随身复习上限。可主动提高上限；未完成的卡仍保留在 Mac 的复习计划中。' : pack.cues.length ? '当前范围已完成或没有匹配项，可切换学科或浏览全部 CUE。' : '尚无缓存 CUE，请连接 Mac 同步题库。';
+
       return;
     }
     if (cueIndex >= list.length) cueIndex = 0;
     const c = list[cueIndex];
+    persistCueCursor(c.id);
     const subj = c.subject || c.subjectName || 'CUE';
     const unit = c.unit ? ` · ${c.unit}` : '';
     const qText = c.question || c.prompt || c.front || '（无题干）';
@@ -588,15 +679,17 @@
           <div class="card-meta">${cueIndex + 1} / ${list.length}</div>
         </div>
         <div class="cue-question">${escapeHtml(qText)}</div>
+        ${Array.isArray(c.choices) && c.choices.length ? `<div class="cue-ms-box">${c.choices.map((choice,i)=>escapeHtml(String.fromCharCode(65+i)+'. '+choice)).join('\n')}</div>` : ''}
         <div class="row" style="margin-top:12px;">
           <button class="btn btn-sm" onclick="speakCue()">🔊 朗读</button>
           <button class="btn btn-sm" onclick="prevCue()">‹ 上一题</button>
           <button class="btn btn-sm" onclick="nextCue()">下一题 ›</button>
+          <button class="btn btn-sm" onclick="handoffCue()">接力到 Mac</button>
         </div>
         ${cueAnswerVisible ? `
-          <div class="cue-answer-box">${escapeHtml(aText)}</div>
-          ${msText ? `<div class="cue-ms-box">采分点 / MS：\n${escapeHtml(typeof msText === 'string' ? msText : JSON.stringify(msText))}</div>` : ''}
-          <div class="grade-grid">
+          <div class="cue-answer-box">${Number.isInteger(c.correctChoice) && c.choices?.[c.correctChoice] ? escapeHtml("正确选项："+String.fromCharCode(65+c.correctChoice))+"\n" : ""}${escapeHtml(aText)}</div>
+          ${msText ? `<div class="cue-ms-box">采分点 / MS：\n${escapeHtml(typeof msText === 'string' ? msText : Array.isArray(msText) ? msText.map(x => '• ' + String(x)).join('\n') : String(msText))}</div>` : ''}
+          <div class="grade-grid cue-action">
             <button class="grade-btn g1" onclick="gradeCue('again')">忘了 D</button>
             <button class="grade-btn g2" onclick="gradeCue('hard')">模糊 C</button>
             <button class="grade-btn g3" onclick="gradeCue('good')">想起 B</button>
@@ -609,6 +702,48 @@
     `;
   }
 
+  function cursorKey() { return 'jy-cue-cursor:' + (pack.hostId || 'unpaired') + ':' + M.localDate(); }
+  function persistCueCursor(id) {
+    try { localStorage.setItem(cursorKey(), JSON.stringify({id, mode:cueMode,subject:activeSubject,limit:reviewLimit})); } catch (_) {}
+  }
+  function restoreCueCursor() {
+    try {
+      const cursor = JSON.parse(localStorage.getItem(cursorKey()) || 'null');
+      if (!cursor) return;
+      if ([10,25,50,2000].includes(cursor.limit)) reviewLimit = cursor.limit;
+      document.getElementById('reviewLimit').value = String(reviewLimit);
+      cueMode = cursor.mode === 'all' ? 'all' : 'due';
+      activeSubject = cursor.subject || '全部';
+      document.getElementById('dueMode').setAttribute('aria-pressed', cueMode === 'due');
+      document.getElementById('allMode').setAttribute('aria-pressed', cueMode === 'all');
+      cueIndex = Math.max(0,getFilteredCues().findIndex(c=>c.id===cursor.id));
+    } catch (_) {}
+  }
+  function changeReviewLimit() {
+    reviewLimit = Number(document.getElementById('reviewLimit').value) || 25;
+    resetCueView();
+  }
+  function renderGlobalSearch() {
+    const q = document.getElementById('globalSearch').value;
+    const rows = M.search(pack,outbox,q);
+    document.getElementById('globalResults').innerHTML = rows.map(r => `<button class="note-list-item" data-search-kind="${r.kind}" data-search-id="${escapeHtml(r.id)}"><small>${({cue:'CUE',note:'笔记',task:'待办'})[r.kind]}</small><span>${escapeHtml(r.title)}</span></button>`).join('') || (q.trim() ? '<p class="muted">没有匹配结果</p>' : '');
+  }
+  function openSearchResult(kind,id) {
+    if (kind === 'note') { switchTab('notes'); openNote(id); }
+    if (kind === 'cue') {
+      activeSubject = '全部'; document.getElementById('cueSearchInput').value = '';
+      cueMode = 'all'; setCueMode('all');
+      cueIndex = Math.max(0,getFilteredCues().findIndex(c=>c.id===id)); switchTab('cue');
+    }
+    if (kind === 'task') { document.getElementById('taskFilter').value = 'all'; renderToday(); document.getElementById('task-'+encodeURIComponent(id))?.scrollIntoView?.({block:'center'}); }
+  }
+  function resetCueView() { cueIndex = 0; cueAnswerVisible = false; renderCueView(); }
+  function setCueMode(mode) {
+    cueMode = mode;
+    document.getElementById('dueMode').setAttribute('aria-pressed', mode === 'due');
+    document.getElementById('allMode').setAttribute('aria-pressed', mode === 'all');
+    resetCueView();
+  }
   function selectSubject(s) { activeSubject = s; cueIndex = 0; cueAnswerVisible = false; renderCueView(); }
   function revealCueAnswer() { haptic('light'); cueAnswerVisible = true; renderCueView(); }
   function prevCue() { const len = getFilteredCues().length; if (!len) return; cueIndex = (cueIndex - 1 + len) % len; cueAnswerVisible = false; renderCueView(); }
@@ -627,6 +762,7 @@
   }
 
   function gradeCue(grade) {
+    if (!canEdit() || !cueAnswerVisible) return;
     const list = getFilteredCues();
     const c = list[cueIndex];
     if (!c) return;
@@ -639,27 +775,136 @@
       rating: grade,
       reviewedAt: new Date().toISOString()
     });
-    saveOutbox();
-    cueIndex = (cueIndex + 1) % list.length;
+    if (!saveOutbox()) { renderCueView(); return; }
+    if (cueMode === 'all') cueIndex = (cueIndex + 1) % list.length;
+    renderToday();
     cueAnswerVisible = false;
     renderCueView();
     showToast('已记录离线复习，连 Mac 后自动入库');
   }
 
+  function renderNotesList() {
+    const all = M.mergedNotes(pack, outbox);
+    const q = document.getElementById('noteSearch').value.trim().toLowerCase();
+    const list = all.filter(n => !q || (n.title + ' ' + n.filename + ' ' + n.content).toLowerCase().includes(q));
+    document.getElementById('notesCount').textContent = all.length + ' 篇' + (pack.notesOmitted ? ' · ' + pack.notesOmitted + ' 篇未缓存' : '');
+    document.getElementById('notesList').innerHTML = list.map(n =>
+      `<button class="note-list-item ${currentNote?.filename === n.filename ? 'selected' : ''}" data-note="${escapeHtml(n.filename)}"><span>${escapeHtml(n.title || n.filename)}</span><small>${n.pending ? '待同步' : escapeHtml(n.filename)}</small></button>`
+    ).join('') || '<p class="muted">暂无匹配的离线笔记。</p>';
+  }
+  function draftKey(filename) { return 'jy-note-draft:' + (pack.hostId || 'unpaired') + ':' + filename; }
+  function persistNoteDraft() {
+    if (!currentNote) return;
+    noteDraftDirty = true;
+    try {
+      localStorage.setItem(draftKey(currentNote.filename), JSON.stringify({content:document.getElementById('noteEditor').value, baseRevision:currentNote.revision || ''}));
+      document.getElementById('noteStatus').textContent = '草稿（尚未提交）';
+    } catch (_) { showToast('草稿保存失败，请立即保存到离线队列'); }
+  }
+  function openNote(filename) {
+    if (noteDraftDirty && currentNote?.filename !== filename && !saveOfflineNote()) return;
+    if (noteDraftDirty && currentNote?.filename === filename) return;
+    const note = M.mergedNotes(pack, outbox).find(n => n.filename === filename);
+    if (!note) { showToast('该笔记尚未缓存，请先同步'); return; }
+    currentNote = note;
+    let content = note.content;
+    noteDraftDirty = false;
+    try {
+      const draft = JSON.parse(localStorage.getItem(draftKey(filename)) || 'null');
+      if (draft && typeof draft.content === 'string') {
+        content = draft.content; currentNote = {...note, revision:draft.baseRevision || ''}; noteDraftDirty = true;
+      }
+    } catch (_) {}
+    const editor = document.getElementById('noteEditor');
+    editor.value = content; editor.disabled = false;
+    document.getElementById('noteTitle').textContent = note.title || filename;
+    document.getElementById('noteStatus').textContent = noteDraftDirty ? '草稿（尚未提交）' : note.pending ? '待同步' : '已缓存';
+    document.getElementById('saveNoteBtn').disabled = false;
+    document.getElementById('noteHandoffBtn').disabled = false;
+    renderNotesList();
+  }
+  function createOfflineNote() {
+    if (!canEdit() || (noteDraftDirty && !saveOfflineNote())) return;
+    const input = document.getElementById('newNoteName');
+    const title = input.value.trim().replace(/\.md$/i,'');
+    if (!title || new TextEncoder().encode(title + '.md').length > 180 || /[<>:"/\\|?*\x00-\x1f]/.test(title)) { showToast('请输入有效笔记标题（最多 180 字节）'); return; }
+    const filename = title + '.md';
+    if (M.mergedNotes(pack,outbox).some(n => n.filename === filename)) { openNote(filename); return; }
+    currentNote = {filename,title,content:'# '+title+'\n\n',revision:''};
+    document.getElementById('noteEditor').value = currentNote.content;
+    if (!saveOfflineNote()) return;
+    input.value = ''; openNote(filename);
+  }
+  function saveOfflineNote() {
+    if (!canEdit() || !currentNote) return false;
+    const content = document.getElementById('noteEditor').value;
+    if (new TextEncoder().encode(content).length > 96*1024) { showToast('单篇离线笔记不能超过 96 KB'); return false; }
+    const previous = outbox.noteUpdates;
+    outbox.noteUpdates = previous.filter(n => n.filename !== currentNote.filename);
+    outbox.noteUpdates.push({ opId:makeOpId('note'), filename:currentNote.filename,
+      baseRevision:currentNote.revision || '', content, updatedAt:new Date().toISOString() });
+    if (new TextEncoder().encode(JSON.stringify(outbox)).length > 1024*1024) {
+      outbox.noteUpdates = previous; showToast('离线队列已达 1 MB，请先同步'); return false;
+    }
+    if (!saveOutbox()) return false;
+    try { localStorage.removeItem(draftKey(currentNote.filename)); } catch (_) {}
+    noteDraftDirty = false;
+    document.getElementById('noteStatus').textContent = '待同步';
+    renderNotesList(); showToast('笔记已安全排队，连 Mac 后同步'); return true;
+  }
+  function queueHandoff(kind,targetId,label) {
+    if (!canEdit()) return false;
+    outbox.handoffs = [{opId:makeOpId('handoff'),kind,targetId,label,source:'mobile',updatedAt:new Date().toISOString()}];
+    if (!saveOutbox()) return false;
+    showToast('已加入学习接力，同步后在 Mac 首页继续'); return true;
+  }
+  function handoffNote() {
+    if (!currentNote) return;
+    if (noteDraftDirty && !saveOfflineNote()) return;
+    queueHandoff('note',currentNote.filename,currentNote.title || currentNote.filename);
+  }
+  function handoffCue() {
+    const cue = getFilteredCues()[cueIndex];
+    if (cue) queueHandoff('cue',cue.id,cue.prompt || cue.question || 'CUE');
+  }
+  function renderHandoff() {
+    const h = pack.handoff;
+    document.getElementById('handoffCard').hidden = !h || h.source !== 'desktop';
+    document.getElementById('handoffLabel').textContent = h?.label || '';
+  }
+  function resumeHandoff() {
+    const h = pack.handoff;
+    if (!h || h.source !== 'desktop') return;
+    if (h.kind === 'note') { switchTab('notes'); openNote(h.targetId); }
+    if (h.kind === 'cue') {
+      switchTab('cue');
+      activeSubject = '全部'; document.getElementById('cueSearchInput').value = '';
+      setCueMode('all');
+      const i = getFilteredCues().findIndex(c => c.id === h.targetId);
+      if (i < 0) { showToast('该 CUE 尚未缓存'); return; }
+      cueIndex = i; cueAnswerVisible = false; renderCueView();
+    }
+  }
+  function openDocumentStudio() {
+    if (bridge?.openDocumentStudio) bridge.openDocumentStudio();
+    else showToast('此功能需要新版 Android 客户端');
+  }
+
   function renderScheduleView() {
-    const exams = pack.exams || [];
+    const exams = [...(pack.exams || [])].sort((a,b) => String(a.examDate || a.date).localeCompare(String(b.examDate || b.date)));
     document.getElementById('examCountMeta').textContent = exams.length + ' 项';
     const examEl = document.getElementById('examListEl');
     if (exams.length === 0) {
       examEl.innerHTML = '<div class="muted">暂无缓存考试信息，连 Mac 同步后自动展示。</div>';
     } else {
       examEl.innerHTML = exams.map(e => {
-        const diff = Math.ceil((new Date(e.examDate || e.date || 0).getTime() - Date.now()) / 86400000);
+        const diff = M.daysUntil(e.examDate || e.date);
         return `
           <div class="task-item">
             <div style="flex:1;">
-              <div style="font-size:14px;font-weight:600;">${escapeHtml(e.title || e.subject || '考试')}</div>
-              <div class="card-meta">${escapeHtml(e.examDate || e.date || '')}</div>
+              <div style="font-size:14px;font-weight:600;">${escapeHtml(e.title || e.subjectName || e.subject || '考试')}</div>
+              <div class="card-meta">${escapeHtml([e.examDate || e.date,e.examTime,e.location].filter(Boolean).join(' · '))}</div>
+              ${e.totalPapers > 0 ? `<div class="card-meta">刷题进度 ${Number(e.completedPapers)||0}/${Number(e.totalPapers)} ${escapeHtml(e.paperUnit || '套')}</div>` : ''}
             </div>
             <div style="font-size:16px;font-weight:800;color:${diff <= 14 ? '#fb7185' : '#7c8bff'};">${Number.isFinite(diff) ? (diff >= 0 ? diff + ' 天' : '已结束') : '--'}</div>
           </div>
@@ -667,19 +912,19 @@
       }).join('');
     }
 
-    const days = [{ d: 1, n: '周一' }, { d: 2, n: '周二' }, { d: 3, n: '周三' }, { d: 4, n: '周四' }, { d: 5, n: '周五' }];
+    const days = [{ d: 1, n: '周一' }, { d: 2, n: '周二' }, { d: 3, n: '周三' }, { d: 4, n: '周四' }, { d: 5, n: '周五' }, { d: 6, n: '周六' }, { d: 0, n: '周日' }];
     document.getElementById('weekdayPills').innerHTML = days.map(x => `
       <button class="pill ${x.d === selectedDay ? 'active' : ''}" onclick="selectedDay=${x.d};renderScheduleView();">${x.n}</button>
     `).join('');
 
-    const slots = (pack.timetable || []).filter(item => Number(item.dayOfWeek || item.day || 0) === selectedDay);
+    const slots = (pack.timetable || []).filter(item => Number(item.dayOfWeek ?? item.day ?? -1) === selectedDay);
     const ttEl = document.getElementById('timetableListEl');
     if (slots.length === 0) {
       ttEl.innerHTML = '<div class="muted">当天暂无排课记录。</div>';
     } else {
       ttEl.innerHTML = slots.map(s => `
         <div class="task-item">
-          <div style="min-width:68px;font-size:12px;color:#8b93ab;">${escapeHtml(s.startTime || s.time || '')}</div>
+          <div style="min-width:68px;font-size:12px;color:#8b93ab;">${escapeHtml((s.startTime || s.time || '') + (s.endTime ? ' – ' + s.endTime : ''))}</div>
           <div style="flex:1;">
             <div style="font-size:14px;font-weight:600;">${escapeHtml(s.courseName || s.title || s.subject || '课程')}</div>
             <div class="card-meta">${escapeHtml(s.room || s.location || '')}</div>
@@ -694,45 +939,119 @@
     const s = String(sec % 60).padStart(2, '0');
     return `${m}:${s}`;
   }
-  function setTimerMinutes(min) {
-    resetTimer();
-    timerTotalSec = min * 60;
-    timerRemainSec = timerTotalSec;
-    document.getElementById('timerDisplay').textContent = formatSec(timerRemainSec);
-  }
-  function toggleTimer() {
-    const btn = document.getElementById('timerToggleBtn');
-    const meta = document.getElementById('timerStateMeta');
-    if (timerHandle) {
-      clearInterval(timerHandle); timerHandle = null;
-      btn.textContent = '继续专注'; meta.textContent = '已暂停';
-      try { bridge && bridge.setKeepAwake && bridge.setKeepAwake(false); } catch (_) {}
-      return;
+  let timer = { total: 1500, remaining: 1500, deadline: 0 };
+  try {
+    const saved = JSON.parse(localStorage.getItem('jy-offline-timer-v1') || 'null');
+    if (saved && Number.isFinite(saved.total) && Number.isFinite(saved.remaining) && Number.isFinite(saved.deadline)) timer = saved;
+  } catch (_) {}
+  function storeTimer() { try { localStorage.setItem('jy-offline-timer-v1', JSON.stringify(timer)); } catch (_) {} }
+  function keepAwake(value) { try { bridge?.setKeepAwake?.(value); } catch (_) {} }
+  function renderTimer() {
+    const remaining = M.timerRemaining(timer);
+    if (timer.deadline && remaining === 0) {
+      const completedDeadline=timer.deadline;
+      timer.deadline = 0; timer.remaining = 0; storeTimer(); keepAwake(false);
+      haptic('success');
+      try { if (bridge?.completeOfflineFocus) bridge.completeOfflineFocus(completedDeadline); else bridge?.showNotification?.('JackYun 专注完成', '本轮专注已结束'); } catch (_) {}
     }
-    try { bridge && bridge.setKeepAwake && bridge.setKeepAwake(true); } catch (_) {}
-    btn.textContent = '暂停'; meta.textContent = '专注中…';
-    timerHandle = setInterval(() => {
-      if (timerRemainSec <= 1) {
-        clearInterval(timerHandle); timerHandle = null;
-        timerRemainSec = 0;
-        document.getElementById('timerDisplay').textContent = '00:00';
-        btn.textContent = '再来一轮'; meta.textContent = '已完成！';
-        haptic('success');
-        try { bridge && bridge.showNotification && bridge.showNotification('JackYun 专注完成', '本轮离线专注已结束，干得漂亮！'); } catch (_) {}
-        return;
-      }
-      timerRemainSec -= 1;
-      document.getElementById('timerDisplay').textContent = formatSec(timerRemainSec);
-    }, 1000);
+    document.getElementById('timerDisplay').textContent = formatSec(remaining);
+    document.getElementById('timerToggleBtn').textContent = timer.deadline ? '暂停' : !remaining ? '再来一轮' : remaining === timer.total ? '开始专注' : '继续专注';
+    document.getElementById('timerStateMeta').textContent = timer.deadline ? '专注中' : !remaining ? '已完成' : remaining === timer.total ? '就绪' : '已暂停';
   }
-  function resetTimer() {
-    if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
-    timerRemainSec = timerTotalSec;
-    document.getElementById('timerDisplay').textContent = formatSec(timerRemainSec);
-    document.getElementById('timerToggleBtn').textContent = '开始专注';
-    document.getElementById('timerStateMeta').textContent = '就绪';
+  function setTimerMinutes(min) { timer = { total:min*60, remaining:min*60, deadline:0 }; resetTimer(); }
+  function toggleTimer() {
+    if (timer.deadline) {
+      timer.remaining = M.timerRemaining(timer); timer.deadline = 0; keepAwake(false); try { bridge?.cancelOfflineFocus?.(); } catch (_) {}
+    } else {
+      if (!timer.remaining) timer.remaining = timer.total;
+      timer.deadline = Date.now() + timer.remaining*1000; keepAwake(true); try { bridge?.scheduleOfflineFocus?.(timer.deadline); } catch (_) {}
+    }
+    storeTimer(); renderTimer();
   }
+  function resetTimer() { timer.deadline = 0; timer.remaining = timer.total; keepAwake(false); try { bridge?.cancelOfflineFocus?.(); } catch (_) {} storeTimer(); renderTimer(); }
+  setInterval(renderTimer, 500);
+  document.addEventListener('visibilitychange', renderTimer);
+  if (timer.deadline) { keepAwake(M.timerRemaining(timer)>0); try { bridge?.scheduleOfflineFocus?.(timer.deadline); } catch (_) {} }
+  renderTimer();
 
+  function readSyncIssues() {
+    try { return JSON.parse(bridge?.loadOfflineSyncIssues?.() || '{}').issues || []; } catch (_) { return []; }
+  }
+  function renderPendingOperations() {
+    const rows = M.pendingOperations(pack,outbox,readSyncIssues());
+    const failed = rows.filter(r=>r.code).length;
+    document.getElementById('morePendingBtn').hidden=rows.length<=pendingVisibleLimit;
+    document.getElementById('pendingOpsCount').textContent = rows.length+' 条'+(failed?' · '+failed+' 条待处理':'');
+    document.getElementById('exportRecoveryBtn').disabled = !rows.length || storageReadError;
+    document.getElementById('keepQueueLiveBtn').hidden = !rows.length || !bridge?.openPairedMacKeepingQueue;
+    const names={reviews:'复习',taskUpdates:'待办状态',newTasks:'新增待办',noteUpdates:'笔记',handoffs:'学习接力'};
+    document.getElementById('pendingOpsList').innerHTML = rows.slice(0,pendingVisibleLimit).map(r=>`<div class="task-item"><div style="flex:1;min-width:0"><div class="task-title">${escapeHtml(r.title)}</div><div class="card-meta">${names[r.kind]} · ${escapeHtml(r.reason)}</div></div>${r.id? `<div class="row">${r.code==='task-status-conflict' && pack.tasks.some(t=>t.id==='offline-task:'+r.id.slice(0,85))? `<button class="btn btn-sm" data-resolve-task="${escapeHtml(r.id)}">采用手机状态</button>`:''}<button class="btn btn-sm" data-discard-kind="${r.kind}" data-discard-id="${escapeHtml(r.id)}">移除</button></div>` : ''}</div>`).join('') || '<p class="muted">没有待同步记录。</p>';
+  }
+  function showMorePending() { pendingVisibleLimit+=50; renderPendingOperations(); }
+  function openMacKeepingQueue() {
+    if (!canEdit() || (noteDraftDirty && !saveOfflineNote())) return;
+    if (window.confirm?.('手机待同步记录将保留，但暂不会在 Mac 实时工作区显示。确认打开？')) bridge?.openPairedMacKeepingQueue?.();
+  }
+  function exportRecovery() {
+    if (!canEdit()) return;
+    if (!bridge?.exportOfflineRecovery) { showToast('当前版本不支持备份导出'); return; }
+    if (!bridge.exportOfflineRecovery()) showToast('导出失败：需有已配对的 Mac 缓存，备份不能超过 4 MB');
+  }
+  function importRecovery() {
+    if (!canEdit()) return;
+    if (pendingCount()) { showToast('请先处理当前队列，再恢复备份'); return; }
+    if (bridge?.importOfflineRecovery) bridge.importOfflineRecovery();
+    else showToast('当前版本不支持恢复');
+  }
+  window.__JACKYUN_RECOVERY_DONE__ = function() {
+    loadLocalData(); updateHeaderStats(); renderToday(); renderCueView(); renderNotesList(); renderPendingOperations();
+    // Let the user review restored records before the next automatic attempt.
+    nextAutoSyncAt=Date.now()+5*60*1000;
+  };
+  function resolveCreatedTask(id) {
+    if (!canEdit()) return;
+    const op=outbox.newTasks.find(t=>t.opId===id);
+    const remote=pack.tasks.find(t=>t.id==='offline-task:'+id.slice(0,85));
+    if (!op || !remote || !remote.updatedAt) { showToast('请刷新 Mac 缓存后重试'); return; }
+    const status=op.completed || op.status==='done' ? 'done':'todo';
+    if (!window.confirm?.('使用手机端待办状态：'+(status==='done'?'已完成':'未完成')+'？若 Mac 已再次修改，仍会保留冲突。')) return;
+    outbox.newTasks=outbox.newTasks.filter(t=>t.opId!==id);
+    outbox.taskUpdates=outbox.taskUpdates.filter(t=>(t.taskId||t.id)!==remote.id);
+    outbox.taskUpdates.push({opId:makeOpId('task'),id:remote.id,status,completed:status==='done',baseUpdatedAt:remote.updatedAt,updatedAt:new Date().toISOString()});
+    if (saveOutbox()) { renderToday(); renderPendingOperations(); showToast('已按当前 Mac 版本重新排队'); }
+  }
+  function discardPending(kind,id) {
+    if (!canEdit() || !Array.isArray(outbox[kind])) return;
+    const row = M.pendingOperations(pack,outbox,readSyncIssues()).find(r=>r.kind===kind&&r.id===id);
+    if (!row || !window.confirm?.('仅移除手机上这条待回传记录，不会撤销 Mac 已执行的操作。\n'+row.title+'\n确定移除？建议先导出备份。')) return;
+    outbox[kind] = outbox[kind].filter(op=>op.opId!==id);
+    if (!saveOutbox()) return;
+    renderToday(); renderCueView(); renderNotesList(); renderPendingOperations();
+    if (kind==='noteUpdates' && currentNote && !noteDraftDirty && currentNote.filename===row.title) {
+      const exists = M.mergedNotes(pack,outbox).find(n=>n.filename===row.title);
+      if (exists) openNote(exists.filename);
+      else { currentNote=null; document.getElementById('noteEditor').value=''; document.getElementById('noteEditor').disabled=true; document.getElementById('noteTitle').textContent='选择笔记'; document.getElementById('saveNoteBtn').disabled=true; document.getElementById('noteHandoffBtn').disabled=true; }
+    }
+    showToast('已移除本地待回传记录');
+  }
+  function renderSyncConflicts(newDetails) {
+    let rows = Array.isArray(newDetails) ? newDetails : [];
+    try {
+      const saved = JSON.parse(bridge?.loadOfflineSyncConflicts?.() || '{}');
+      if (Array.isArray(saved.conflicts) && saved.conflicts.length) rows = saved.conflicts;
+    } catch (_) {}
+    document.getElementById('syncConflictCard').hidden = rows.length === 0;
+    document.getElementById('syncConflictList').innerHTML = rows.map(item =>
+      item.kind === 'note' ? `<div class="task-item"><div><div>${escapeHtml(item.filename)}</div><div class="card-meta">保留 Mac 版本，手机版本保存为 ${escapeHtml(item.copy)}</div></div></div>` :
+      `<div class="task-item"><div><div>${escapeHtml(item.title || item.taskId || '同步变更')}</div><div class="card-meta">采用 Mac 最新状态</div></div></div>`
+    ).join('');
+  }
+  function clearSyncConflicts() {
+    try {
+      if (!bridge?.clearOfflineSyncConflicts?.()) throw Error('clear');
+      renderSyncConflicts();
+    } catch (_) { showToast('清除失败'); }
+  }
   function renderDiscoveredHosts() {
     const el = document.getElementById('discoveredHostsEl');
     try {
@@ -743,7 +1062,7 @@
         return;
       }
       el.innerHTML = hosts.map(h => `
-        <button class="btn btn-block" style="margin-bottom:6px;justify-content:space-between;" onclick="fillHost('${escapeAttr(h.url)}')">
+        <button class="btn btn-block" style="margin-bottom:6px;justify-content:space-between;" data-host="${escapeHtml(h.url)}">
           <span>⚡ ${escapeHtml(h.name)}</span>
           <span class="card-meta">${escapeHtml(h.url)}</span>
         </button>
@@ -755,15 +1074,20 @@
 
   function fillHost(url) {
     document.getElementById('macIpInput').value = url;
-    showToast('已填入 ' + url + '，输入 6 位配对码即可同步');
+    document.getElementById('macPinInput').value = '';
+    showToast('已选择 ' + url + '，首次连接需配对码');
   }
 
   function syncWithMac(openLive) {
+    if (!canEdit()) return;
+    if (noteDraftDirty && !saveOfflineNote()) return;
     const ip = document.getElementById('macIpInput').value.trim();
     const pin = document.getElementById('macPinInput').value.trim();
     enterLiveAfterSync = !!openLive;
     if (bridge && bridge.triggerMacSync) {
-      showToast('正在连接 Mac 并双向同步…');
+      syncing = true; automaticSync = false;
+      document.getElementById('syncMacBtn').disabled = true;
+      document.getElementById('syncResult').textContent = '正在连接 Mac 并同步…';
       bridge.triggerMacSync(ip, pin);
     } else {
       showToast('请在 JackYun Android App 中使用本地同步');
@@ -772,22 +1096,62 @@
 
   window.__JACKYUN_SYNC_DONE__ = function (res) {
     if (!res) return;
-    showToast(res.message || (res.ok ? '同步成功' : '同步失败'));
+    const silent = automaticSync;
+    syncing = false; automaticSync = false;
+    if (res.ok) { syncFailureCount=0; nextAutoSyncAt=0; }
+    else { syncFailureCount=Math.min(syncFailureCount+1,5); nextAutoSyncAt=Date.now()+Math.min(15*60*1000,45000*2**syncFailureCount); }
+    document.getElementById('syncMacBtn').disabled = false;
+    document.getElementById('syncResult').textContent = res.message || '';
+
+    const oldCard = getFilteredCues()[cueIndex];
+    const currentId = oldCard?.id;
+    const visible = cueAnswerVisible;
+    loadLocalData();
+    if (!silent || (res.ok && (pendingCount() > 0 || Number(res.conflicts) > 0))) showToast(res.message || (res.ok ? '同步成功' : '同步失败'));
+    renderSyncConflicts(res.conflictDetails);
+    renderPendingOperations();
+    const index = getFilteredCues().findIndex(c => c.id === currentId);
+    cueIndex = Math.max(0, index);
+    cueAnswerVisible = index >= 0 && visible && getFilteredCues()[index]?.updatedAt === oldCard?.updatedAt;
+    updateHeaderStats();
+    renderToday();
+    renderCueView();
+    renderScheduleView();
+    renderNotesList();
+    if (currentNote && !noteDraftDirty) {
+      const filename = currentNote.filename;
+      if (M.mergedNotes(pack,outbox).some(n => n.filename === filename)) openNote(filename);
+    }
     if (res.ok) {
-      haptic('success');
-      loadLocalData();
-      updateHeaderStats();
-      renderToday();
-      renderCueView();
-      renderScheduleView();
+      if (!silent) haptic('success');
+      document.getElementById('macPinInput').value = '';
+      if (res.landingUrl) { try { document.getElementById('macIpInput').value = new URL(res.landingUrl).origin; } catch (_) {} }
       if (enterLiveAfterSync && res.landingUrl && bridge && bridge.enterLiveMacUrl) {
         bridge.enterLiveMacUrl(res.landingUrl);
       }
-    } else {
+    } else if (!silent) {
       haptic('error');
     }
+    enterLiveAfterSync = false;
   };
 
+  function renderConnectionDiagnostics() {
+    try {
+      const d = JSON.parse(bridge?.getConnectionDiagnostics?.() || '{}');
+      const address = document.getElementById('macIpInput').value.trim();
+      document.getElementById('transportDetail').textContent = address.startsWith('https://') ? 'HTTPS：验证证书后才会连接。' : 'HTTP 局域网传输不加密，仅用于可信网络；可在 Mac 配置 HTTPS。';
+      const labels = {idle:'未连接',checking:'检查中',connected:'已连接',offline:'离线','auth-required':'需要配对',syncing:'同步中','sync-error':'同步异常'};
+      document.getElementById('nativeConnectionState').textContent = labels[d.state] || '待检测';
+      document.getElementById('connectionDetail').textContent = [
+        d.paired ? '已配对' : '未配对', d.checkedAt ? '上次检测 ' + new Date(d.checkedAt).toLocaleTimeString() : '',
+        d.nextRetrySec > 0 ? '约 ' + d.nextRetrySec + ' 秒后重试' : '',
+        d.events?.length ? '最近状态：' + (labels[d.events.at(-1).state] || d.events.at(-1).state) : ''
+      ].filter(Boolean).join(' · ');
+    } catch (_) {}
+  }
+  function retryConnection() { try { bridge?.requestConnectionRetry?.(); } catch (_) {} renderConnectionDiagnostics(); }
+  function shareDiagnostics() { if (bridge?.shareConnectionDiagnostics) bridge.shareConnectionDiagnostics(); else showToast('当前版本不支持诊断分享'); }
+  setInterval(renderConnectionDiagnostics, 3000);
   function openNativeMacHub() {
     if (bridge && bridge.openMacConnectHub) bridge.openMacConnectHub();
   }
@@ -799,13 +1163,48 @@
   function escapeHtml(str) {
     return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
-  function escapeAttr(str) {
-    return String(str || '').replace(/['"\\]/g, '');
-  }
 
+
+  document.getElementById('cueSubjectPills').addEventListener('click', e => {
+    const button = e.target.closest('[data-subject]'); if (button) selectSubject(button.dataset.subject);
+  });
+  document.getElementById('discoveredHostsEl').addEventListener('click', e => {
+    const button = e.target.closest('[data-host]'); if (button) fillHost(button.dataset.host);
+  });
+  document.getElementById('notesList').addEventListener('click', e => {
+    const button = e.target.closest('[data-note]'); if (button) openNote(button.dataset.note);
+  });
+  let lastAutoSync = 0;
+  function autoSync() {
+    if (storageReadError || syncing || Date.now()<nextAutoSyncAt || activeTab==='cue' || activeTab==='notes' || document.hidden || cueAnswerVisible || ['INPUT','TEXTAREA'].includes(document.activeElement?.tagName) || noteDraftDirty || Date.now() - lastAutoSync < 45000 || !bridge?.syncRememberedMac) return;
+    if (!document.getElementById('macIpInput').value.trim() || document.getElementById('macPinInput').value.trim()) return;
+    // Don't re-download a fresh cache every minute when there are no pending edits.
+    if (!pendingCount() && pack.exportedAt && Date.now()-Date.parse(pack.exportedAt) < 5*60*1000) return;
+    if (!M.shouldAutoRetry(M.pendingOperations(pack,outbox,readSyncIssues()))) return;
+    lastAutoSync = Date.now(); syncing = true; automaticSync = true; enterLiveAfterSync = false;
+    bridge.syncRememberedMac();
+  }
+  window.__JACKYUN_NETWORK_AVAILABLE__ = autoSync;
+  setInterval(autoSync, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) autoSync(); });
+  document.getElementById('pendingOpsList').addEventListener('click', e=>{
+    const resolve=e.target.closest('[data-resolve-task]'); if(resolve) { resolveCreatedTask(resolve.dataset.resolveTask); return; }
+    const b=e.target.closest('[data-discard-id]'); if(b)discardPending(b.dataset.discardKind,b.dataset.discardId);
+  });
+  document.getElementById('newTaskInput').addEventListener('keydown', e => { if (e.key === 'Enter') addOfflineTask(); });
+  document.getElementById('globalResults').addEventListener('click', e => {
+    const b = e.target.closest('[data-search-kind]'); if (b) openSearchResult(b.dataset.searchKind,b.dataset.searchId);
+  });
   loadLocalData();
+  document.getElementById('taskDate').value = M.localDate();
+  restoreCueCursor();
   updateHeaderStats();
   renderToday();
+  renderNotesList();
+  const initialTab = typeof location !== 'undefined' ? location.hash.slice(1) : '';
+  if (['cue','notes','schedule','focus','mac'].includes(initialTab)) switchTab(initialTab);
+  else if (initialTab === 'tasks') switchTab('today');
+  setTimeout(autoSync, 2000);
 </script>
 </body>
 </html>

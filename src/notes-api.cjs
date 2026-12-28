@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
 
 function getNotesDir(dataDir) {
@@ -59,6 +60,10 @@ function listNotes(dataDir) {
   return notes;
 }
 
+function noteRevision(content) {
+  return createHash('sha256').update(String(content ?? ''), 'utf8').digest('hex');
+}
+
 function readNote(dataDir, filename) {
   const dir = getNotesDir(dataDir);
   const safe = sanitizeNoteName(filename);
@@ -66,12 +71,14 @@ function readNote(dataDir, filename) {
   if (!fs.existsSync(full)) {
     return null;
   }
-  const stat = fs.statSync(full);
+  const stat = fs.lstatSync(full);
+  if (!stat.isFile()) return null;
   const content = fs.readFileSync(full, 'utf8');
   const { tags, links } = extractTagsAndLinks(content);
   return {
     filename: safe,
     content,
+    revision: noteRevision(content),
     sizeBytes: stat.size,
     updatedAt: stat.mtime.toISOString(),
     tags,
@@ -90,6 +97,7 @@ function writeNote(dataDir, filename, content) {
   return {
     filename: safe,
     content: text,
+    revision: noteRevision(text),
     sizeBytes: stat.size,
     updatedAt: stat.mtime.toISOString(),
     tags,
@@ -173,6 +181,12 @@ async function handleNotesApi(request, response, dataDir) {
         return;
       }
       if (action === 'write') {
+        const current = readNote(dataDir, body.filename);
+        if ((typeof body.expectedUpdatedAt === 'string' && (current?.updatedAt || '') !== body.expectedUpdatedAt) ||
+            (typeof body.expectedRevision === 'string' && (current?.revision || '') !== body.expectedRevision)) {
+          sendJson(response, 409, { ok: false, error: '笔记已在另一设备修改，保留当前草稿后请重新加载。', result: { note: current } });
+          return;
+        }
         const note = writeNote(dataDir, body.filename, body.content);
         sendJson(response, 200, { ok: true, result: { note } });
         return;
@@ -198,6 +212,7 @@ async function handleNotesApi(request, response, dataDir) {
 
 module.exports = {
   listNotes,
+  noteRevision,
   readNote,
   writeNote,
   renameNote,

@@ -27,6 +27,7 @@ interface LanEndpointItem {
 
 interface LanHostStatus {
   running: boolean;
+  encrypted?: boolean;
   port?: number;
   pin?: string;
   primaryUrl?: string;
@@ -261,7 +262,7 @@ export default function DesktopQuickLanPill() {
                         <span className="text-[var(--muted-foreground)]">
                           PIN：<strong className="font-mono text-[var(--foreground)]">{status?.pin || '------'}</strong>
                         </span>
-                        <span className="text-[var(--muted-foreground)]">在线 {clients} 台</span>
+                        <span className="text-[var(--muted-foreground)]">已配对 {clients} 台</span>
                       </div>
                     </div>
                   </>
@@ -284,6 +285,9 @@ export default function DesktopQuickLanPill() {
                 >
                   断开设备
                 </button>
+              </div>
+              <div role="status" className={`text-[10px] ${status?.encrypted ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {status?.encrypted ? 'HTTPS · 已加密传输' : 'HTTP · 未加密，仅限可信网络'}
               </div>
               {Array.isArray(status?.relayItems) && status.relayItems.length > 0 && (
                 <div className="rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.03] p-2">

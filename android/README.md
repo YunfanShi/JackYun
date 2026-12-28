@@ -16,9 +16,13 @@ Requires JDK 17 and Android SDK 35.
 
 ```bash
 cd android
-gradle assembleRelease
+./build-local.sh :app:assembleDebug
+# Or build a signed production APK:
+./build-local.sh :app:assembleRelease
 ```
 
-Output: `android/app/build/outputs/apk/release/app-release.apk`.
+Debug output: `android/app/build/outputs/apk/debug/app-debug.apk`. Release output: `android/app/build/outputs/apk/release/app-release.apk`.
+
+The local build helper selects Java 17 on macOS even when the shell defaults to a newer JDK. The Gradle daemon is also pinned to 17; on other platforms set JAVA_HOME to an installed JDK 17.
 
 For release signing, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and `ANDROID_REQUIRE_RELEASE_SIGNING=true`.

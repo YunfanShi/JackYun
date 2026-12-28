@@ -3,10 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import DesktopMarkdownRenderer from '@/components/ai/desktop-markdown-renderer';
+import MobileAiWorkspace from '@/components/ai/mobile-ai-workspace';
+import { captureRepositoryContext, workspaceStorage } from '@/lib/sync/repository';
+import { parseLocalValue, persistLocalEdit } from '@/lib/sync/local-edit';
+import { QUESTION_BANK_KEY, checkQuestionAnswer, emptyQuestionBank, emptyResponse, questionMatchesFilter, readQuestionBank, recordQuestionAttempt, type QuestionBankState, type QuestionResponse, type StudyQuestion } from '@/lib/learning/question-bank';
+import type { LearningStatus } from '@/lib/learning/schedule-control';
 import {
   createLanResilienceProbe,
   flushLanOutbox,
   getLanOutbox,
+  retryBlockedLanMutations,
+  discardLanMutation,
   hydrateLanWorkspaceNow,
   lanSqlMutate,
   readLanMobileSnapshot,
@@ -23,6 +30,7 @@ interface MobileTask {
   title: string;
   date: string;
   status: string;
+  scopeBucket?: string;
   priorityTier?: string;
   durationMinutes?: number;
   subject?: string;
@@ -32,6 +40,7 @@ interface MobileTask {
 
 interface MobileCourse {
   id?: string;
+  sessionId?: string;
   name?: string;
   shortName?: string;
   startTime?: string;
@@ -48,13 +57,52 @@ interface MobileCue {
   answer?: string;
   markingPoints?: string[];
   imageUrl?: string;
-  images?: string[];
+  images?: Array<string | { url?: string; alt?: string; placement?: string }>;
+  status?: string;
+  intervalDays?: number;
+  nextReviewDate?: string;
+  lastReviewedAt?: string;
 }
 
-interface ChatMsg {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
+interface MobileExam {
+  id: string; title: string; subject: string; examDate: string; examTime?: string;
+  location?: string; targetPapers: number; completedPapers: number; paperUnit?: string;
+}
+interface MobilePlanner {
+  todayTasks?: MobileTask[]; backlogTasks?: MobileTask[]; weeklyPool?: MobileTask[];
+  inboxTasks?: MobileTask[]; upcoming7DaysTasks?: MobileTask[];
+  timetableContext?: { daySessions?: MobileCourse[] };
+}
+type StudySection = 'cue' | 'pq';
+type CueScope = 'due' | 'library';
+const CUE_PAGE_SIZE = 200;
+const MAX_CUE_PAGES = 30;
+function mobileId(prefix: string) {
+  const words = new Uint32Array(4);
+  window.crypto.getRandomValues(words);
+  return prefix + '-' + Array.from(words, x => x.toString(16)).join('-');
+}
+function readCueImage(cue: MobileCue, answer = false): string[] {
+  const images = (cue.images || []).flatMap(image => typeof image === 'string' ? (answer ? [] : [image]) :
+    image.url && (image.placement === 'answer') === answer ? [image.url] : []);
+  return Array.from(new Set([...(answer || !cue.imageUrl ? [] : [cue.imageUrl]), ...images]));
+}
+function examDays(date: string) {
+  const today = todayYmd();
+  return Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000);
+}
+
+async function queryMobileCues(dueOnly: boolean, today: string) {
+  const first = await sqlPost<{items: MobileCue[]; total: number}>({action:'query', dueOnly, today, limit:CUE_PAGE_SIZE, offset:0});
+  if (!Array.isArray(first?.items) || !Number.isFinite(first.total)) throw new Error('知识卡返回格式异常');
+  const items = new Map(first.items.map(cue => [cue.id, cue]));
+  // Query fixed pages, never silently truncate the queue at the first 80 cards.
+  for (let page=1; page < Math.min(MAX_CUE_PAGES, Math.ceil(first.total / CUE_PAGE_SIZE)); page++) {
+    const next = await sqlPost<{items: MobileCue[]}>({action:'query', dueOnly, today, limit:CUE_PAGE_SIZE, offset:page*CUE_PAGE_SIZE});
+    if (!Array.isArray(next?.items)) throw new Error('知识卡分页读取失败');
+    next.items.forEach(cue => items.set(cue.id,cue));
+  }
+  return {items:[...items.values()], total:first.total};
 }
 
 interface TrashItem {
@@ -98,40 +146,14 @@ async function sqlPost<T = unknown>(payload: Record<string, unknown>, timeoutMs 
   }
 }
 
-async function compressImageFileToDataUrl(file: File, maxEdge = 1600, quality = 0.82): Promise<string> {
-  const rawUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('读取图片失败'));
-    reader.readAsDataURL(file);
-  });
-  if (!file.type.startsWith('image/') || file.size < 450_000) return rawUrl;
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('解码图片失败'));
-      el.src = rawUrl;
-    });
-    const ratio = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    const w = Math.max(1, Math.round((img.naturalWidth || 1) * ratio));
-    const h = Math.max(1, Math.round((img.naturalHeight || 1) * ratio));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return rawUrl;
-    ctx.drawImage(img, 0, 0, w, h);
-    return canvas.toDataURL('image/jpeg', quality);
-  } catch {
-    return rawUrl;
-  }
-}
-
 export default function JackYunMobileAppPage() {
   const router = useRouter();
   const [tab, setTab] = useState<MobileTab>('today');
   const [toast, setToast] = useState<string>('');
+  const [hasDocumentStudio, setHasDocumentStudio] = useState(false);
+  useEffect(() => {
+    setHasDocumentStudio(typeof (window as Window & { JackYunAndroid?: { openDocumentStudio?: () => void } }).JackYunAndroid?.openDocumentStudio === 'function');
+  }, []);
 
   // Connection & Telemetry
   const [hostName, setHostName] = useState<string>('Mac');
@@ -147,6 +169,13 @@ export default function JackYunMobileAppPage() {
   // Today Tab
   const [tasks, setTasks] = useState<MobileTask[]>([]);
   const [courses, setCourses] = useState<MobileCourse[]>([]);
+  const [planGroups, setPlanGroups] = useState<Record<string, MobileTask[]>>({});
+  const [examTracks, setExamTracks] = useState<MobileExam[]>([]);
+  const [examBusy, setExamBusy] = useState('');
+  const [plannerError, setPlannerError] = useState('');
+  const [examError, setExamError] = useState('');
+  const todayLoadRef = useRef(0);
+  const taskBusyRef = useRef(new Set<string>());
   const [loadingToday, setLoadingToday] = useState<boolean>(true);
   const [refreshingToday, setRefreshingToday] = useState<boolean>(false);
   const [quickSheetOpen, setQuickSheetOpen] = useState<boolean>(false);
@@ -158,36 +187,45 @@ export default function JackYunMobileAppPage() {
 
   // CUE Flashcard Tab
   const [dueCues, setDueCues] = useState<MobileCue[]>([]);
+  const [dueTotal, setDueTotal] = useState<number | null>(null);
+  const [cueError,setCueError] = useState('');
+  const [cueLoading,setCueLoading] = useState(true);
+  const [studySection,setStudySection] = useState<StudySection>('cue');
+  const [cueScope,setCueScope] = useState<CueScope>('due');
+  const [libraryCues,setLibraryCues] = useState<MobileCue[]>([]);
+  const [libraryTotal,setLibraryTotal] = useState<number|null>(null);
+  const [libraryBusy,setLibraryBusy] = useState(false);
+  const [libraryError,setLibraryError] = useState('');
+  const [cueDetail,setCueDetail] = useState<MobileCue|null>(null);
+  const [cueDetailError,setCueDetailError] = useState('');
+  const [cueDetailLoading,setCueDetailLoading] = useState(false);
+  const [cueRecall,setCueRecall] = useState('');
+  const reviewedIds = useRef(new Set<string>());
+  const reviewRetry = useRef<{id:string; cueId:string; rating:1|2|3|4; reviewedAt:string; note:string}|null>(null);
+  const activeCueIdRef = useRef('');
   const [cueSubjectFilter, setCueSubjectFilter] = useState<string>('ALL');
   const [cueSearch, setCueSearch] = useState<string>('');
   const [cueIndex, setCueIndex] = useState<number>(0);
+  const [handoffCue, setHandoffCue] = useState<MobileCue | null>(null);
   const [cueRevealed, setCueRevealed] = useState<boolean>(false);
   const [cueReviewedCount, setCueReviewedCount] = useState<number>(0);
   const [cueRatingBusy, setCueRatingBusy] = useState<boolean>(false);
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const albumRef = useRef<HTMLInputElement | null>(null);
   const [captureBusy, setCaptureBusy] = useState<boolean>(false);
+  const [capturePending,setCapturePending] = useState<File[]>([]);
+  const [captureError,setCaptureError] = useState('');
+  const [captureProgress,setCaptureProgress] = useState('');
+  const captureLock = useRef(false);
 
-  // AI Chat Tab
-  const [aiModelLabel, setAiModelLabel] = useState<string>('本机 AI');
-  const [aiAvailableModels, setAiAvailableModels] = useState<Array<{ label: string; baseUrl: string; model: string; providerId: string }>>([]);
-  const [aiEndpoint, setAiEndpoint] = useState<{ baseUrl?: string; model?: string; providerId?: string }>({});
-  const [aiMessages, setAiMessages] = useState<ChatMsg[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content: '你好，随时问我错题解析、知识点梳理，或者让我帮你规划今晚复习。支持 Markdown 与数学公式渲染。',
-    },
-  ]);
-  const [aiInput, setAiInput] = useState<string>('');
-  const [aiBusy, setAiBusy] = useState<boolean>(false);
-  const aiAbortRef = useRef<AbortController | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  // Send selected study context as an editable prompt instead of auto-submitting it.
+  const [mobileAiPrompt, setMobileAiPrompt] = useState<{text:string;key:number} | null>(null);
 
   // Focus & Music Remote
   const [focusPresetMin, setFocusPresetMin] = useState<number>(25);
   const [focusLeftSec, setFocusLeftSec] = useState<number>(25 * 60);
   const [focusRunning, setFocusRunning] = useState<boolean>(false);
+  const focusDeadline = useRef<number|null>(null);
   const [focusTask, setFocusTask] = useState<MobileTask | null>(null);
   const [musicTrack, setMusicTrack] = useState<{ title?: string; artist?: string; playing?: boolean } | null>(null);
 
@@ -196,6 +234,9 @@ export default function JackYunMobileAppPage() {
   const [restoringId, setRestoringId] = useState<string>('');
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [outboxCount, setOutboxCount] = useState<number>(0);
+  const [blockedOutbox,setBlockedOutbox]=useState<ReturnType<typeof getLanOutbox>>([]);
+  const [sessionExpired,setSessionExpired]=useState(false);
+  const [showSyncIssues,setShowSyncIssues]=useState(false);
   const [syncStageText, setSyncStageText] = useState<string>('');
   const [relayText, setRelayText] = useState<string>('');
   const [relayItems, setRelayItems] = useState<Array<{ id: string; device: string; kind: string; content: string; ts: number }>>([]);
@@ -224,80 +265,62 @@ export default function JackYunMobileAppPage() {
   }, []);
 
   const loadTodayData = useCallback(async (manual = false) => {
-    // Load offline read-through cache immediately so UI never flashes blank on weak networks
+    const run = ++todayLoadRef.current;
     const cached = readLanMobileSnapshot();
-    if (!hasLoadedTasksRef.current && cached && cached.tasks.length > 0) {
+    if (!hasLoadedTasksRef.current && cached) {
       setTasks(cached.tasks as MobileTask[]);
       setCourses(cached.courses as MobileCourse[]);
-      setDueCues(cached.dueCues as MobileCue[]);
+      setDueCues((cached.dueCues as MobileCue[]).filter(cue => !reviewedIds.current.has(cue.id)));
       setLoadingToday(false);
-    } else if (!hasLoadedTasksRef.current) {
-      setLoadingToday(true);
-    }
+    } else if (!hasLoadedTasksRef.current) setLoadingToday(true);
     if (manual) setRefreshingToday(true);
-    try {
-      const today = todayYmd();
-      const [planner, cueRes] = await Promise.all([
-        sqlPost<{ tasks?: MobileTask[]; timetable?: { courses?: MobileCourse[] } }>({
-          action: 'task-planner-state',
-          date: today,
-        }),
-        sqlPost<{ items?: MobileCue[]; cues?: MobileCue[] }>({
-          action: 'query',
-          dueOnly: true,
-          today,
-          limit: 80,
-        }),
-      ]);
-      const tList = (Array.isArray(planner?.tasks) ? planner.tasks : []).filter((t) => t.status !== 'cancelled');
-      const courseList = Array.isArray(planner?.timetable?.courses) ? planner.timetable!.courses! : [];
-      const cList = Array.isArray(cueRes?.items) ? cueRes.items : Array.isArray(cueRes?.cues) ? cueRes.cues : [];
+    setCueLoading(true);
+    const today = todayYmd();
+    const plannerPromise = sqlPost<MobilePlanner>({ action: 'task-planner-state', date: today });
+    const cuePromise = queryMobileCues(true, today);
+    const examsPromise = sqlPost<MobileExam[]>({ action: 'exam-track-list' });
+    const [planner,cues,exam] = await Promise.allSettled([plannerPromise,cuePromise,examsPromise]);
+    if (todayLoadRef.current !== run) return;
+    let tList: MobileTask[] | null = null, courseList: MobileCourse[] | null = null, cList: MobileCue[] | null = null;
+    if (planner.status === 'fulfilled' && Array.isArray(planner.value?.todayTasks) && Array.isArray(planner.value?.timetableContext?.daySessions)) {
+      const validTasks = (list?: MobileTask[]) => (list || []).filter(t => t.status !== 'cancelled');
+      tList = validTasks(planner.value.todayTasks);
+      courseList = planner.value.timetableContext.daySessions;
       hasLoadedTasksRef.current = true;
       setTasks(tList);
       setCourses(courseList);
+      setPlanGroups({ '逾期':validTasks(planner.value.backlogTasks), '本周任务池':validTasks(planner.value.weeklyPool), '收集箱':validTasks(planner.value.inboxTasks), '未来 7 天':validTasks(planner.value.upcoming7DaysTasks) });
+      setPlannerError('');
+    } else setPlannerError('计划同步失败，当前数据可能不是最新。');
+    if (cues.status === 'fulfilled') {
+      cList = cues.value.items.filter(c => !reviewedIds.current.has(c.id));
+      const suppressed = cues.value.items.length - cList.length;
       setDueCues(cList);
-      saveLanMobileSnapshot({ tasks: tList, courses: courseList, dueCues: cList });
-      if (manual) showNotice(`已刷新 · ${tList.length} 项待办 · ${cList.length} 张错题`);
-    } catch {
-      if (manual) showNotice('刷新失败，当前显示本地缓存');
-    } finally {
-      setLoadingToday(false);
-      setRefreshingToday(false);
-    }
+      setDueTotal(Math.max(0,cues.value.total - suppressed));
+      setCueError(cues.value.items.length < cues.value.total ? '本次仅加载部分卡片，请刷新以核对剩余。' : '');
+    } else setCueError('知识卡同步失败，当前显示已加载的卡片。');
+    if (exam.status === 'fulfilled' && Array.isArray(exam.value)) {
+      setExamTracks(exam.value);
+      setExamError('');
+    } else setExamError('暂时无法读取考试安排');
+    if (tList && courseList && cList) saveLanMobileSnapshot({tasks:tList,courses:courseList,dueCues:cList});
+    if (manual) showNotice(tList && cList ? `已刷新 · ${tList.length} 项待办 · ${cList.length} 张已加载知识卡` : '部分同步未完成，已保留现有数据');
+    setLoadingToday(false); setRefreshingToday(false); setCueLoading(false);
   }, [showNotice]);
 
-  const loadAiAndMusic = useCallback(async () => {
+  const loadLibrary = useCallback(async () => {
+    setLibraryBusy(true); setLibraryError('');
     try {
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 6000);
-      const res = await fetch('/__desktop/v1/local-ai/discover', { cache: 'no-store', signal: ctrl.signal });
-      window.clearTimeout(timer);
-      if (res.ok) {
-        const j = await res.json();
-        const providers = Array.isArray(j?.result?.providers) ? j.result.providers : [];
-        const collected: Array<{ label: string; baseUrl: string; model: string; providerId: string }> = [];
-        for (const p of providers) {
-          if (p?.online && Array.isArray(p?.models)) {
-            for (const m of p.models) {
-              collected.push({
-                label: String(m),
-                baseUrl: String(p.baseUrl || ''),
-                model: String(m),
-                providerId: String(p.id || 'local'),
-              });
-            }
-          }
-        }
-        if (collected.length > 0) {
-          setAiAvailableModels(collected);
-          setAiEndpoint((cur) => {
-            if (cur.model && collected.some((x) => x.model === cur.model)) return cur;
-            setAiModelLabel(collected[0].label);
-            return { baseUrl: collected[0].baseUrl, model: collected[0].model, providerId: collected[0].providerId };
-          });
-        }
-      }
-    } catch {}
+      const result = await queryMobileCues(false,todayYmd());
+      setLibraryCues(result.items);setLibraryTotal(result.total);
+      if (result.items.length < result.total) setLibraryError('仅加载部分知识卡，请刷新以核对。');
+    } catch { setLibraryError('知识库读取失败，保留已加载数据'); }
+    finally { setLibraryBusy(false); }
+  }, []);
+
+  useEffect(() => { if (tab === 'cue' && cueScope === 'library' && studySection === 'cue' && libraryTotal === null && !libraryBusy && !libraryError) void loadLibrary(); }, [tab,cueScope,studySection,libraryTotal,libraryBusy,libraryError,loadLibrary]);
+
+  const loadMusic = useCallback(async () => {
     try {
       const ctrl = new AbortController();
       const timer = window.setTimeout(() => ctrl.abort(), 5000);
@@ -363,15 +386,14 @@ export default function JackYunMobileAppPage() {
   };
 
   useEffect(() => {
-    setOutboxCount(getLanOutbox().length);
-    const onOutbox = (e: Event) => {
-      const ce = e as CustomEvent<{ count?: number }>;
-      setOutboxCount(typeof ce.detail?.count === 'number' ? ce.detail.count : getLanOutbox().length);
+    const onOutbox = () => {
+      const items=getLanOutbox();setOutboxCount(items.length);setBlockedOutbox(items.filter(item=>item.blocked));
     };
+    onOutbox();
     const onOnline = () => {
       void checkConnectivity();
       void flushLanOutbox().then((fl) => {
-        setOutboxCount(fl.remaining);
+        setOutboxCount(fl.remaining);setBlockedOutbox(getLanOutbox().filter(item=>item.blocked));
         if (fl.flushed > 0) showNotice(`恢复连接，已补传 ${fl.flushed} 项操作`);
       });
     };
@@ -380,6 +402,7 @@ export default function JackYunMobileAppPage() {
     const probe = createLanResilienceProbe(
       (st) => {
         setOnline(st.online);
+        setSessionExpired(Boolean(st.sessionExpired));
         setLinkQuality(st.quality);
         setLatencyMs(st.latencyMs);
         setReconnectAttempt(st.reconnectAttempt);
@@ -388,7 +411,7 @@ export default function JackYunMobileAppPage() {
       () => {
         showNotice('已自动重连 Mac 本地服务器');
         void flushLanOutbox().then((fl) => {
-          setOutboxCount(fl.remaining);
+          setOutboxCount(fl.remaining);setBlockedOutbox(getLanOutbox().filter(item=>item.blocked));
           if (fl.flushed > 0) showNotice(`重连成功，已补传 ${fl.flushed} 项离线操作`);
         });
         void loadTodayData();
@@ -400,7 +423,7 @@ export default function JackYunMobileAppPage() {
       else setSyncStageText('');
     });
     void loadTodayData();
-    void loadAiAndMusic();
+    void loadMusic();
     void (async () => {
       try {
         const res = await fetch('/__lan_client_info', { cache: 'no-store' });
@@ -420,72 +443,83 @@ export default function JackYunMobileAppPage() {
       window.removeEventListener('jackyun-lan-outbox-changed', onOutbox);
       window.removeEventListener('online', onOnline);
     };
-  }, [checkConnectivity, loadTodayData, loadAiAndMusic, showNotice]);
+  }, [checkConnectivity, loadTodayData, loadMusic, showNotice]);
 
   useEffect(() => {
     const names: Record<MobileTab, string> = {
       today: '查看今日待办',
-      cue: '复习错题闪卡',
+      cue: '复习知识卡',
       ai: '使用 AI 对话',
       focus: '专注与音乐遥控',
       more: '浏览工作台',
     };
     reportActivity(names[tab], `/m#${tab}`);
     if (tab === 'more') void loadTrash();
-    if (tab === 'focus') void loadAiAndMusic();
-  }, [tab, reportActivity, loadTrash, loadAiAndMusic]);
+    if (tab === 'focus') void loadMusic();
+  }, [tab, reportActivity, loadTrash, loadMusic]);
 
   useEffect(() => {
-    if (!focusRunning) return;
-    const id = window.setInterval(() => {
-      setFocusLeftSec((prev) => {
-        if (prev <= 1) {
-          setFocusRunning(false);
-          showNotice('专注完成，已记录时长');
-          if (focusTask) {
-            void sqlPost({ action: 'task-log-focus', id: focusTask.id, minutes: focusPresetMin, completedPomodoro: true }).catch(() => {});
-          }
-          reportActivity('完成一轮专注', `${focusPresetMin} 分钟`);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [focusRunning, focusTask, focusPresetMin, showNotice, reportActivity]);
+    if (!focusRunning) {focusDeadline.current=null;return;}
+    if (focusDeadline.current===null) focusDeadline.current=Date.now()+focusLeftSec*1000;
+    const tick = () => {
+      if (focusDeadline.current===null) return;
+      const remaining=Math.max(0,Math.ceil((focusDeadline.current-Date.now())/1000));
+      setFocusLeftSec(remaining);
+      if (remaining===0) {
+        focusDeadline.current=null;setFocusRunning(false);
+        if (focusTask) {
+          void sqlPost({action:'task-log-focus',id:focusTask.id,minutes:focusPresetMin,completedPomodoro:true}).then(()=>showNotice('专注已完成，时长已记录')).catch(()=>showNotice('专注已完成，但 Mac 尚未确认记录'));
+        } else showNotice('本轮专注已完成');
+        reportActivity('完成一轮专注',`${focusPresetMin} 分钟`);
+      }
+    };
+    const id=window.setInterval(tick,250);
+    window.addEventListener('focus',tick);document.addEventListener('visibilitychange',tick);tick();
+    return ()=>{window.clearInterval(id);window.removeEventListener('focus',tick);document.removeEventListener('visibilitychange',tick);};
+  }, [focusRunning,focusTask,focusPresetMin,showNotice,reportActivity]);
 
-  const toggleTaskDone = async (task: MobileTask) => {
-    const nextStatus = task.status === 'done' ? 'todo' : 'done';
-    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
-    const res = await lanSqlMutate(
-      { action: 'task-update', id: task.id, patch: { status: nextStatus } },
-      `${nextStatus === 'done' ? '完成' : '恢复'}：${task.title}`,
-    );
-    if (res.queued) {
-      showNotice('当前弱网，已加入离线同步队列');
-    } else {
-      reportActivity(nextStatus === 'done' ? '完成任务' : '恢复待办', task.title);
-      if (nextStatus === 'done') showNotice(`已完成 · ${task.title}`);
-    }
+  const updateTask = async (task: MobileTask, patch: Partial<MobileTask>, label: string) => {
+    if (taskBusyRef.current.has(task.id)) return;
+    taskBusyRef.current.add(task.id);
+    const apply = (value: Partial<MobileTask>) => {
+      setTasks(prev=>prev.map(t=>t.id===task.id ? {...t,...value}:t));
+      setPlanGroups(prev=>Object.fromEntries(Object.entries(prev).map(([name,list])=>[name,list.map(t=>t.id===task.id?{...t,...value}:t)])));
+    };
+    apply(patch);
+    try {
+      const res = await lanSqlMutate({action:'task-update',id:task.id,patch},label);
+      showNotice(res.queued ? '已暂存到离线同步队列' : label);
+      if (!res.queued) reportActivity(label,task.title);
+      if (patch.date && !res.queued) void loadTodayData();
+    } catch (error) {
+      apply(task);
+      showNotice(error instanceof Error ? error.message : '修改失败，已恢复原任务');
+    } finally { taskBusyRef.current.delete(task.id); }
   };
-
-  const toggleTaskPriority = async (task: MobileTask) => {
-    const nextTier = task.priorityTier === 'must' ? 'should' : 'must';
-    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, priorityTier: nextTier } : t)));
-    const res = await lanSqlMutate(
-      { action: 'task-update', id: task.id, patch: { priorityTier: nextTier } },
-      `${nextTier === 'must' ? '标为重要' : '取消重要'}：${task.title}`,
-    );
-    showNotice(res.queued ? '弱网已入队同步' : nextTier === 'must' ? '已标为重要待办' : '已改为普通待办');
-  };
-
+  const toggleTaskDone = (task: MobileTask) => updateTask(task,{status:task.status==='done'?'todo':'done'},task.status==='done'?'恢复待办':'完成待办');
+  const toggleTaskPriority = (task: MobileTask) => updateTask(task,{priorityTier:task.priorityTier==='must'?'should':'must'},task.priorityTier==='must'?'取消重要':'标记重要');
   const deleteTask = async (task: MobileTask) => {
-    setTasks((prev) => prev.filter((t) => t.id !== task.id));
-    const res = await lanSqlMutate(
-      { action: 'task-delete', id: task.id },
-      `删除任务：${task.title}`,
-    );
-    showNotice(res.queued ? '弱网已暂存删除操作' : '已移入 7 天回收站（「我的」可恢复）');
+    if (taskBusyRef.current.has(task.id)) return;
+    taskBusyRef.current.add(task.id);
+    try {
+      const res = await lanSqlMutate({action:'task-delete',id:task.id},`删除任务：${task.title}`);
+      setTasks(prev=>prev.filter(t=>t.id!==task.id));
+      setPlanGroups(prev=>Object.fromEntries(Object.entries(prev).map(([name,list])=>[name,list.filter(t=>t.id!==task.id)])));
+      showNotice(res.queued ? '删除操作已暂存' : '已移入回收站');
+    } catch(error) { showNotice(error instanceof Error ? error.message : '删除失败，任务已保留'); }
+    finally { taskBusyRef.current.delete(task.id); }
+  };
+
+  const bumpExam = async (exam:MobileExam) => {
+    if (examBusy || !online) return;
+    setExamBusy(exam.id);
+    try {
+      const result = await sqlPost<MobileExam>({action:'exam-track-bump-papers',id:exam.id,delta:1});
+      if (!result || result.id !== exam.id) throw new Error('未确认考试进度');
+      setExamTracks(prev=>prev.map(item=>item.id===exam.id?result:item));
+      showNotice('已记录试卷完成进度');
+    } catch { showNotice('未确认进度，请刷新后核对，不要重复提交。'); void loadTodayData(); }
+    finally {setExamBusy('');}
   };
 
   const submitQuickTask = async () => {
@@ -499,11 +533,12 @@ export default function JackYunMobileAppPage() {
         4500,
       ).catch(() => ({} as Record<string, unknown>));
       const item = {
+        id: mobileId('task'),
         title: String(parsed?.title || text),
         date: String(parsed?.date || today),
         scopeBucket: String(parsed?.scopeBucket || 'today'),
-        priorityTier: String(parsed?.priorityTier || quickPriority),
-        durationMinutes: Number(parsed?.durationMinutes || quickDuration),
+        priorityTier: quickPriority,
+        durationMinutes: quickDuration,
         subject: String(parsed?.subject || ''),
         courseName: String(parsed?.courseName || parsed?.subject || ''),
       };
@@ -513,7 +548,8 @@ export default function JackYunMobileAppPage() {
       setQuickDuration(25);
       setQuickSheetOpen(false);
       if (res.queued) {
-        setTasks((prev) => [{ id: `local-${Date.now()}`, status: 'todo', ...item }, ...prev]);
+        if (item.date === today && item.scopeBucket === 'today') setTasks((prev) => [{ status: 'todo', ...item }, ...prev]);
+        else setPlanGroups(prev=>({...prev,'本机待同步':[...(prev['本机待同步']||[]),{status:'todo',...item}]}));
         showNotice('弱网已暂存，联网后自动同步到 Mac');
       } else {
         reportActivity('添加待办', item.title);
@@ -527,69 +563,91 @@ export default function JackYunMobileAppPage() {
     }
   };
 
-  const handleCameraFile = async (file: File | null) => {
-    if (!file || captureBusy) return;
-    setCaptureBusy(true);
-    showNotice('正在压缩并上传错题照片…');
-    try {
-      const dataUrl = await compressImageFileToDataUrl(file, 1600, 0.82);
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 20_000);
-      const res = await fetch('/__desktop/v1/companion/capture', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source: 'mobile-app-camera',
-          title: `随手拍错题 · ${file.name}`,
-          subject: cueSubjectFilter !== 'ALL' ? cueSubjectFilter : '未分类',
-          prompt: `随手拍错题 · ${file.name}`,
-          imageDataUrl: dataUrl,
-          capturedAt: new Date().toISOString(),
-        }),
-        signal: ctrl.signal,
-      });
-      window.clearTimeout(timer);
-      if (!res.ok) {
-        await sqlPost({
-          action: 'cue-create',
-          cue: {
-            subjectName: cueSubjectFilter !== 'ALL' ? cueSubjectFilter : '随手拍',
-            prompt: `随手拍错题 · ${file.name}`,
-            answer: '',
-          },
-        });
-      }
-      reportActivity('拍照上传错题', file.name);
-      showNotice('已存入 Mac 错题本 / 收集箱');
-      setQuickSheetOpen(false);
-    } catch {
-      showNotice('上传超时或失败，请检查网络连接');
-    } finally {
-      setCaptureBusy(false);
-      if (cameraRef.current) cameraRef.current.value = '';
-      if (albumRef.current) albumRef.current.value = '';
-    }
+  const handleCameraFiles = (files: File[]) => {
+    if (!files.length || captureLock.current) return;
+    setCapturePending(prev=>[...prev,...files]);
+    setCaptureError('');
+    setQuickSheetOpen(false);
+    if (cameraRef.current) cameraRef.current.value = '';
+    if (albumRef.current) albumRef.current.value = '';
   };
 
-  const cueSubjects = useMemo(() => {
-    const s = new Set<string>();
-    for (const c of dueCues) if (c.subjectName) s.add(c.subjectName);
-    return ['ALL', ...Array.from(s)];
-  }, [dueCues]);
+  const uploadCapture = async () => {
+    if (!capturePending.length || captureLock.current) return;
+    captureLock.current=true;setCaptureBusy(true);setCaptureError('');
+    const pending=[...capturePending];
+    let sent=0;
+    try {
+      for (const file of pending) {
+        setCaptureProgress(`${sent+1}/${pending.length} · ${file.name}`);
+        const transfer = uploadFileToMacLan(file,(p)=>setCaptureProgress(`${sent+1}/${pending.length} · ${p.percent}%`));
+        // Bound a stalled network transfer without dropping any unsent image.
+        const timeout=window.setTimeout(()=>transfer.abort(),120_000);
+        const result = await transfer.promise.finally(()=>window.clearTimeout(timeout));
+        if (!result.ok) throw new Error(result.error || '照片上传未获确认');
+        sent++;
+        setCapturePending(prev=>prev.filter(item=>item!==file));
+      }
+      reportActivity('上传错题素材',`${sent} 张原图`);
+      showNotice(`已传输 ${sent} 张照片到 Mac 下载目录，未新增 CUE`);
+    } catch(error) {setCaptureError(error instanceof Error ? error.message : '上传失败，保留未确认的照片');}
+    finally {captureLock.current=false;setCaptureBusy(false);setCaptureProgress('');}
+  };
 
+  const handoffLoaded = useRef(false);
+  useEffect(() => {
+    if (handoffLoaded.current) return;
+    handoffLoaded.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const cueId = params.get('cueId');
+    if (params.has('conv')) setTab('ai');
+    if (!cueId) return;
+    setTab('cue');setStudySection('cue');setCueScope('due');
+    void sqlPost<MobileCue | null>({action:'cue-get',id:cueId}).then(cue => {
+      if (!cue || cue.id !== cueId) { showNotice('未找到接力知识卡'); return; }
+      setHandoffCue(cue); setCueIndex(0); setCueSubjectFilter('ALL'); setCueSearch('');setCueRevealed(false);
+      showNotice('已打开接力知识卡');
+    }).catch(() => showNotice('暂时无法加载接力知识卡'));
+  }, [showNotice]);
+
+  const sendCueHandoff = async (cue: MobileCue) => {
+    try {
+      const bytes = new Uint32Array(4); window.crypto.getRandomValues(bytes);
+      const opId = 'handoff-' + [...bytes].map(x=>x.toString(16)).join('-');
+      const response = await fetch('/__desktop/v1/offline-pack/push', {
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({handoffs:[{opId,kind:'cue',targetId:cue.id,label:cue.prompt,updatedAt:new Date().toISOString(),source:'mobile'}]})
+      });
+      const result = await response.json().catch(()=>({}));
+      if (!response.ok || !result.ok || !result.acknowledged?.handoffs?.includes(opId)) throw new Error('未确认接力');
+      showNotice('已发送到 Mac 学习接力');
+    } catch {showNotice('接力未确认，请检查 Mac 连接。');}
+  };
+
+  const scopedCues = cueScope === 'library' ? libraryCues : dueCues;
+  const cueSubjects = useMemo(() => ['ALL',...Array.from(new Set(scopedCues.map(c=>c.subjectName).filter((v):v is string=>Boolean(v))))], [scopedCues]);
   const filteredCues = useMemo(() => {
-    const bySubj = cueSubjectFilter === 'ALL' ? dueCues : dueCues.filter((c) => c.subjectName === cueSubjectFilter);
-    const q = cueSearch.trim().toLowerCase();
-    if (!q) return bySubj;
-    return bySubj.filter(
-      (c) =>
-        (c.prompt || '').toLowerCase().includes(q) ||
-        (c.answer || '').toLowerCase().includes(q) ||
-        (c.unit || '').toLowerCase().includes(q) ||
-        (c.subjectName || '').toLowerCase().includes(q),
-    );
-  }, [dueCues, cueSubjectFilter, cueSearch]);
-  const activeCue = filteredCues[cueIndex] || filteredCues[0] || null;
+    if (handoffCue) return [handoffCue];
+    const bySubj = cueSubjectFilter === 'ALL' ? scopedCues : scopedCues.filter(c=>c.subjectName===cueSubjectFilter);
+    const q=cueSearch.trim().toLowerCase();
+    return q ? bySubj.filter(c=>[c.prompt,c.answer,c.unit,c.subjectName].some(v=>v?.toLowerCase().includes(q))) : bySubj;
+  }, [scopedCues,cueSubjectFilter,cueSearch,handoffCue]);
+  const cueRow = filteredCues[cueIndex] || filteredCues[0] || null;
+  const activeCue = cueDetail?.id === cueRow?.id ? cueDetail : cueRow;
+  activeCueIdRef.current = cueRow?.id || '';
+  useEffect(() => {
+    let cancelled=false;
+    setCueDetail(null);setCueDetailError('');setCueRevealed(false);setCueRecall('');
+    if (!cueRow || tab !== 'cue' || studySection !== 'cue') {setCueDetailLoading(false);return;}
+    if (handoffCue?.id===cueRow.id) {setCueDetail(handoffCue);setCueDetailLoading(false);return;}
+    setCueDetailLoading(true);
+    void sqlPost<MobileCue|null>({action:'cue-get',id:cueRow.id}).then(detail=>{
+      if(cancelled)return;
+      if (!detail || detail.id!==cueRow.id) throw new Error('卡片不存在');
+      setCueDetail(detail);
+    }).catch(()=>{if(!cancelled)setCueDetailError('未能加载完整卡片，请重新连接后重试，暂不评分。');}).finally(()=>{if(!cancelled)setCueDetailLoading(false);});
+    return ()=>{cancelled=true;};
+  }, [cueRow?.id,tab,studySection,handoffCue,online]);
 
   const speakCueText = (text: string) => {
     try {
@@ -608,98 +666,33 @@ export default function JackYunMobileAppPage() {
   };
 
   const askAiAboutCue = (cue: MobileCue) => {
-    const pts = Array.isArray(cue.markingPoints) && cue.markingPoints.length > 0
-      ? `\n采分点：${cue.markingPoints.join('；')}`
-      : '';
-    const prompt = `请用清晰易懂的方式帮我讲解这道错题（指出易错点并给一个记忆技巧）：\n\n科目：${cue.subjectName || '未分类'}${cue.unit ? ` · ${cue.unit}` : ''}\n题目：${cue.prompt}${cue.answer ? `\n参考答案：${cue.answer}` : ''}${pts}`;
-    setTab('ai');
-    void sendAiMessage(prompt);
+    const prompt = `请检查我对这条知识点的独立回忆，判断问题是概念、适用条件还是表达。先给一个最小必要提示，不提供完整答案；我明确要求时再完整讲解。不要新增练习题。\n\n科目：${cue.subjectName || '未分类'}${cue.unit ? ` · ${cue.unit}` : ''}\n知识卡：${cue.prompt}\n我的回忆：${cueRecall.trim() || '尚未填写'}${cueRevealed && cue.answer ? `\n参考答案：${cue.answer}` : ''}`;
+    setTab('ai');setMobileAiPrompt({text:prompt,key:Date.now()});
   };
 
   const rateActiveCue = async (rating: 1 | 2 | 3 | 4) => {
-    if (!activeCue || cueRatingBusy) return;
+    if (!activeCue || cueRatingBusy || !cueRevealed || !cueDetail || cueDetail.id !== activeCue.id) return;
     setCueRatingBusy(true);
-    const labelMap = { 1: '忘了', 2: '模糊', 3: '想起', 4: '秒杀' };
+    const labelMap = {1:'未记起',2:'部分记起',3:'完整记起',4:'熟练'};
+    const statusMap = {1:'unclear',2:'partial',3:'stable',4:'stable'} as const;
+    const review = reviewRetry.current?.cueId===activeCue.id && reviewRetry.current.rating===rating ? reviewRetry.current : {
+      id:mobileId('review'),cueId:activeCue.id,rating,reviewedAt:new Date().toISOString(),note:cueRecall.trim()
+    };
+    reviewRetry.current=review;
     try {
-      const res = await lanSqlMutate(
-        { action: 'cue-review', review: { cueId: activeCue.id, rating, mode: 'mobile-flashcard' } },
-        `错题评分 (${labelMap[rating]})`,
-      );
-      if (res.queued) showNotice('弱网已暂存评分，恢复连接自动上传');
-      else reportActivity(`复习错题 (${labelMap[rating]})`, activeCue.subjectName || activeCue.prompt.slice(0, 20));
-      setCueReviewedCount((n) => n + 1);
-      setCueRevealed(false);
-      setDueCues((prev) => prev.filter((c) => c.id !== activeCue.id));
-      setCueIndex(0);
-    } finally {
-      setCueRatingBusy(false);
-    }
-  };
-
-  const stopAiGeneration = () => {
-    if (aiAbortRef.current) {
-      aiAbortRef.current.abort();
-      aiAbortRef.current = null;
-      setAiBusy(false);
-      showNotice('已停止生成');
-    }
-  };
-
-  const sendAiMessage = async (overrideText?: string) => {
-    const text = (overrideText ?? aiInput).trim();
-    if (!text || aiBusy) return;
-    const userMsg: ChatMsg = { id: `u-${Date.now()}`, role: 'user', content: text };
-    const nextHistory = [...aiMessages, userMsg];
-    setAiMessages(nextHistory);
-    setAiInput('');
-    setAiBusy(true);
-    reportActivity('AI 提问', text.slice(0, 28));
-    window.setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
-    const ctrl = new AbortController();
-    aiAbortRef.current = ctrl;
-    const timer = window.setTimeout(() => ctrl.abort(), 45_000);
-    try {
-      const res = await fetch('/__desktop/v1/local-ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          baseUrl: aiEndpoint.baseUrl,
-          model: aiEndpoint.model,
-          providerId: aiEndpoint.providerId,
-          messages: [
-            { role: 'system', content: '你是 JackYun 学习助手，回答精炼清晰、适合手机阅读，数学公式请用标准 LaTeX ($...$ / $$...$$)。' },
-            ...nextHistory.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-          ],
-        }),
-        signal: ctrl.signal,
-      });
-      const j = await res.json().catch(() => ({}));
-      const rawReply =
-        j?.result?.message?.content ??
-        j?.result?.content ??
-        j?.result?.reply ??
-        j?.content ??
-        j?.choices?.[0]?.message?.content ??
-        (typeof j?.error === 'string' ? j.error : j?.error?.message) ??
-        '本地模型未响应，请确认 Mac 端 LM Studio / Ollama 已加载模型。';
-      const reply = typeof rawReply === 'string' ? rawReply : JSON.stringify(rawReply);
-      setAiMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: 'assistant', content: reply }]);
-    } catch (err) {
-      const aborted = err instanceof Error && err.name === 'AbortError';
-      setAiMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          content: aborted ? '已取消或请求超时（45秒），请检查 Mac 本机模型状态。' : '暂时无法连接本机 AI 服务，请检查 Mac 局域网连接。',
-        },
-      ]);
-    } finally {
-      window.clearTimeout(timer);
-      aiAbortRef.current = null;
-      setAiBusy(false);
-      window.setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
-    }
+      const res = await lanSqlMutate({action:'cue-review',review:{...review,grade:rating,status:statusMap[rating],preserveNewer:true,mode:'mobile-flashcard'}},`知识卡评分 (${labelMap[rating]})`);
+      if (res.queued) showNotice('评分已暂存，重新连接后同步');
+      else reportActivity(`复习知识卡 (${labelMap[rating]})`,activeCue.subjectName || activeCue.prompt.slice(0,20));
+      reviewRetry.current=null;
+      const removedFromDue=dueCues.some(c=>c.id===activeCue.id);
+      reviewedIds.current.add(activeCue.id);
+      if (removedFromDue) setDueTotal(total=>total===null?null:Math.max(0,total-1));
+      setCueReviewedCount(n=>n+1);
+      setDueCues(prev=>prev.filter(c=>c.id!==activeCue.id));
+      setLibraryCues(prev=>prev.map(c=>c.id===activeCue.id?{...c,status:statusMap[rating],lastReviewedAt:review.reviewedAt}:c));
+      if (activeCueIdRef.current===activeCue.id) {setHandoffCue(null);setCueRevealed(false);setCueRecall('');if(cueScope==='due'){setCueDetail(null);setCueIndex(0);}else setCueIndex(i=>(i+1)%Math.max(1,filteredCues.length));}
+    } catch (error) {showNotice(error instanceof Error ? error.message : '评分未获确认，已保留卡片');}
+    finally {setCueRatingBusy(false);}
   };
 
   const controlMacMusic = async (command: 'prev' | 'playpause' | 'next') => {
@@ -717,7 +710,7 @@ export default function JackYunMobileAppPage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       showNotice(labelMap[command]);
       reportActivity('遥控音乐', command);
-      window.setTimeout(() => void loadAiAndMusic(), 450);
+      window.setTimeout(() => void loadMusic(), 450);
     } catch {
       showNotice('控制失败，请确认 Mac 已打开音乐播放器');
     }
@@ -725,10 +718,12 @@ export default function JackYunMobileAppPage() {
 
   const toggleFocusSession = async () => {
     const next = !focusRunning;
+    if (next && focusLeftSec<=0) {setFocusLeftSec(focusPresetMin*60);focusDeadline.current=Date.now()+focusPresetMin*60_000;}
+    if (!next && focusDeadline.current!==null) setFocusLeftSec(Math.max(0,Math.ceil((focusDeadline.current-Date.now())/1000)));
     setFocusRunning(next);
     reportActivity(next ? '开启专注' : '暂停专注', `${focusPresetMin}m`);
     try {
-      await fetch('/__desktop/v1/focus', {
+      const response = await fetch('/__desktop/v1/focus', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
@@ -737,6 +732,7 @@ export default function JackYunMobileAppPage() {
             : { action: 'stop' },
         ),
       });
+      if (!response.ok) throw new Error('Mac 未确认专注状态');
       showNotice(next ? '专注已同步至 Mac 灵动岛' : '已暂停专注');
     } catch {
       showNotice(next ? '已开启本机专注计时' : '已暂停专注');
@@ -764,9 +760,8 @@ export default function JackYunMobileAppPage() {
     <div
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
-        paddingBottom: 'calc(102px + env(safe-area-inset-bottom, 0px))',
       }}
-      className="relative min-h-[100dvh] overflow-x-hidden bg-[#09090d] text-[#f5f5f7] antialiased selection:bg-blue-500/30"
+      data-jy-mobile-workbench className="relative min-h-[100dvh] overflow-x-hidden pb-[calc(102px_+_env(safe-area-inset-bottom,0px))] min-[600px]:pb-6 bg-[#09090d] text-[#f5f5f7] antialiased selection:bg-blue-500/30"
     >
       {/* Unified JackYun Obsidian Glass Fluid Mesh Backdrop (Zero-Blur GPU Radial Gradients for 60/120fps) */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -792,14 +787,15 @@ export default function JackYunMobileAppPage() {
         accept="image/*"
         capture="environment"
         className="sr-only"
-        onChange={(e) => void handleCameraFile(e.target.files?.[0] || null)}
+        onChange={(e) => handleCameraFiles(Array.from(e.target.files || []))}
       />
       <input
         ref={albumRef}
         type="file"
+        multiple
         accept="image/*"
         className="sr-only"
-        onChange={(e) => void handleCameraFile(e.target.files?.[0] || null)}
+        onChange={(e) => handleCameraFiles(Array.from(e.target.files || []))}
       />
       <input
         ref={fileTransferRef}
@@ -809,7 +805,7 @@ export default function JackYunMobileAppPage() {
       />
 
       {/* Smart Data Wait / Reconnect / Weak-Network / Offline Queue Status Pill */}
-      {(syncStageText || !online || linkQuality === 'weak' || outboxCount > 0) && (
+      {(syncStageText || !online || linkQuality === 'weak' || outboxCount !== 0) && (
         <div className="fixed left-1/2 top-4 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full bg-[#1a1b24]/95 px-3.5 py-1.5 text-[12px] font-medium text-white/90 shadow-2xl backdrop-blur-2xl">
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
@@ -821,7 +817,7 @@ export default function JackYunMobileAppPage() {
             }`}
           />
           <span className="truncate">
-            {!online
+            {sessionExpired ? '配对会话已失效，请重新配对' : outboxCount < 0 ? '离线队列无法读取，请检查存储' : blockedOutbox.length ? `${blockedOutbox.length} 项同步需处理 · ${Math.max(0,outboxCount-blockedOutbox.length)} 项待补传` : !online
               ? `连接断开 · 第 ${Math.max(1, reconnectAttempt)} 次重连 (${nextRetrySec}s)…`
               : syncStageText
                 ? syncStageText
@@ -829,14 +825,15 @@ export default function JackYunMobileAppPage() {
                   ? `待补传 ${outboxCount} 项操作 · 自动同步中`
                   : `弱网保护中 · ${latencyMs ?? '--'}ms`}
           </span>
-          {(!online || outboxCount > 0) && (
+          {blockedOutbox.length>0 && <button type="button" onClick={()=>setShowSyncIssues(true)} className="shrink-0 rounded-full bg-amber-500/20 px-3 py-1 text-sm">处理</button>}
+          {(!online || outboxCount > blockedOutbox.length) && (
             <button
               type="button"
               onClick={() => {
                 probeRef.current?.triggerNow();
                 if (outboxCount > 0) {
                   void flushLanOutbox().then((fl) => {
-                    setOutboxCount(fl.remaining);
+                    setOutboxCount(fl.remaining);setBlockedOutbox(getLanOutbox().filter(item=>item.blocked));
                     if (fl.flushed > 0) showNotice(`已补传 ${fl.flushed} 项`);
                   });
                 }
@@ -849,6 +846,18 @@ export default function JackYunMobileAppPage() {
         </div>
       )}
 
+      {showSyncIssues && <div role="dialog" aria-label="处理同步问题" className="fixed inset-0 z-[95] flex items-end justify-center bg-black/65 p-4 sm:items-center"><div className="w-full max-w-lg space-y-4 rounded-3xl bg-[#1b1b22] p-5"><div className="flex justify-between"><h2 className="font-semibold">同步待处理</h2><button type="button" onClick={()=>setShowSyncIssues(false)} className="min-h-11 px-3 text-white/60">关闭</button></div><p className="text-sm text-white/60">Mac 未确认以下操作。核对目标数据后再重试，或明确放弃本地操作。</p><div className="max-h-[50vh] space-y-2 overflow-auto">{blockedOutbox.map(item=><div key={item.id} className="flex items-center justify-between gap-3 rounded-xl bg-white/5 p-3"><div className="min-w-0"><p className="break-words text-sm">{item.label}</p><span className="text-xs text-amber-300">需处理 · {item.blocked}</span></div><button type="button" onClick={()=>{if(window.confirm('确定放弃该未同步操作？此操作不会撤销 Mac 已经保存的内容。')){discardLanMutation(item.id);void loadTodayData();}}} className="min-h-11 shrink-0 px-3 text-sm text-rose-300">放弃</button></div>)}</div><button type="button" disabled={!online} onClick={()=>{retryBlockedLanMutations();void flushLanOutbox().then(fl=>{setOutboxCount(fl.remaining);setBlockedOutbox(getLanOutbox().filter(item=>item.blocked));void loadTodayData();});}} className="min-h-12 w-full rounded-xl bg-blue-500 disabled:opacity-40">重试待处理操作</button></div></div>}
+      {capturePending.length>0 && <div role="dialog" aria-label="上传学习素材" className="fixed inset-0 z-[90] flex items-end justify-center bg-black/65 p-3 backdrop-blur-sm sm:items-center">
+        <div className="w-full max-w-lg rounded-3xl bg-[#1b1b22] p-5 text-white">
+          <h2 className="text-lg font-semibold">上传学习素材</h2>
+          <p className="mt-1 text-xs text-white/55">原始照片传输到 Mac 下载目录，供整理到 PQ 或笔记。不自动生成 CUE。</p>
+          <div className="my-4 max-h-[40vh] space-y-2 overflow-y-auto">{capturePending.map((file,i)=><div key={`${file.name}:${i}`} className="flex items-center justify-between gap-2 rounded-xl bg-white/5 p-3 text-sm"><span className="min-w-0 break-all">{i+1}. {file.name}</span><button type="button" disabled={captureBusy} onClick={()=>setCapturePending(prev=>prev.filter((_,idx)=>idx!==i))} className="min-h-10 shrink-0 px-2 text-xs text-white/50">移除</button></div>)}</div>
+          {captureError&&<p role="alert" className="mb-4 text-sm text-rose-300">{captureError}。未确认的照片可重试；若网络在 Mac 保存后中断，请先核对收集箱。</p>}
+          {captureProgress&&<p className="mb-3 text-sm text-blue-300">{captureProgress}</p>}
+          <div className="grid grid-cols-2 gap-2"><button type="button" disabled={captureBusy} onClick={()=>cameraRef.current?.click()} className="min-h-12 rounded-xl bg-white/10">继续拍照</button><button type="button" disabled={captureBusy} onClick={()=>albumRef.current?.click()} className="min-h-12 rounded-xl bg-white/10">添加相册</button></div>
+          <div className="mt-3 flex gap-2"><button type="button" disabled={captureBusy} onClick={()=>setCapturePending([])} className="min-h-12 rounded-xl bg-white/5 px-4">取消</button><button type="button" disabled={captureBusy||!online} onClick={()=>void uploadCapture()} className="min-h-12 flex-1 rounded-xl bg-blue-500 font-medium disabled:opacity-40">{captureBusy?'传输中…':online?`上传 ${capturePending.length} 张原图`:'等待连接 Mac'}</button></div>
+        </div>
+      </div>}
       {/* iOS-Style Floating Pill Toast */}
       {toast && (
         <div className="fixed left-1/2 top-5 z-50 -translate-x-1/2 rounded-full bg-[#24242b]/95 px-4 py-2 text-[13px] font-medium text-white shadow-[0_12px_36px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
@@ -857,7 +866,7 @@ export default function JackYunMobileAppPage() {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-[500px] px-5 pt-4">
+      <main className="mx-auto max-w-[500px] px-4 pt-4 min-[600px]:max-w-[820px] min-[600px]:pl-[100px] min-[600px]:pr-6 min-[900px]:max-w-[1180px] min-[900px]:pl-[200px]">
         {/* Apple iOS Large Title Header */}
         <header className="mb-5 flex items-end justify-between">
           <div>
@@ -901,7 +910,7 @@ export default function JackYunMobileAppPage() {
 
         {/* ==================== TAB 1: TODAY (Apple Fitness + Things 3) ==================== */}
         {tab === 'today' && (
-          <div className="space-y-6">
+          <div className="space-y-6 min-[900px]:grid min-[900px]:grid-cols-2 min-[900px]:items-start min-[900px]:gap-5 min-[900px]:space-y-0">
             {/* Hero Ambient Bento Card */}
             <section className="relative overflow-hidden rounded-[28px] bg-gradient-to-br from-[#1d2238] via-[#171824] to-[#131319] p-5 shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
               <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-blue-500/20 blur-3xl" />
@@ -919,7 +928,7 @@ export default function JackYunMobileAppPage() {
                   <div className="mt-3 flex items-center gap-2 text-[12px] text-white/65">
                     <span>剩余约 {remainMin} 分钟</span>
                     <span className="text-white/25">·</span>
-                    <span>{dueCues.length} 张错题待刷</span>
+                    <span>{dueTotal===null?'—':dueTotal} 张知识卡待复习</span>
                   </div>
                 </div>
                 <div className="relative flex h-[74px] w-[74px] shrink-0 items-center justify-center">
@@ -944,11 +953,11 @@ export default function JackYunMobileAppPage() {
               <div className="relative mt-4 grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setTab('cue')}
+                  onClick={() => {setStudySection('cue');setCueScope('due');setTab('cue');}}
                   className="flex items-center justify-center gap-1.5 rounded-[16px] bg-white py-2.5 text-[13px] font-semibold text-black transition-transform active:scale-[0.97]"
                 >
                   <span className="material-icons-round text-[17px]">style</span>
-                  <span>刷错题 ({dueCues.length})</span>
+                  <span>复习知识卡 ({dueTotal===null?'—':dueTotal})</span>
                 </button>
                 <button
                   type="button"
@@ -973,12 +982,12 @@ export default function JackYunMobileAppPage() {
                 <div className="-mx-5 flex gap-3 overflow-x-auto px-5 pb-1">
                   {courses.map((c, idx) => (
                     <div
-                      key={c.id || idx}
+                      key={c.sessionId || c.id || idx}
                       className="min-w-[148px] shrink-0 rounded-[20px] bg-[#16161b] p-3.5"
                     >
                       <div className="flex items-center gap-1.5">
                         <span className="h-2 w-2 rounded-full" style={{ backgroundColor: c.color || '#3b82f6' }} />
-                        <span className="font-mono text-[11px] text-white/50">{c.startTime || '--:--'}</span>
+                        <span className="font-mono text-[11px] text-white/50">{c.startTime || '--:--'}–{c.endTime || '--:--'}</span>
                       </div>
                       <div className="mt-1.5 truncate text-[14px] font-semibold text-white">{c.shortName || c.name || '课程'}</div>
                       <div className="mt-0.5 truncate text-[12px] text-white/45">{c.room || '教室待定'}</div>
@@ -1001,11 +1010,12 @@ export default function JackYunMobileAppPage() {
                 </button>
               </div>
 
+              {plannerError && <p role="status" className="mb-2 rounded-xl bg-amber-500/10 p-3 text-xs text-amber-300">{plannerError}</p>}
               {loadingToday ? (
                 <div className="rounded-[22px] bg-[#16161b] py-12 text-center text-[13px] text-white/45">正在同步…</div>
               ) : todoTasks.length === 0 ? (
                 <div className="rounded-[22px] bg-[#16161b] px-5 py-10 text-center">
-                  <div className="text-[15px] font-semibold text-white">今日待办已清空</div>
+                  <div className="text-[15px] font-semibold text-white">{plannerError ? '暂无可确认的待办数据' : '今日待办已清空'}</div>
                   <p className="mt-1 text-[13px] text-white/45">点右上角「+ 新建」或右下角按钮随时添加</p>
                 </div>
               ) : (
@@ -1051,6 +1061,7 @@ export default function JackYunMobileAppPage() {
                             const mins = Math.max(5, Math.min(90, Number(t.durationMinutes) || 25));
                             setFocusPresetMin(mins);
                             setFocusLeftSec(mins * 60);
+                            focusDeadline.current=Date.now()+mins*60_000;
                             setFocusRunning(true);
                             setTab('focus');
                           }}
@@ -1095,12 +1106,49 @@ export default function JackYunMobileAppPage() {
                 </details>
               )}
             </section>
+            {Object.entries(planGroups).filter(([,list])=>list.length).map(([name,list])=>(
+              <details key={name} className="rounded-[22px] bg-[#16161b] p-4">
+                <summary className="cursor-pointer text-sm font-semibold">{name} · {list.length}</summary>
+                <div className="mt-3 divide-y divide-white/10">{list.map(task=>(
+                  <div key={task.id} className="flex items-center gap-3 py-3">
+                    <div className="min-w-0 flex-1"><p className="break-words text-sm">{task.title}</p><p className="text-xs text-white/45">{task.date || '未安排'} · {task.durationMinutes || 25} 分钟</p></div>
+                    {task.status !== 'done' && <button type="button" onClick={()=>void updateTask(task,{date:todayYmd(),scopeBucket:'today'},'安排到今天')} className="min-h-11 shrink-0 rounded-xl bg-blue-500/15 px-3 text-xs text-blue-300">安排今天</button>}
+                    <button type="button" onClick={()=>void toggleTaskDone(task)} className="min-h-11 shrink-0 rounded-xl bg-white/10 px-3 text-xs">{task.status==='done'?'恢复':'完成'}</button>
+                  </div>
+                ))}</div>
+              </details>
+            ))}
+            <section className="space-y-2.5">
+              <h2 className="px-1 text-[15px] font-semibold">考试与试卷计划</h2>
+              {examError && <p className="text-xs text-amber-300">{examError}</p>}
+              {!examError && examTracks.length===0 && <p className="rounded-xl bg-[#16161b] p-4 text-sm text-white/50">暂无考试安排</p>}
+              {examTracks.map(exam=>{
+                const days=examDays(exam.examDate);
+                const pct=exam.targetPapers>0?Math.min(100,Math.round(exam.completedPapers/exam.targetPapers*100)):0;
+                return <article key={exam.id} className="rounded-[22px] bg-[#16161b] p-4">
+                  <div className="flex items-start justify-between gap-3"><div><h3 className="font-semibold">{exam.title}</h3><p className="mt-1 text-xs text-white/50">{exam.subject} · {exam.examDate} {exam.examTime} {exam.location}</p></div><span className="whitespace-nowrap rounded-full bg-sky-500/15 px-2.5 py-1 text-xs text-sky-200">{days<0?'已过期':days===0?'今天考试':`还有 ${days} 天`}</span></div>
+                  <div className="mt-4 flex justify-between text-xs text-white/60"><span>真题完成</span><span>{exam.completedPapers}/{exam.targetPapers} {exam.paperUnit||'套'}</span></div>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-sky-400" style={{width:`${pct}%`}}/></div>
+                  <button type="button" disabled={!online||Boolean(examBusy)} onClick={()=>void bumpExam(exam)} className="mt-3 min-h-11 rounded-xl bg-white/10 px-4 text-sm disabled:opacity-40">{examBusy===exam.id?'确认中…':'记录完成一套'}</button>
+                </article>;
+              })}
+            </section>
           </div>
         )}
 
         {/* ==================== TAB 2: CUE FLASHCARDS (Duolingo / Anki iOS) ==================== */}
-        {tab === 'cue' && (
+        {tab === 'cue' && <div className="mb-4 grid grid-cols-2 rounded-2xl bg-[#16161b] p-1">
+          {(['cue','pq'] as const).map(section=><button key={section} type="button" onClick={()=>setStudySection(section)} className={`min-h-11 rounded-xl text-sm font-semibold ${studySection===section?'bg-white text-black':'text-white/65'}`}>{section==='cue'?'CUE 知识复习':'PQ 独立练习'}</button>)}
+        </div>}
+        <MobileQuestionPractice active={tab==='cue' && studySection==='pq'} notify={showNotice} />
+        {tab === 'cue' && studySection==='cue' && (
           <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex gap-2">{(['due','library'] as const).map(scope=><button key={scope} type="button" disabled={cueRatingBusy} onClick={()=>{setCueScope(scope);setCueSubjectFilter('ALL');setCueSearch('');setCueIndex(0);setHandoffCue(null);setCueRevealed(false);}} className={`min-h-11 rounded-xl px-3 text-sm ${cueScope===scope?'bg-blue-500/20 text-blue-200':'bg-white/5 text-white/65'}`}>{scope==='due'?'到期复习':'全部知识卡'}</button>)}</div>
+              <button type="button" disabled={cueLoading&&cueScope==='due'||libraryBusy&&cueScope==='library'} onClick={()=>cueScope==='due'?void loadTodayData(true):void loadLibrary()} className="min-h-11 rounded-xl px-3 text-sm text-blue-300">刷新</button>
+            </div>
+            {(cueScope==='due'?cueError:libraryError) && <p role="status" className="rounded-xl bg-amber-500/10 p-3 text-xs text-amber-300">{cueScope==='due'?cueError:libraryError}</p>}
+            <p className="px-1 text-xs text-white/50">本轮已复习 {cueReviewedCount} 张 · 知识点和通用方法在 CUE，完整计算与作答练习在 PQ。</p>
             {/* Search & Filter */}
             <div className="flex items-center gap-2 rounded-[16px] bg-[#16161b] px-3.5 py-2">
               <span className="material-icons-round text-[18px] text-white/40">search</span>
@@ -1112,7 +1160,7 @@ export default function JackYunMobileAppPage() {
                   setCueIndex(0);
                   setCueRevealed(false);
                 }}
-                placeholder="搜索错题关键词、章节或知识点…"
+                placeholder="搜索章节或知识点…"
                 className="min-w-0 flex-1 bg-transparent text-[14px] text-white outline-none placeholder:text-white/35"
               />
               {cueSearch && (
@@ -1143,16 +1191,20 @@ export default function JackYunMobileAppPage() {
                     cueSubjectFilter === subj ? 'bg-white text-black' : 'bg-[#1c1c22] text-white/70'
                   }`}
                 >
-                  {subj === 'ALL' ? `全部 (${dueCues.length})` : subj}
+                  {subj === 'ALL' ? `全部 (${cueScope==='due'?dueTotal??scopedCues.length:libraryTotal??scopedCues.length})` : subj}
                 </button>
               ))}
             </div>
 
+            {handoffCue && <div className="flex items-center justify-between gap-3 rounded-xl bg-blue-500/15 p-3 text-sm text-blue-100">
+              <span>来自学习接力的知识卡</span>
+              <button type="button" onClick={()=>{setHandoffCue(null);setCueRevealed(false);setCueIndex(0);}} className="min-h-11 rounded-lg bg-white/10 px-3">返回到期复习</button>
+            </div>}
             {activeCue ? (
               <div className="rounded-[30px] bg-[#16161b] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
                 <div className="mb-4 flex items-center justify-between gap-2">
                   <span className="truncate rounded-full bg-blue-500/15 px-3 py-1 text-[12px] font-semibold text-blue-300">
-                    {[activeCue.subjectName, activeCue.unit].filter(Boolean).join(' · ') || '错题卡片'}
+                    {[activeCue.subjectName, activeCue.unit].filter(Boolean).join(' · ') || '知识卡'}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
@@ -1168,7 +1220,7 @@ export default function JackYunMobileAppPage() {
                       onClick={() => askAiAboutCue(activeCue)}
                       className="rounded-full bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 active:scale-95"
                     >
-                      AI 讲解
+                      AI 提示
                     </button>
                     <span className="text-[12px] font-medium text-white/45">
                       {cueIndex + 1}/{filteredCues.length}
@@ -1176,21 +1228,16 @@ export default function JackYunMobileAppPage() {
                   </div>
                 </div>
 
-                {(activeCue.imageUrl || activeCue.images?.[0]) && (
-                  <img
-                    src={activeCue.imageUrl || activeCue.images?.[0]}
-                    alt="错题配图"
-                    loading="lazy"
-                    className="mb-4 max-h-56 w-full rounded-[18px] bg-black/40 object-contain"
-                  />
-                )}
-
-                <div className="min-h-[130px] whitespace-pre-wrap text-[17px] font-medium leading-[1.65] text-white">
-                  {activeCue.prompt}
-                </div>
-
+                <button type="button" disabled={!online} onClick={()=>void sendCueHandoff(activeCue)}
+                  className="mb-3 min-h-11 rounded-xl bg-white/10 px-3 text-sm text-white/80 disabled:opacity-40">发送到 Mac 接力</button>
+                {readCueImage(activeCue).map(url=><img key={url} src={url} alt="知识卡题面配图" loading="lazy" className="mb-4 max-h-80 w-full rounded-[18px] bg-black/40 object-contain"/>)}
+                <div className="min-h-[100px] text-[17px] font-medium leading-[1.65] text-white"><DesktopMarkdownRenderer content={activeCue.prompt}/></div>
+                {cueDetailLoading && <p className="mt-3 text-sm text-white/50">正在加载完整卡片…</p>}
+                {cueDetailError && <p role="status" className="mt-3 rounded-xl bg-amber-500/10 p-3 text-xs text-amber-300">{cueDetailError}</p>}
                 {!cueRevealed ? (
-                  <div className="mt-7 flex items-center gap-2">
+                  <div className="mt-5 space-y-3">
+                    <label className="block text-sm text-white/60">先独立回忆（可口述或写下关键词）<textarea value={cueRecall} onChange={event=>setCueRecall(event.target.value)} placeholder="我记得的是…" rows={3} className="mt-2 w-full rounded-xl bg-black/30 p-3 text-white outline-none" /></label>
+                    <div className="flex items-center gap-2">
                     {filteredCues.length > 1 && (
                       <button
                         type="button"
@@ -1205,16 +1252,19 @@ export default function JackYunMobileAppPage() {
                     )}
                     <button
                       type="button"
+                      disabled={!cueDetail||cueDetailLoading||Boolean(cueDetailError)}
                       onClick={() => setCueRevealed(true)}
-                      className="flex-1 rounded-[18px] bg-white py-4 text-[15px] font-semibold text-black transition-transform active:scale-[0.98]"
+                      className="disabled:opacity-40 flex-1 rounded-[18px] bg-white py-4 text-[15px] font-semibold text-black transition-transform active:scale-[0.98]"
                     >
-                      显示答案与采分点
-                    </button>
+                      回忆后查看答案
+                    </button></div>
                   </div>
                 ) : (
                   <div className="mt-6 space-y-4 border-t border-white/[0.08] pt-5">
                     <div className="whitespace-pre-wrap rounded-[20px] bg-black/45 p-4 text-[14px] leading-relaxed text-white/85">
-                      {activeCue.answer || '（暂无文字参考答案，请按真实回忆掌握度评分）'}
+                      <DesktopMarkdownRenderer content={activeCue.answer || '暂无文字参考答案，请按真实回忆掌握度评分。'}/>
+                      {readCueImage(activeCue,true).map(url=><img key={url} src={url} alt="答案配图" className="mt-3 max-h-80 w-full object-contain"/>)}
+
                     </div>
                     {Array.isArray(activeCue.markingPoints) && activeCue.markingPoints.length > 0 && (
                       <div className="space-y-2">
@@ -1233,7 +1283,7 @@ export default function JackYunMobileAppPage() {
                         onClick={() => void rateActiveCue(1)}
                         className="rounded-[16px] bg-rose-500/20 py-3.5 text-[13px] font-semibold text-rose-300 active:scale-95"
                       >
-                        忘了
+                        未记起
                       </button>
                       <button
                         type="button"
@@ -1241,7 +1291,7 @@ export default function JackYunMobileAppPage() {
                         onClick={() => void rateActiveCue(2)}
                         className="rounded-[16px] bg-amber-500/20 py-3.5 text-[13px] font-semibold text-amber-300 active:scale-95"
                       >
-                        模糊
+                        部分记起
                       </button>
                       <button
                         type="button"
@@ -1249,7 +1299,7 @@ export default function JackYunMobileAppPage() {
                         onClick={() => void rateActiveCue(3)}
                         className="rounded-[16px] bg-sky-500/20 py-3.5 text-[13px] font-semibold text-sky-300 active:scale-95"
                       >
-                        想起
+                        完整记起
                       </button>
                       <button
                         type="button"
@@ -1257,7 +1307,7 @@ export default function JackYunMobileAppPage() {
                         onClick={() => void rateActiveCue(4)}
                         className="rounded-[16px] bg-emerald-500/20 py-3.5 text-[13px] font-semibold text-emerald-300 active:scale-95"
                       >
-                        秒杀
+                        熟练
                       </button>
                     </div>
                   </div>
@@ -1268,157 +1318,22 @@ export default function JackYunMobileAppPage() {
                 <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400">
                   <span className="material-icons-round text-3xl">done_all</span>
                 </div>
-                <div className="text-[18px] font-bold">今日错题已全部完成</div>
+                <div className="text-[18px] font-bold">{cueLoading&&cueScope==='due'||libraryBusy&&cueScope==='library'?'正在同步知识卡…':cueSearch||cueSubjectFilter!=='ALL'?'没有符合筛选的知识卡':(cueScope==='due'?cueError:libraryError)?'无法确认剩余数量':cueScope==='due'&&dueTotal===0?'今日到期知识卡已完成':'暂无已加载的知识卡'}</div>
                 <p className="mt-1.5 text-[13px] text-white/50">本轮共复习 {cueReviewedCount} 张卡片</p>
                 <button
                   type="button"
                   onClick={() => cameraRef.current?.click()}
                   className="mt-5 rounded-full bg-white px-5 py-2.5 text-[13px] font-semibold text-black active:scale-95"
                 >
-                  拍一张新错题
+                  上传学习素材
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* ==================== TAB 3: AI CHAT (ChatGPT iOS + Markdown & KaTeX) ==================== */}
-        {tab === 'ai' && (
-          <div className="flex min-h-[calc(100dvh-210px)] flex-col justify-between">
-            <div className="space-y-3.5 pb-6">
-              {/* Model Switcher + Clear + Full AI Workspace Shortcut */}
-              <div className="flex items-center justify-between gap-2">
-                {aiAvailableModels.length > 0 ? (
-                  <select
-                    value={aiEndpoint.model || ''}
-                    onChange={(e) => {
-                      const picked = aiAvailableModels.find((m) => m.model === e.target.value);
-                      if (picked) {
-                        setAiModelLabel(picked.label);
-                        setAiEndpoint({ baseUrl: picked.baseUrl, model: picked.model, providerId: picked.providerId });
-                        showNotice(`已切换模型：${picked.label}`);
-                      }
-                    }}
-                    className="max-w-[62%] truncate rounded-full bg-[#1c1c22] px-3 py-1.5 text-[12px] font-medium text-white/85 outline-none"
-                  >
-                    {aiAvailableModels.map((m) => (
-                      <option key={`${m.providerId}-${m.model}`} value={m.model}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <span className="rounded-full bg-[#1c1c22] px-3 py-1.5 text-[12px] text-white/60">{aiModelLabel}</span>
-                )}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAiMessages([
-                        {
-                          id: 'welcome',
-                          role: 'assistant',
-                          content: '对话已清空，随时继续提问。',
-                        },
-                      ]);
-                    }}
-                    className="rounded-full bg-white/10 px-3 py-1.5 text-[11.5px] font-medium text-white/75 active:scale-95"
-                  >
-                    清空
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => router.push('/ai')}
-                    className="rounded-full bg-indigo-500/20 px-3 py-1.5 text-[11.5px] font-semibold text-indigo-300 active:scale-95"
-                  >
-                    完整 AI
-                  </button>
-                </div>
-              </div>
-
-              <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
-                {['帮我规划今晚复习', '出 2 道物理变式题', '抽查我一个易错概念'].map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => void sendAiMessage(q)}
-                    className="shrink-0 rounded-full bg-[#1c1c22] px-3.5 py-2 text-[12.5px] font-medium text-white/80 active:scale-95"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-
-              {aiMessages.map((m) => (
-                <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-                  <div
-                    className={`max-w-[90%] rounded-[22px] px-4 py-3 text-[15px] leading-relaxed ${
-                      m.role === 'user' ? 'whitespace-pre-wrap bg-blue-500 text-white' : 'bg-[#1c1c22] text-white/90'
-                    }`}
-                  >
-                    {m.role === 'user' ? (
-                      m.content
-                    ) : (
-                      <DesktopMarkdownRenderer content={m.content} className="text-[14.5px] leading-relaxed" />
-                    )}
-                  </div>
-                  {m.role === 'assistant' && m.id !== 'welcome' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(m.content).catch(() => {});
-                        showNotice('已复制回复');
-                      }}
-                      className="mt-1 px-2 text-[11px] text-white/40 active:text-white/80"
-                    >
-                      复制内容
-                    </button>
-                  )}
-                </div>
-              ))}
-              {aiBusy && (
-                <div className="inline-flex items-center gap-2 rounded-[20px] bg-[#1c1c22] px-4 py-3 text-[13px] text-white/65">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-blue-400" />
-                  <span>{aiModelLabel} 思考中…</span>
-                </div>
-              )}
-              <div ref={chatEndRef} />
-            </div>
-
-            <div className="sticky bottom-[96px] flex items-center gap-2 rounded-full bg-[#1c1c22]/95 p-1.5 pl-4 shadow-[0_12px_36px_rgba(0,0,0,0.65)]">
-              <input
-                type="text"
-                value={aiInput}
-                onChange={(e) => setAiInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void sendAiMessage();
-                }}
-                placeholder={`向 ${aiModelLabel} 提问…`}
-                className="min-w-0 flex-1 bg-transparent text-[15px] text-white outline-none placeholder:text-white/40"
-              />
-              {aiBusy ? (
-                <button
-                  type="button"
-                  onClick={stopAiGeneration}
-                  aria-label="停止生成"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-500 text-white active:scale-90"
-                >
-                  <span className="material-icons-round text-[18px]">stop</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!aiInput.trim()}
-                  onClick={() => void sendAiMessage()}
-                  aria-label="发送"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-black disabled:opacity-30"
-                >
-                  <span className="material-icons-round text-[20px]">arrow_upward</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+        <MobileAiWorkspace active={tab === 'ai'} online={online} prompt={mobileAiPrompt} notify={showNotice}
+          openFull={(id) => router.push(id ? '/ai?conv=' + encodeURIComponent(id) : '/ai')} />
 
         {/* ==================== TAB 4: FOCUS & APPLE MUSIC REMOTE ==================== */}
         {tab === 'focus' && (
@@ -1572,6 +1487,14 @@ export default function JackYunMobileAppPage() {
               ))}
             </section>
 
+            {hasDocumentStudio && (
+              <button type="button" onClick={() => (window as Window & { JackYunAndroid?: { openDocumentStudio?: () => void } }).JackYunAndroid?.openDocumentStudio?.()}
+                className="flex min-h-16 w-full items-center gap-3 rounded-[22px] bg-[#16161b] p-4 text-left">
+                <span className="material-icons-round flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/15 text-blue-300">document_scanner</span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-white">文档工作室</span><span className="block text-xs text-white/45">多页扫描、PDF 手写批注</span></span>
+                <span className="material-icons-round text-white/45">chevron_right</span>
+              </button>
+            )}
             {/* Complete 4-Column Apple App Grid (All 16 Portal Modules) */}
             <section className="rounded-[24px] bg-[#16161b] p-4">
               <div className="mb-3 flex items-center justify-between">
@@ -1882,7 +1805,7 @@ export default function JackYunMobileAppPage() {
       {/* Floating Apple-Style Frosted Pill Tab Bar */}
       <nav
         style={{ bottom: 'calc(14px + env(safe-area-inset-bottom, 0px))' }}
-        className="fixed left-1/2 z-40 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between rounded-[28px] bg-[#18181f]/88 px-2 py-2 shadow-[0_18px_50px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-3xl"
+        className="fixed left-1/2 z-40 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between rounded-[28px] min-[600px]:left-3 min-[600px]:top-5 min-[600px]:w-[76px] min-[600px]:translate-x-0 min-[600px]:flex-col min-[600px]:justify-start min-[600px]:gap-3 min-[900px]:w-[164px] bg-[#18181f]/88 px-2 py-2 shadow-[0_18px_50px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-3xl"
       >
         {(
           [
@@ -1899,7 +1822,8 @@ export default function JackYunMobileAppPage() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`flex flex-1 flex-col items-center gap-0.5 rounded-[20px] py-1.5 transition-all active:scale-90 ${
+              aria-current={active ? "page" : undefined}
+              className={`flex flex-1 min-h-[48px] flex-col items-center gap-0.5 rounded-[20px] py-1.5 min-[600px]:w-full min-[600px]:flex-none min-[900px]:flex-row min-[900px]:justify-start min-[900px]:gap-3 min-[900px]:px-4 transition-all active:scale-90 ${
                 active ? 'bg-white/12 text-white' : 'text-white/45'
               }`}
             >
@@ -1911,4 +1835,106 @@ export default function JackYunMobileAppPage() {
       </nav>
     </div>
   );
+}
+
+/** Existing PQ data model and repository; independent answers are committed before answers are shown. */
+function MobileQuestionPractice({active,notify}:{active:boolean;notify:(text:string)=>void}) {
+  const [bank,setBank]=useState<QuestionBankState>(emptyQuestionBank);
+  const [loaded,setLoaded]=useState(false), [error,setError]=useState('');
+  const [filter,setFilter]=useState<'due'|'all'|'weak'>('due');
+  const [subject,setSubject]=useState('ALL'),[search,setSearch]=useState('');
+  const [question,setQuestion]=useState<StudyQuestion|null>(null),[response,setResponse]=useState<QuestionResponse>(emptyResponse);
+  const [session,setSession]=useState(''),[submittedAt,setSubmittedAt]=useState('');
+  const [assessment,setAssessment]=useState<LearningStatus>('unclear'),[issue,setIssue]=useState(''),[score,setScore]=useState('');
+  const [saving,setSaving]=useState(false),[graded,setGraded]=useState(false);
+  const lock=useRef(false);
+  const readBank=useCallback(()=>{
+    try {
+      const raw=parseLocalValue(workspaceStorage.getItem(QUESTION_BANK_KEY));
+      setBank(raw==null ? emptyQuestionBank() : readQuestionBank(raw));setLoaded(true);setError('');
+    } catch (e) {setError(e instanceof Error?e.message:'题库读取失败');}
+  },[]);
+  useEffect(()=>{
+    if(!active)return;
+    let cancelled=false;let unsub=()=>{};
+    void captureRepositoryContext().then(()=>{
+      if(cancelled)return;
+      readBank();unsub=workspaceStorage.subscribe(QUESTION_BANK_KEY,readBank);
+    }).catch(()=>{if(!cancelled)setError('本机题库初始化失败，暂未加载数据。');});
+    return()=>{cancelled=true;unsub();};
+  },[active,readBank]);
+  const subjects=useMemo(()=>['ALL',...Array.from(new Set(bank.questions.map(q=>q.subjectName)))],[bank]);
+  const list=useMemo(()=>bank.questions.filter(q=>(subject==='ALL'||q.subjectName===subject)&&questionMatchesFilter(q,bank,filter,todayYmd())&&(!search.trim()||[q.prompt,q.unit,q.code,q.subjectName].some(v=>v?.toLowerCase().includes(search.toLowerCase().trim())))),[bank,subject,filter,search]);
+  const choose=(q:StudyQuestion)=>{
+    if(lock.current)return;
+    if(question && !response.submitted && (response.text.trim()||response.selectedChoices.length||response.paper) && !window.confirm('放弃当前尚未提交的作答？'))return;
+    setQuestion(structuredClone(q));setSession(mobileId('mobile-pq'));setResponse(emptyResponse());setSubmittedAt('');setAssessment('unclear');setIssue('');setScore('');setGraded(false);setError('');
+  };
+  const save=async(next:QuestionResponse,status:LearningStatus,at:string)=>{
+    if(!question||lock.current)return false;
+    lock.current=true;setSaving(true);setError('');
+    try {
+      const ctx=await captureRepositoryContext();
+      ctx.assertCurrent();
+      const raw=parseLocalValue(workspaceStorage.getItem(QUESTION_BANK_KEY));
+      const current=raw==null?emptyQuestionBank():readQuestionBank(raw);
+      const updated=recordQuestionAttempt(current,question.id,session,next,status,at,question);
+      const result=await persistLocalEdit(workspaceStorage,QUESTION_BANK_KEY,raw,updated,navigator.locks?async(name,work)=>navigator.locks.request(name,work):undefined);
+      ctx.assertCurrent();
+      setBank(readQuestionBank(result));
+      return true;
+    } catch(error){setError(error instanceof Error?error.message:'保存失败，请重试');return false;}
+    finally{lock.current=false;setSaving(false);}
+  };
+  const submit=async()=>{
+    if(!question||response.submitted)return;
+    if(!response.paper&&(question.type==='written'?!response.text.trim():!response.selectedChoices.length))return;
+    const next={...response,submitted:true};
+    const correct=checkQuestionAnswer(question,next);
+    const at=submittedAt||new Date().toISOString();
+    setSubmittedAt(at);
+    const status=correct===true?'stable':'unclear';
+    if(await save(next,status,at)){setResponse(next);setAssessment(status);setGraded(correct!==null);notify('首次独立作答已保存，现可核对答案');}
+  };
+  const grade=async(status:LearningStatus)=>{
+    if(!response.submitted||!submittedAt||graded)return;
+    const numeric=score.trim()?Number(score):undefined;
+    if(numeric!==undefined&&(!Number.isFinite(numeric)||numeric<0||(question?.maxScore!==undefined&&numeric>question.maxScore))){setError('得分必须为非负数且不超过满分');return;}
+    if(await save({...response,issue:issue.trim(),score:numeric},status,submittedAt)){setAssessment(status);setGraded(true);notify('掌握状态已保存；独立作答内容保持不变');}
+  };
+  if(!active)return null;
+  return <div className="space-y-4">
+    <p className="rounded-xl bg-white/5 p-3 text-xs leading-relaxed text-white/65">使用本设备已有 PQ 题库和原作答记录。跨端题库依赖原账号同步；此处尚不能保证局域网直接共享。不会自动新增练习。</p>
+    {error&&<p role="alert" className="rounded-xl bg-rose-500/15 p-3 text-sm text-rose-200">{error}</p>}
+    {question ? <article className="space-y-4 rounded-[26px] bg-[#16161b] p-5">
+      <div className="flex items-center gap-3"><button type="button" disabled={saving} className="min-h-11 rounded-xl bg-white/10 px-3 text-sm" onClick={()=>{if(!response.submitted&&(response.text.trim()||response.selectedChoices.length||response.paper)&&!window.confirm('返回会放弃尚未提交的作答，继续？'))return;setQuestion(null);}}>返回题库</button><span className="min-w-0 text-xs text-white/55">{question.subjectName} · {question.unit} {question.code||''}</span></div>
+      <DesktopMarkdownRenderer content={question.prompt}/>
+      {question.images?.filter(i=>i.placement==='prompt').map(i=><img key={i.id} src={i.url} alt={i.alt} className="max-h-96 w-full object-contain"/>)}
+      <fieldset disabled={response.submitted||saving} className="space-y-3">
+        {question.type==='written'?<textarea aria-label="独立作答" value={response.text} onChange={e=>setResponse(prev=>({...prev,text:e.target.value}))} placeholder="写出你的分析与答案…" rows={5} className="w-full rounded-xl bg-black/35 p-3 text-sm outline-none"/>:
+        question.choices.map((choice,index)=><label key={index} className="flex min-h-12 items-center gap-3 rounded-xl bg-white/5 p-3 text-sm"><input type={question.type==='multiple'?'checkbox':'radio'} name={session} checked={response.selectedChoices.includes(index)} onChange={()=>setResponse(prev=>({...prev,selectedChoices:question.type==='multiple'?(prev.selectedChoices.includes(index)?prev.selectedChoices.filter(i=>i!==index):[...prev.selectedChoices,index]):[index]}))}/><span className="min-w-0 flex-1"><DesktopMarkdownRenderer content={choice}/></span></label>)}
+        <label className="flex items-center gap-2 text-sm text-white/70"><input type="checkbox" checked={response.paper} onChange={e=>setResponse(prev=>({...prev,paper:e.target.checked}))}/> 已在纸上完成独立作答</label>
+      </fieldset>
+      {!response.submitted?<button type="button" disabled={saving||(!response.paper&&(question.type==='written'?!response.text.trim():!response.selectedChoices.length))} onClick={()=>void submit()} className="min-h-12 w-full rounded-xl bg-white font-semibold text-black disabled:opacity-40">{saving?'保存中…':'提交首次作答并核对'}</button>:
+      <div className="space-y-4 border-t border-white/10 pt-4">
+        <p className="text-sm text-emerald-300">首次独立作答已保存{checkQuestionAnswer(question,response)===true?' · 正确':checkQuestionAnswer(question,response)===false?' · 不正确':' · 待自主评价'}</p>
+        <div className="rounded-xl bg-black/30 p-4"><h3 className="mb-2 text-xs text-white/50">参考答案</h3>
+          {question.correctChoices.length>0&&<p className="mb-3 text-sm">{question.correctChoices.map(i=>String.fromCharCode(65+i)).join('、')}</p>}
+          <DesktopMarkdownRenderer content={question.answer || question.explanation || '暂无文字答案'}/>
+          {question.answer&&question.explanation&&<DesktopMarkdownRenderer content={question.explanation}/>}
+          {question.markingPoints.length>0&&<ul className="mt-3 list-disc space-y-2 pl-5 text-sm">{question.markingPoints.map((point,i)=><li key={i}><DesktopMarkdownRenderer content={point}/></li>)}</ul>}
+          {question.images?.filter(i=>i.placement==='answer').map(i=><img key={i.id} src={i.url} alt={i.alt} className="max-h-96 w-full object-contain"/>)}
+        </div>
+        {graded?<p className="rounded-xl bg-white/5 p-3 text-sm">已记录：{assessment==='stable'?'独立掌握':assessment==='partial'?'部分掌握':'需要复盘'}</p>:
+        <div className="space-y-3"><label className="block text-sm">第一处错误 / 卡点<textarea value={issue} onChange={e=>setIssue(e.target.value)} rows={2} className="mt-2 w-full rounded-xl bg-black/30 p-3" placeholder="概念、关系建立还是计算？"/></label><label className="flex items-center gap-3 text-sm">自评得分{question.maxScore!==undefined?` / ${question.maxScore}`:''}<input type="number" min="0" max={question.maxScore} value={score} onChange={e=>setScore(e.target.value)} className="w-24 rounded-xl bg-black/30 p-3"/></label>
+          <div className="grid grid-cols-3 gap-2">{([['unclear','需要复盘'],['partial','部分掌握'],['stable','独立掌握']] as const).map(([status,label])=><button key={status} type="button" disabled={saving} onClick={()=>void grade(status)} className="min-h-12 rounded-xl bg-white/10 px-2 text-sm disabled:opacity-40">{label}</button>)}</div></div>}
+      </div>}
+    </article>:<>
+      <div className="grid grid-cols-3 gap-2">{([['due','到期练习'],['weak','薄弱点'],['all','全部题目']] as const).map(([value,label])=><button key={value} type="button" onClick={()=>setFilter(value)} className={`min-h-11 rounded-xl px-2 text-sm ${filter===value?'bg-white text-black':'bg-[#16161b] text-white/70'}`}>{label}</button>)}</div>
+      <div className="flex flex-wrap gap-2"><select value={subject} onChange={e=>setSubject(e.target.value)} className="min-h-11 min-w-24 rounded-xl bg-[#16161b] px-3 text-sm">{subjects.map(s=><option key={s} value={s}>{s==='ALL'?'全部学科':s}</option>)}</select><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="题目或章节" className="min-h-11 flex-1 rounded-xl bg-[#16161b] px-3 text-sm"/></div>
+      <p className="text-xs text-white/50">{loaded?`${list.length} 道题`:'正在读取题库…'}</p>
+      {loaded&&list.length===0&&<div className="rounded-2xl bg-[#16161b] p-5 text-sm text-white/55">暂无符合条件的题目。可切换筛选，或在原题库导入已有作业。</div>}
+      <div className="grid gap-2 md:grid-cols-2">{list.map(q=><button key={q.id} type="button" onClick={()=>choose(q)} className="rounded-xl bg-[#16161b] p-4 text-left"><p className="text-xs text-white/50">{q.subjectName} · {q.unit} {q.code||''}</p><p className="mt-2 line-clamp-3 break-words text-sm">{q.prompt}</p></button>)}</div>
+    </>}
+  </div>;
 }

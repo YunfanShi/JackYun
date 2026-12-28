@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import DesktopDataTransfer from '@/components/desktop-data-transfer';
+import DesktopFocusDialStudio from '@/components/focus/desktop-focus-dial-studio';
 import { useLanguage } from '@/components/language-provider';
 import { summonDesktopIsland } from '@/lib/desktop-live-activities';
 import { jyProgress } from '@/components/ui/desktop-global-feedback';
@@ -593,6 +594,24 @@ export default function FocusCenterPage() {
           </div>
         </section>
       )}
+
+      {/* Interactive Rotary Focus Dial, Rolling Digits, N-Key Focus Jot & 5m Break Summary */}
+      <DesktopFocusDialStudio
+        isEn={isEn}
+        active={Boolean(status?.active)}
+        label={status?.label}
+        remainingSec={status?.remainingSec ?? null}
+        onStartFocus={async (mins, title, strict) => {
+          await postJson(
+            '/__desktop/v1/focus',
+            { action: 'start-manual', durationMinutes: mins, label: title, strict },
+            isEn ? `Focus started (${mins}m).` : `已开启 ${mins} 分钟深度专注。`,
+          );
+        }}
+        onStopFocus={async () => {
+          await postJson('/__desktop/v1/focus', { action: 'stop' }, isEn ? 'Focus session ended.' : '已结束本轮专注。');
+        }}
+      />
 
       {/* Real macOS System Monitor & Permission Status */}
       <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-4">
