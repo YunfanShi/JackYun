@@ -34,11 +34,47 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.6.0";
+export const DESKTOP_CURRENT_VERSION = "0.6.1";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-29";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.6.1",
+    "date": "2026-12-29",
+    "channel": "stable",
+    "user": {
+      "title": "修复 AI 工作台背景透底与顶部栏重叠问题",
+      "summary": "修复 /ai 全屏工作台容器因局部 --background 透明变量覆盖导致底层侧栏与顶部「右侧分屏」条透底重叠的视觉 Bug，并在全屏独立工作台（/ai、/music）自动隐藏底层多标签栏。",
+      "categories": [
+        "缺陷修复",
+        "AI 工作台"
+      ],
+      "highlights": [
+        {
+          "label": "彻底修复 AI 工作台透底重叠",
+          "detail": "为 [data-ai-workspace] 锁定不透明深空底色 #09090d，同时在 /ai 与 /music 全屏独立工作台自动隐藏外层多标签与右侧分屏条。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Hotfix v0.6.1: Fix AI Workspace Transparent Backdrop Bleed-Through",
+      "summary": "Enforces opaque #09090d backdrop on [data-ai-workspace] and hides outer DesktopWorkspaceTabs on full-bleed routes (/ai, /music).",
+      "categories": [
+        "Bugfix",
+        "UI/UX"
+      ],
+      "changes": {
+        "added": [],
+        "changed": [],
+        "fixed": [
+          "desktop-design-system.css: explicitly set opaque background-color: #09090d on [data-ai-workspace] so underlying portal sidebar and workspace tabs cannot bleed through.",
+          "desktop-workspace-tabs.tsx: suppress outer tab/split bar on standalone full-bleed routes (/ai, /music, /music-sync)."
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.6.0",
     "date": "2026-12-29",
@@ -97,7 +133,8 @@ export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
           "Fixed Android LAN ping prefix matching and modal back-button dismissal in MainActivity.kt."
         ]
       }
-    }
+    },
+    "breaking": false
   },
   {
     "version": "0.5.12",

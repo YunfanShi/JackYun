@@ -2,9 +2,19 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.0`
+- **Current Desktop Version**: `v0.6.1`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.1] - 2026-12-29
+
+### Hotfix v0.6.1: Fix AI Workspace Transparent Backdrop Bleed-Through
+
+Enforces opaque #09090d backdrop on [data-ai-workspace] and hides outer DesktopWorkspaceTabs on full-bleed routes (/ai, /music).
+
+#### Fixed
+- desktop-design-system.css: explicitly set opaque background-color: #09090d on [data-ai-workspace] so underlying portal sidebar and workspace tabs cannot bleed through.
+- desktop-workspace-tabs.tsx: suppress outer tab/split bar on standalone full-bleed routes (/ai, /music, /music-sync).
 
 ## [v0.6.0] - 2026-12-29
 

@@ -1292,6 +1292,7 @@ html[data-reduced-motion="true"] .jy-ai-fluid-c {
 }
 
 [data-ai-workspace] {
+  background-color: #09090d !important;
   --background: rgba(255, 255, 255, 0.045);
   --foreground: #f5f5f7;
   --muted-foreground: rgba(255, 255, 255, 0.58);

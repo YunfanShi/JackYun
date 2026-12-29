@@ -102,7 +102,8 @@ export default function DesktopWorkspaceTabs() {
     } catch {}
   };
 
-  if (isEmbedded) return null;
+  const isFullBleedRoute = pathname === '/ai' || pathname.startsWith('/ai/') || pathname === '/music' || pathname.startsWith('/music/') || pathname === '/music-sync';
+  if (isEmbedded || isFullBleedRoute) return null;
 
   const activeWorkspace = workspaceForPath(pathname);
 
