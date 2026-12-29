@@ -34,11 +34,53 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.6.1";
+export const DESKTOP_CURRENT_VERSION = "0.6.2";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-29";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.6.2",
+    "date": "2026-12-29",
+    "channel": "stable",
+    "user": {
+      "title": "AI 工作台原生融入主工作空间 + 顶部导航条极简合流",
+      "summary": "彻底移除 AI 工作台割裂的全屏劫持层与重复图标栏，改为原生嵌入 8 大工作空间画布（共享统一侧栏、顶栏、流体背景与深浅色主题）；同时将顶部多出来的两层路径/标签条合二为一，重做为单行无边框胶囊导航，界面更干净通透。",
+      "categories": [
+        "界面统一",
+        "AI 工作台"
+      ],
+      "highlights": [
+        {
+          "label": "AI 工作台原生融入 8 大工作空间",
+          "detail": "去掉重复的左侧独立图标栏与 fixed 全屏覆盖，直接共享主侧栏、顶栏和流体环境光，彻底杜绝与侧栏和灵动岛重叠。"
+        },
+        {
+          "label": "顶部导航条极简合并为单行无边框胶囊",
+          "detail": "移除厚重的双层横线栏，改为单行轻盈胶囊子导航 + 右侧「分屏」按钮，并在 AI 工作台默认隐藏外层多余导航条。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "v0.6.2: Native Portal-Integrated AI Workspace & Single-Row Floating Pill Navigation",
+      "summary": "Removes fixed full-screen takeover and duplicate icon rail from DesktopAiWorkspace so it integrates natively inside the portal shell; collapses double-row workspace tabs into a single borderless floating pill strip.",
+      "categories": [
+        "UI/UX",
+        "Workspace"
+      ],
+      "changes": {
+        "added": [],
+        "changed": [
+          "desktop-ai-workspace.tsx & desktop-design-system.css: render AI workspace natively inside <main data-portal-main> sharing portal sidebar, topbar, fluid backdrop, and active theme.",
+          "desktop-workspace-tabs.tsx: merge double-row sub-tabs and tab bar into one borderless floating pill strip and hide on /ai when split pane is closed."
+        ],
+        "fixed": [
+          "Eliminated visual clash between AI workspace overlay, main sidebar, topbar, and Dynamic Islands."
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.6.1",
     "date": "2026-12-29",

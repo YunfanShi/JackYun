@@ -1291,27 +1291,12 @@ html[data-reduced-motion="true"] .jy-ai-fluid-c {
   animation: none !important;
 }
 
-[data-ai-workspace] {
-  background-color: #09090d !important;
-  --background: rgba(255, 255, 255, 0.045);
-  --foreground: #f5f5f7;
-  --muted-foreground: rgba(255, 255, 255, 0.58);
-  --card: rgba(18, 20, 30, 0.62);
-  --card-border: rgba(255, 255, 255, 0.11);
-  color-scheme: dark;
-}
-
-[data-ai-workspace] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-[data-ai-workspace] textarea,
-[data-ai-workspace] select {
-  color-scheme: dark;
-}
-
+/* AI Workspace inherits the native Portal shell backdrop & theme seamlessly */
 [data-ai-workspace] .jy-glass-surface {
-  background: rgba(255, 255, 255, 0.048);
-  backdrop-filter: blur(40px) saturate(165%);
-  -webkit-backdrop-filter: blur(40px) saturate(165%);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: var(--card);
+  backdrop-filter: blur(36px) saturate(160%);
+  -webkit-backdrop-filter: blur(36px) saturate(160%);
+  border-color: var(--card-border);
 }
 
 [data-ai-workspace] .jy-glass-popover {

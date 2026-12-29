@@ -4062,7 +4062,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   return (
     <div
       data-ai-workspace=""
-      className="fixed inset-0 z-40 flex h-[100dvh] w-[100vw] overflow-hidden bg-[var(--background)] text-[var(--foreground)]"
+      className="relative -m-3 flex h-[calc(100dvh-3.75rem)] min-h-0 w-[calc(100%+1.5rem)] overflow-hidden text-[var(--foreground)] sm:-m-6 sm:w-[calc(100%+3rem)] lg:-m-8 lg:w-[calc(100%+4rem)]"
       style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif' }}
       onDragEnter={(e) => {
         e.preventDefault();
@@ -4082,26 +4082,6 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         void handleFilesSelected(e.dataTransfer.files);
       }}
     >
-      {/* Signature JackYunMusic Fluid Obsidian Ambient Mesh Backdrop */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div
-          className="jy-ai-fluid-a absolute -left-24 -top-24 h-[580px] w-[580px] rounded-full opacity-55 blur-[130px]"
-          style={{ backgroundColor: '#3730a3' }}
-        />
-        <div
-          className="jy-ai-fluid-b absolute -bottom-28 right-[-80px] h-[600px] w-[600px] rounded-full opacity-50 blur-[140px]"
-          style={{ backgroundColor: '#581c87' }}
-        />
-        <div
-          className="jy-ai-fluid-c absolute left-1/3 top-1/4 h-[460px] w-[460px] rounded-full opacity-35 blur-[135px]"
-          style={{ backgroundColor: '#0369a1' }}
-        />
-        <div
-          className="jy-ai-fluid-a absolute bottom-1/4 left-[14%] h-[360px] w-[360px] rounded-full opacity-25 blur-[125px]"
-          style={{ backgroundColor: '#9d174d', animationDelay: '-9s' }}
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-black/50" />
-      </div>
       {dragActive && (
         <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-black/55 backdrop-blur-md">
           <div className="jy-glass-modal rounded-3xl border-2 border-dashed border-sky-400/60 px-10 py-8 text-center">
@@ -4115,59 +4095,36 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           </div>
         </div>
       )}
-      {/* Floating Glass Slim Icon Rail (Music Studio Aesthetic) */}
-      <nav
-        aria-label="JackYun Navigation"
-        className="relative z-20 m-2.5 mr-0 hidden w-[52px] shrink-0 flex-col items-center justify-between rounded-[22px] bg-white/[0.045] py-3 backdrop-blur-2xl ring-1 ring-white/[0.09] sm:flex"
-      >
-        <div className="flex flex-col items-center gap-2">
-          <Link
-            href="/dashboard"
-            title={isEn ? 'Back to JackYun' : '返回 JackYun'}
-            className="grid h-9 w-9 place-items-center rounded-xl bg-white text-sm font-black tracking-tight text-black shadow-sm transition-transform hover:scale-105"
-          >
-            J
-          </Link>
-          <div className="my-1 h-px w-6 bg-white/10" />
-          {[
-            { href: '/dashboard', icon: 'home', label: isEn ? 'Home' : '主页' },
-            { href: '/schedule', icon: 'calendar_month', label: isEn ? 'Schedule & CUE' : '课表与错题' },
-            { href: '/notes', icon: 'description', label: isEn ? 'Notes Vault' : '本地笔记库' },
-            { href: '/focus', icon: 'shield', label: isEn ? 'Focus Shield' : '专注管控' },
-            { href: '/music', icon: 'music_note', label: isEn ? 'Music' : '音乐' },
-            { href: '/settings', icon: 'settings', label: isEn ? 'Settings' : '系统设置' },
-          ].map((navItem) => (
-            <Link
-              key={navItem.href}
-              href={navItem.href}
-              title={navItem.label}
-              className="grid h-9 w-9 place-items-center rounded-xl text-white/55 transition-colors hover:bg-white/10 hover:text-white"
-            >
-              <span className="material-icons-round text-[18px]">{navItem.icon}</span>
-            </Link>
-          ))}
-        </div>
-        <div className="flex flex-col items-center gap-2">
+
+      {/* Main Integrated AI Workbench Column (uses the native 8-workspace Portal Sidebar) */}
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Compact Borderless Top Bar */}
+      <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-2 px-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
-            title={isEn ? 'Open in dedicated macOS window' : '在独立原生窗口中打开 JackYun AI'}
-            onClick={openStandaloneAiWindow}
-            className="grid h-9 w-9 place-items-center rounded-xl text-[var(--muted-foreground)] transition-colors hover:bg-[var(--background)] hover:text-[var(--foreground)]"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? (isEn ? 'Hide chat list' : '收起对话列表') : (isEn ? 'Show chat list' : '展开对话列表')}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)] transition-colors hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
           >
-            <span className="material-icons-round text-[18px]">open_in_new</span>
+            <span className="material-icons-round text-[17px]">{sidebarOpen ? 'dock_to_right' : 'menu'}</span>
           </button>
           <button
             type="button"
-            title={isEn ? 'Connect Local AI (LM Studio / Ollama / MLX)' : '连接本地 AI（LM Studio / Ollama / MLX）'}
+            title={isEn ? 'Connect Local AI (LM Studio / Ollama / MLX)' : '本地 AI 服务（LM Studio / Ollama / MLX）'}
             onClick={() => {
               setLocalAiDrawerOpen((v) => !v);
               setProfileDrawerOpen(false);
             }}
-            className={`relative grid h-9 w-9 place-items-center rounded-xl transition-colors ${localAiDrawerOpen ? 'bg-emerald-500 text-zinc-950 shadow-sm' : 'text-white/55 hover:bg-white/[0.1] hover:text-white'}`}
+            className={`relative grid h-8 w-8 shrink-0 place-items-center rounded-full ring-1 transition-colors ${
+              localAiDrawerOpen
+                ? 'bg-emerald-500 text-zinc-950 ring-emerald-400/40'
+                : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
+            }`}
           >
-            <span className="material-icons-round text-[18px]">dns</span>
+            <span className="material-icons-round text-[16px]">dns</span>
             <span
-              className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-[#0c0d12] ${
+              className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
                 servers.some((s) => s.online) ? 'bg-emerald-400' : 'bg-zinc-500'
               }`}
             />
@@ -4179,25 +4136,21 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               setProfileDrawerOpen((v) => !v);
               setLocalAiDrawerOpen(false);
             }}
-            className={`grid h-9 w-9 place-items-center rounded-xl transition-colors ${profileDrawerOpen ? 'bg-white text-zinc-950 shadow-sm' : 'text-white/55 hover:bg-white/[0.1] hover:text-white'}`}
+            className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ring-1 transition-colors ${
+              profileDrawerOpen
+                ? 'bg-[var(--foreground)] text-[var(--background)] ring-transparent'
+                : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
+            }`}
           >
-            <span className="material-icons-round text-[18px]">key</span>
+            <span className="material-icons-round text-[16px]">key</span>
           </button>
-        </div>
-      </nav>
-
-      {/* Right Main Standalone Workbench Column */}
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Borderless Floating Glass Top Bar (Music Studio Style) */}
-      <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-3 px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
-            title={sidebarOpen ? (isEn ? 'Hide sidebar' : '收起侧边栏') : (isEn ? 'Show sidebar' : '展开侧边栏')}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/[0.07] text-white/75 backdrop-blur-xl ring-1 ring-white/10 transition-colors hover:bg-white/15 hover:text-white"
+            title={isEn ? 'Open in dedicated macOS window' : '在独立原生窗口中打开 JackYun AI'}
+            onClick={openStandaloneAiWindow}
+            className="hidden h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)] transition-colors hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)] sm:grid"
           >
-            <span className="material-icons-round text-[17px]">{sidebarOpen ? 'dock_to_right' : 'menu'}</span>
+            <span className="material-icons-round text-[15px]">open_in_new</span>
           </button>
 
           {/* Frosted Glass Model Switcher Pill */}

@@ -2,9 +2,22 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.1`
+- **Current Desktop Version**: `v0.6.2`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.2] - 2026-12-29
+
+### v0.6.2: Native Portal-Integrated AI Workspace & Single-Row Floating Pill Navigation
+
+Removes fixed full-screen takeover and duplicate icon rail from DesktopAiWorkspace so it integrates natively inside the portal shell; collapses double-row workspace tabs into a single borderless floating pill strip.
+
+#### Changed
+- desktop-ai-workspace.tsx & desktop-design-system.css: render AI workspace natively inside <main data-portal-main> sharing portal sidebar, topbar, fluid backdrop, and active theme.
+- desktop-workspace-tabs.tsx: merge double-row sub-tabs and tab bar into one borderless floating pill strip and hide on /ai when split pane is closed.
+
+#### Fixed
+- Eliminated visual clash between AI workspace overlay, main sidebar, topbar, and Dynamic Islands.
 
 ## [v0.6.1] - 2026-12-29
 
