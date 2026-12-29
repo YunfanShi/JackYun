@@ -4098,9 +4098,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
       {/* Main Integrated AI Workbench Column (uses the native 8-workspace Portal Sidebar) */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Compact Borderless Top Bar */}
+      {/* Compact Borderless Top Bar (DeepSeek Harness Minimalist Style) */}
       <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-2 px-3 sm:px-5">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
@@ -4108,49 +4108,6 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)] transition-colors hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
           >
             <span className="material-icons-round text-[17px]">{sidebarOpen ? 'dock_to_right' : 'menu'}</span>
-          </button>
-          <button
-            type="button"
-            title={isEn ? 'Connect Local AI (LM Studio / Ollama / MLX)' : '本地 AI 服务（LM Studio / Ollama / MLX）'}
-            onClick={() => {
-              setLocalAiDrawerOpen((v) => !v);
-              setProfileDrawerOpen(false);
-            }}
-            className={`relative grid h-8 w-8 shrink-0 place-items-center rounded-full ring-1 transition-colors ${
-              localAiDrawerOpen
-                ? 'bg-emerald-500 text-zinc-950 ring-emerald-400/40'
-                : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <span className="material-icons-round text-[16px]">dns</span>
-            <span
-              className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
-                servers.some((s) => s.online) ? 'bg-emerald-400' : 'bg-zinc-500'
-              }`}
-            />
-          </button>
-          <button
-            type="button"
-            title={isEn ? 'API Profiles' : 'API 档案管理'}
-            onClick={() => {
-              setProfileDrawerOpen((v) => !v);
-              setLocalAiDrawerOpen(false);
-            }}
-            className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ring-1 transition-colors ${
-              profileDrawerOpen
-                ? 'bg-[var(--foreground)] text-[var(--background)] ring-transparent'
-                : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
-            }`}
-          >
-            <span className="material-icons-round text-[16px]">key</span>
-          </button>
-          <button
-            type="button"
-            title={isEn ? 'Open in dedicated macOS window' : '在独立原生窗口中打开 JackYun AI'}
-            onClick={openStandaloneAiWindow}
-            className="hidden h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)] transition-colors hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)] sm:grid"
-          >
-            <span className="material-icons-round text-[15px]">open_in_new</span>
           </button>
 
           {/* Frosted Glass Model Switcher Pill */}
@@ -4373,15 +4330,130 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             <span className="hidden sm:inline">{isEn ? 'Canvas' : '画布'}</span>
           </button>
 
+          {/* Unified Harness Studio Hub (Progressive Disclosure: all 8 power modules in 1 clean popover) */}
+          <details className="group relative">
+            <summary className="inline-flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-full bg-[var(--foreground)]/[0.06] px-3 text-xs font-medium text-[var(--foreground)] ring-1 ring-[var(--card-border)] backdrop-blur-xl transition-all hover:bg-[var(--foreground)]/[0.12]">
+              <span className="material-icons-round text-[15px] text-[var(--brand)]">auto_awesome</span>
+              <span className="hidden sm:inline">{isEn ? 'Capabilities' : '能力中心'}</span>
+              <span className="rounded-full bg-[var(--foreground)]/[0.1] px-1.5 py-0.2 text-[10px] text-[var(--muted-foreground)]">
+                {harnessOverview?.tools?.length ?? 11}
+              </span>
+            </summary>
+            <div className="jy-glass-popover absolute right-0 top-full z-50 mt-2 w-72 space-y-2 rounded-2xl p-2.5">
+              <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                {isEn ? 'Education Agent Harness' : 'AI 能力中心 · 全部功能'}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {([
+                  ['flag', isEn ? 'Goals & Jobs' : '目标与后台任务', () => setGoalsPanelOpen(true)],
+                  ['hub', isEn ? `Tools (${harnessOverview?.tools?.length ?? 11})` : `MCP 工具 (${harnessOverview?.tools?.length ?? 11})`, () => setMcpHubOpen(true)],
+                  ['auto_stories', isEn ? `Knowledge (${ragDocsCount})` : `知识库 RAG (${ragDocsCount})`, () => setRagModalOpen(true)],
+                  ['sparkles', activePersona ? activePersona.name : (isEn ? 'Personas' : 'AI 角色'), () => setPersonaModalOpen(true)],
+                  ['psychology', isEn ? 'Memory' : '长期记忆库', () => setMemoryModalOpen(true)],
+                  ['compare', isEn ? 'Model Arena' : '多模型对比', () => setArenaModalOpen(true)],
+                  ['tune', isEn ? 'Custom Rules' : '自定义指令', () => setCustomInstructionsOpen(true)],
+                  ['library_books', isEn ? 'Study Context' : '学习资料库', () => setStudyPickerOpen(true)],
+                ] as const).map(([icon, label, run]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={(e) => {
+                      run();
+                      (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                    }}
+                    className="flex items-center gap-2 rounded-xl bg-[var(--foreground)]/[0.045] px-2.5 py-2 text-left text-[11.5px] font-medium text-[var(--foreground)] ring-1 ring-[var(--card-border)]/70 transition-colors hover:bg-[var(--foreground)]/[0.1]"
+                  >
+                    <span className="material-icons-round text-[15px] text-[var(--muted-foreground)]">{icon === 'sparkles' ? 'auto_fix_high' : icon}</span>
+                    <span className="truncate">{label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="h-px bg-[var(--card-border)]/70" />
+              <div className="grid grid-cols-2 gap-1 text-[11px]">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    setLocalAiDrawerOpen((v) => !v);
+                    setProfileDrawerOpen(false);
+                    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${servers.some((s) => s.online) ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
+                  <span>{isEn ? 'Local Models' : '本地模型服务'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    setProfileDrawerOpen((v) => !v);
+                    setLocalAiDrawerOpen(false);
+                    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+                >
+                  <span className="material-icons-round text-[14px]">key</span>
+                  <span>{isEn ? 'API Profiles' : 'API 密钥档案'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    void exportAllChatsJson();
+                    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+                >
+                  <span className="material-icons-round text-[14px]">cloud_download</span>
+                  <span>{isEn ? 'Export Chats' : '导出对话备份'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    importJsonRef.current?.click();
+                    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)]"
+                >
+                  <span className="material-icons-round text-[14px]">upload</span>
+                  <span>{isEn ? 'Import Chats' : '导入对话备份'}</span>
+                </button>
+              </div>
+            </div>
+          </details>
+
           {/* Clean More Menu Popover */}
           <details className="group relative">
             <summary
               aria-label={isEn ? 'More options' : '更多选项'}
-              className="grid h-8 w-8 cursor-pointer list-none place-items-center rounded-full bg-white/[0.06] text-white/70 ring-1 ring-white/[0.09] backdrop-blur-xl transition-all hover:bg-white/[0.12] hover:text-white"
+              className="grid h-8 w-8 cursor-pointer list-none place-items-center rounded-full bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)] backdrop-blur-xl transition-all hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
             >
               <span className="material-icons-round text-[19px]">more_horiz</span>
             </summary>
             <div className="jy-glass-popover absolute right-0 top-full z-50 mt-2 w-64 space-y-1 rounded-2xl p-2">
+              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                {isEn ? 'Thread Tools' : '对话工具'}
+              </div>
+              <div className="grid grid-cols-2 gap-1 px-1 pb-1">
+                {([
+                  ['manage_search', isEn ? 'Search' : '全文搜索', () => setHistorySearchOpen(true)],
+                  ['auto_awesome', isEn ? 'Templates' : '常用指令', () => setQuickOpen(true)],
+                  ['bookmarks', isEn ? 'Saved' : '收藏夹', () => setCollectionOpen(true)],
+                  ['view_list', isEn ? 'Outline' : '目录与复习', () => setThreadOpen(true)],
+                ] as const).map(([icon, label, run]) => (
+                  <button
+                    key={icon}
+                    type="button"
+                    onClick={(e) => {
+                      run();
+                      (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg bg-[var(--foreground)]/[0.04] px-2 py-1.5 text-[11px] text-[var(--foreground)] hover:bg-[var(--foreground)]/[0.1]"
+                  >
+                    <span className="material-icons-round text-[14px] text-[var(--muted-foreground)]">{icon}</span>
+                    <span className="truncate">{label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="my-1 h-px bg-[var(--card-border)]/70" />
               <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
                 {isEn ? 'Run Mode' : '运行模式'}
               </div>
@@ -5095,7 +5167,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               <button
                 type="button"
                 onClick={() => createNewChat()}
-                className="mb-3 flex h-9 w-full items-center justify-between rounded-full bg-white px-3.5 text-xs font-semibold text-black shadow-md transition-all hover:opacity-90 active:scale-[0.98]"
+                className="mb-3 flex h-9 w-full items-center justify-between rounded-xl bg-[var(--foreground)]/[0.09] px-3.5 text-xs font-semibold text-[var(--foreground)] ring-1 ring-[var(--card-border)] transition-all hover:bg-[var(--foreground)]/[0.15] active:scale-[0.98]"
               >
                 <span className="flex items-center gap-2">
                   <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className="shrink-0">
@@ -5104,68 +5176,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   </svg>
                   <span>{isEn ? 'New chat' : '新对话'}</span>
                 </span>
-                <span className="font-mono text-[10px] text-black/45">⌘⇧O</span>
+                <span className="font-mono text-[10px] text-[var(--muted-foreground)]">⌘⇧O</span>
               </button>
-
-              {/* Compact 2x2 Frosted Glass Feature Grid */}
-              <div className="mb-3 grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPersonaModalOpen(true)}
-                  className={`flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[11.5px] font-medium ring-1 transition-all ${
-                    activePersona
-                      ? 'bg-violet-500/20 text-violet-200 ring-violet-400/35'
-                      : 'bg-white/[0.05] text-white/75 ring-white/[0.07] hover:bg-white/[0.11] hover:text-white'
-                  }`}
-                >
-                  <span className="text-xs leading-none">{activePersona ? activePersona.avatar : '✨'}</span>
-                  <span className="truncate">{activePersona ? activePersona.name : (isEn ? 'GPTs' : '角色')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRagModalOpen(true)}
-                  className={`flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-[11.5px] font-medium ring-1 transition-all ${
-                    ragEnabled
-                      ? 'bg-emerald-500/20 text-emerald-200 ring-emerald-400/35'
-                      : 'bg-white/[0.05] text-white/75 ring-white/[0.07] hover:bg-white/[0.11] hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    <span className="material-icons-round text-[14px] opacity-80">auto_stories</span>
-                    <span className="truncate">{isEn ? 'Knowledge' : '知识库'}</span>
-                  </span>
-                  {ragDocsCount > 0 && <span className="text-[10px] text-white/45">{ragDocsCount}</span>}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGoalsPanelOpen(true)}
-                  className="flex items-center justify-between gap-1 rounded-xl bg-white/[0.05] px-2.5 py-2 text-[11.5px] font-medium text-white/75 ring-1 ring-white/[0.07] transition-all hover:bg-white/[0.11] hover:text-white"
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    <span className="material-icons-round text-[14px] opacity-80">flag</span>
-                    <span className="truncate">{isEn ? 'Goals & Jobs' : '目标与后台任务'}</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMcpHubOpen(true)}
-                  className="flex items-center justify-between gap-1 rounded-xl bg-white/[0.05] px-2.5 py-2 text-[11.5px] font-medium text-white/75 ring-1 ring-white/[0.07] transition-all hover:bg-white/[0.11] hover:text-white"
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    <span className="material-icons-round text-[14px] opacity-80">hub</span>
-                    <span className="truncate">{isEn ? 'Tools' : '工具'}</span>
-                  </span>
-                  <span className="text-[10px] text-white/45">{harnessOverview?.tools?.length ?? 11}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArenaModalOpen(true)}
-                  className="flex items-center gap-1.5 rounded-xl bg-white/[0.05] px-2.5 py-2 text-[11.5px] font-medium text-white/75 ring-1 ring-white/[0.07] transition-all hover:bg-white/[0.11] hover:text-white"
-                >
-                  <span className="material-icons-round text-[14px] opacity-80">compare</span>
-                  <span className="truncate">{isEn ? 'Arena' : '对比'}</span>
-                </button>
-              </div>
 
               <div className="mb-2 flex items-center gap-1.5">
                 <div className="relative flex-1">
@@ -5326,89 +5338,22 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 {sidebarConversationsNode}
               </div>
 
-              {/* Compact Bottom Utility Dock */}
-              <div className="mt-2 flex items-center justify-between gap-1 border-t border-white/[0.08] pt-2.5">
-                <button
-                  type="button"
-                  onClick={() => setCustomInstructionsOpen(true)}
-                  title={isEn ? 'Custom Instructions' : '全局自定义指令'}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
-                    customInstructions.enabled && (customInstructions.aboutYou || customInstructions.responseStyle || customInstructions.traits.length > 0)
-                      ? 'bg-indigo-500/20 text-indigo-300'
-                      : 'text-white/55 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <span className="material-icons-round text-[14px]">tune</span>
-                  <span>{isEn ? 'Custom' : '指令'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMemoryModalOpen(true)}
-                  title={isEn ? 'Long-term Memory' : '长期记忆库'}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
-                    !tempChatMode && memoryAutoInject && aiMemories.some((m) => m.enabled)
-                      ? 'bg-indigo-500/20 text-indigo-300'
-                      : 'text-white/55 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <span className="material-icons-round text-[14px]">psychology</span>
-                  <span>{isEn ? 'Memory' : '记忆'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStudyPickerOpen(true)}
-                  title={isEn ? 'Study Context (CUE / Notes)' : '学习资料库（CUE / 笔记）'}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white/55 transition-colors hover:bg-white/10 hover:text-white"
-                >
-                  <span className="material-icons-round text-[14px]">library_books</span>
-                  <span>{isEn ? 'Study' : '资料'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void exportAllChatsJson()}
-                  title={isEn ? 'Export Chat Backup (JSON)' : '导出全部会话 JSON 备份'}
-                  className="grid h-7 w-7 place-items-center rounded-full text-white/50 hover:bg-white/10 hover:text-white"
-                >
-                  <span className="material-icons-round text-[15px]">cloud_download</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => importJsonRef.current?.click()}
-                  title={isEn ? 'Import Chat Backup' : '导入 JSON 备份'}
-                  className="grid h-7 w-7 place-items-center rounded-full text-white/50 hover:bg-white/10 hover:text-white"
-                >
-                  <span className="material-icons-round text-[15px]">upload</span>
-                </button>
-                <input
-                  ref={importJsonRef}
-                  type="file"
-                  accept=".json"
-                  className="hidden"
-                  onChange={(e) => {
-                    void importAllChatsJson(e.target.files?.[0] || null);
-                    e.target.value = '';
-                  }}
-                />
-              </div>
+              <input
+                ref={importJsonRef}
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={(e) => {
+                  void importAllChatsJson(e.target.files?.[0] || null);
+                  e.target.value = '';
+                }}
+              />
               {chatBackupNotice && <div className="mt-1 text-center text-[10px] text-emerald-500">{chatBackupNotice}</div>}
             </div>
           </aside>
 
-          {/* Center Chat Thread (Clean Single-Header Layout) */}
+          {/* Center Chat Thread (DeepSeek-Clean Single-Header Layout) */}
           <section className="relative flex min-w-0 flex-1 flex-col">
-
-            <nav aria-label={isEn ? 'Chat tools' : '对话工具'} className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] px-3 py-1.5 text-[12px] text-[var(--muted-foreground)]">
-              {([
-                ['manage_search', isEn ? 'Search' : '搜索', () => setHistorySearchOpen(true)],
-                ['auto_awesome', isEn ? 'Templates' : '常用指令', () => setQuickOpen(true)],
-                ['bookmarks', (isEn ? 'Saved' : '收藏夹') + (collection.count ? ' · ' + collection.count : ''), () => setCollectionOpen(true)],
-                ...(active?.messages.length ? [['view_list', isEn ? 'Organize & review' : '目录与复习', () => setThreadOpen(true)] as const] : []),
-              ] as const).map(([icon, label, run]) => (
-                <button key={icon} type="button" onClick={run} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 transition hover:bg-[var(--foreground)]/[0.07] hover:text-[var(--foreground)]">
-                  <span className="material-icons-round text-[15px]">{icon}</span>{label}
-                </button>
-              ))}
-            </nav>
             {tempChatMode && (
               <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-[11px] text-amber-400">
                 <span className="flex items-center gap-1.5">
@@ -5584,7 +5529,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               className={`${
                 !active?.messages.length
                   ? 'relative flex-1 px-4 pt-1 sm:px-6'
-                  : 'shrink-0 px-4 pb-5 pt-2 sm:px-6'
+                  : 'shrink-0 px-4 pb-5 pt-2 sm:px-6 lg:pr-24'
               }`}
             >
               <div className="mx-auto max-w-[700px] space-y-2">

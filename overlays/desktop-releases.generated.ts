@@ -34,11 +34,55 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.6.2";
+export const DESKTOP_CURRENT_VERSION = "0.6.3";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-29";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.6.3",
+    "date": "2026-12-29",
+    "channel": "stable",
+    "user": {
+      "title": "DeepSeek Harness 极简风 AI 工作台重构：能力不减、视觉降噪 75%",
+      "summary": "参照 DeepSeek Harness 渐进式呈现理念全面重构 AI 工作台：顶栏收束为极简单行 + 统一「能力中心」胶囊（收纳目标/后台任务、MCP 工具、知识库 RAG、AI 角色、长期记忆、多模型对比、自定义指令与本地服务），左侧对话栏回归纯粹历史会话列表，去掉多余的二级工具条，并修复底部输入区与 LAN 按钮重叠。",
+      "categories": [
+        "AI 工作台",
+        "界面重构"
+      ],
+      "highlights": [
+        {
+          "label": "统一「能力中心」收纳 8 大 Harness 模块",
+          "detail": "零功能删减，将原本散落在侧栏和顶栏的 12+ 按钮全部归入顶栏右上角「能力中心」与「⋯」菜单，视觉清爽度大幅提升。"
+        },
+        {
+          "label": "纯粹对话历史侧栏 + 单行极简顶栏",
+          "detail": "去掉对话栏里的 5 个占空间功能卡片与底部 5 个图标按钮，去掉消息区上方冗余工具条，把 85% 空间还给对话内容与交互画布。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "v0.6.3: DeepSeek Harness Minimalist AI Workspace Redesign",
+      "summary": "Consolidates 12+ scattered sidebar and topbar buttons into a unified Capabilities Hub popover and More menu, restores a clean conversation-first sidebar, removes redundant chat toolbar row, and adds composer right clearance for the LAN pill.",
+      "categories": [
+        "AI Workspace",
+        "UI/UX"
+      ],
+      "changes": {
+        "added": [
+          "Unified Harness Capabilities Hub popover in AI Workspace top bar housing Goals & Jobs, MCP Tools, RAG Knowledge, Personas, Memory, Arena, Custom Rules, Study Context, Local Models, API Profiles, and Chat Backup."
+        ],
+        "changed": [
+          "Decluttered AI chat sidebar to New Chat + search/filter + spacious conversation history.",
+          "Moved Search, Templates, Saved, and Thread Outline into the compact More menu to eliminate the second header row."
+        ],
+        "fixed": [
+          "Added right clearance on the AI composer container so the floating LAN button no longer overlaps send/voice controls."
+        ]
+      }
+    },
+    "breaking": false
+  },
   {
     "version": "0.6.2",
     "date": "2026-12-29",

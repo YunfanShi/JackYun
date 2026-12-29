@@ -2,9 +2,25 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.2`
+- **Current Desktop Version**: `v0.6.3`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.3] - 2026-12-29
+
+### v0.6.3: DeepSeek Harness Minimalist AI Workspace Redesign
+
+Consolidates 12+ scattered sidebar and topbar buttons into a unified Capabilities Hub popover and More menu, restores a clean conversation-first sidebar, removes redundant chat toolbar row, and adds composer right clearance for the LAN pill.
+
+#### Added
+- Unified Harness Capabilities Hub popover in AI Workspace top bar housing Goals & Jobs, MCP Tools, RAG Knowledge, Personas, Memory, Arena, Custom Rules, Study Context, Local Models, API Profiles, and Chat Backup.
+
+#### Changed
+- Decluttered AI chat sidebar to New Chat + search/filter + spacious conversation history.
+- Moved Search, Templates, Saved, and Thread Outline into the compact More menu to eliminate the second header row.
+
+#### Fixed
+- Added right clearance on the AI composer container so the floating LAN button no longer overlaps send/voice controls.
 
 ## [v0.6.2] - 2026-12-29
 
