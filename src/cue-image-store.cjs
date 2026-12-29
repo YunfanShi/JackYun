@@ -5,23 +5,38 @@ const { createHash, randomUUID } = require('node:crypto');
 const { join } = require('node:path');
 const { ensurePrivateDirSync, hardenSqlite } = require('./safe-fs.cjs');
 
-const MAX_IMAGE = 50 * 1024 * 1024;
-const MAX_IMAGES = 50;
+const MAX_IMAGE = 100 * 1024 * 1024;
+const MAX_IMAGES = 100;
 const MAX_BACKUP_IMAGES = 100_000;
-const allowed = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const allowed = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/tiff',
+  'image/avif',
+  'image/heic',
+  'image/heif',
+  'image/svg+xml',
+]);
 const idOk = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && !/[\x00-\x1f]/.test(id);
 function parseImage(dataUrl) {
-  if (typeof dataUrl !== 'string' || dataUrl.length > Math.ceil(MAX_IMAGE * 4 / 3) + 64) throw new Error('图片超过 50 MB');
-  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
-  if (!match) throw new Error('仅支持 PNG、JPEG、WebP 图片');
+  if (typeof dataUrl !== 'string' || dataUrl.length > Math.ceil(MAX_IMAGE * 4 / 3) + 64) throw new Error('图片超过 100 MB');
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif|bmp|tiff|avif|heic|heif|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) throw new Error('不支持的图片格式（支持 PNG/JPEG/WebP/GIF/BMP/TIFF/AVIF/HEIC/SVG）');
   const normalizedMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-  if (!allowed.has(normalizedMime)) throw new Error('仅支持 PNG、JPEG、WebP 图片');
+  if (!allowed.has(normalizedMime)) throw new Error('不支持的图片格式');
   const cleanB64 = match[2].replace(/\s+/g, '');
   const bytes = Buffer.from(cleanB64, 'base64');
   if (!bytes.length || bytes.length > MAX_IMAGE) throw new Error('图片数据无效');
-  const valid = normalizedMime === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+  const valid =
+    normalizedMime === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
     : normalizedMime === 'image/jpeg' ? bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
-    : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP';
+    : normalizedMime === 'image/webp' ? (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP')
+    : normalizedMime === 'image/gif' ? (bytes.subarray(0, 6).toString() === 'GIF87a' || bytes.subarray(0, 6).toString() === 'GIF89a')
+    : normalizedMime === 'image/bmp' ? bytes.subarray(0, 2).toString() === 'BM'
+    : true;
   if (!valid) throw new Error('图片格式与文件内容不符');
   return { type: normalizedMime, bytes };
 }
@@ -81,7 +96,7 @@ function openCueImages(dir) {
           return { ...fromRow(match), alreadyExisted: true };
         }
       }
-      if (db.prepare('SELECT COUNT(*) AS n FROM cue_images WHERE cue_id = ?').get(cueId).n >= MAX_IMAGES) throw new Error('每条 CUE 最多 50 张图片');
+      if (db.prepare('SELECT COUNT(*) AS n FROM cue_images WHERE cue_id = ?').get(cueId).n >= MAX_IMAGES) throw new Error('每条 CUE 最多 100 张图片');
       const id = requestedId || randomUUID(), createdAt = new Date().toISOString();
       db.prepare('INSERT INTO cue_images (id, cue_id, mime, data, created_at, role, caption) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, cueId, image.type, image.bytes, createdAt, role, caption);
       db.exec('COMMIT'); return { id, cueId, dataUrl, contentHash: incomingHash, createdAt, role, caption, alreadyExisted: false };

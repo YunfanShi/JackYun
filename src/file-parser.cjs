@@ -13,8 +13,8 @@ try { mammoth = require('mammoth'); } catch {}
 let XLSX = null;
 try { XLSX = require('xlsx'); } catch {}
 
-const MAX_UPLOAD_BYTES = 16 * 1024 * 1024; // 16 MiB raw binary upload limit
-const DEFAULT_MAX_CHARS = 24_000;
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB raw binary upload limit
+const DEFAULT_MAX_CHARS = 64_000;
 
 /**
  * Pure Node.js PKZIP entry reader (supports Stored method 0 & Deflate method 8)
@@ -276,7 +276,7 @@ function parseUploadedFile({ filename = 'document.txt', mimeType = '', base64Con
     return { ok: false, filename: safeName, error: '文件为空（0 字节）' };
   }
   if (buffer.length > MAX_UPLOAD_BYTES) {
-    return { ok: false, filename: safeName, error: `文件超过 16 MB 解析上限（当前 ${(buffer.length / (1024 * 1024)).toFixed(1)} MB）` };
+    return { ok: false, filename: safeName, error: `文件超过 100 MB 解析上限（当前 ${(buffer.length / (1024 * 1024)).toFixed(1)} MB）` };
   }
 
   let extracted = '';
@@ -302,11 +302,38 @@ function parseUploadedFile({ filename = 'document.txt', mimeType = '', base64Con
       const res = extractPptxText(buffer);
       extracted = res.text;
       pages = res.pages;
-    } else if (ext === '.xlsx' || mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-      kind = 'xlsx';
+    } else if (ext === '.xlsx' || ext === '.xls' || mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || mimeType === 'application/vnd.ms-excel') {
+      kind = ext.slice(1) || 'xlsx';
       const res = extractXlsxText(buffer);
       extracted = res.text;
       pages = res.pages;
+    } else if (ext === '.ipynb') {
+      kind = 'ipynb';
+      const nb = JSON.parse(buffer.toString('utf8'));
+      const cells = Array.isArray(nb?.cells) ? nb.cells : [];
+      extracted = cells
+        .map((c, idx) => {
+          const src = Array.isArray(c?.source) ? c.source.join('') : String(c?.source || '');
+          const cellType = String(c?.cell_type || 'code');
+          return `[Cell ${idx + 1} · ${cellType}]\n${src.trim()}`;
+        })
+        .filter(Boolean)
+        .join('\n\n');
+      pages = Math.max(1, cells.length);
+    } else if (ext === '.odt' || ext === '.ods' || ext === '.odp') {
+      kind = ext.slice(1);
+      const entries = readZipEntries(buffer);
+      const xmlBuf = entries.get('content.xml');
+      if (!xmlBuf) throw new Error(`无效的 ${ext.toUpperCase()} 文档`);
+      extracted = stripHtmlTags(xmlBuf.toString('utf8'));
+    } else if (ext === '.epub') {
+      kind = 'epub';
+      const entries = readZipEntries(buffer);
+      const htmlEntries = Array.from(entries.entries())
+        .filter(([name]) => /\.(xhtml|html|htm)$/i.test(name))
+        .sort(([a], [b]) => a.localeCompare(b));
+      extracted = htmlEntries.map(([, buf]) => stripHtmlTags(buf.toString('utf8'))).filter(Boolean).join('\n\n');
+      pages = Math.max(1, htmlEntries.length);
     } else if (ext === '.rtf' || ext === '.doc') {
       kind = ext.slice(1);
       const txt = extractViaMacTextutil(buffer, ext);
@@ -359,14 +386,14 @@ function sendJson(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-function readJsonBody(request, maxBytes = 24 * 1024 * 1024) {
+function readJsonBody(request, maxBytes = 160 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     request.on('data', (c) => {
       total += c.length;
       if (total > maxBytes) {
-        reject(new Error('上传文件超过 24 MB 传输上限'));
+        reject(new Error('上传文件超过 160 MB 传输上限'));
         request.destroy();
         return;
       }
@@ -396,7 +423,7 @@ async function parseUploadedFileAsync({ filename = 'document.txt', mimeType = ''
     return { ok: false, filename: safeName, error: '文件为空（0 字节）' };
   }
   if (buffer.length > MAX_UPLOAD_BYTES) {
-    return { ok: false, filename: safeName, error: `文件超过 16 MB 解析上限（当前 ${(buffer.length / (1024 * 1024)).toFixed(1)} MB）` };
+    return { ok: false, filename: safeName, error: `文件超过 100 MB 解析上限（当前 ${(buffer.length / (1024 * 1024)).toFixed(1)} MB）` };
   }
   if (ext === '.pdf' || mimeType === 'application/pdf') {
     try {

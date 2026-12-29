@@ -13,8 +13,8 @@ export type CueImageRow = {
   caption?: string;
 };
 
-const MAX_IMAGES = 50;
-const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
+const MAX_IMAGES = 100;
+const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
 const ALLOWED_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
 const ALLOWED_EXT = /\.(png|jpe?g|webp)$/i;
 
@@ -142,7 +142,7 @@ export default function DesktopCueImages({
           throw new Error(isEn ? `Unsupported format: ${file.name} (PNG/JPEG/WebP only)` : `不支持的格式：${file.name}（仅支持 PNG、JPEG、WebP）`);
         }
         if (file.size > MAX_IMAGE_BYTES) {
-          throw new Error(isEn ? `${file.name} exceeds 50 MB limit` : `${file.name} 超过单张 50 MB 上限`);
+          throw new Error(isEn ? `${file.name} exceeds 100 MB limit` : `${file.name} 超过单张 100 MB 上限`);
         }
         const dataUrl = await readFile(file);
         await call({ action: 'add', cueId, dataUrl, role: defaultUploadRole });
@@ -276,7 +276,7 @@ export default function DesktopCueImages({
               <input
                 type="file"
                 className="hidden"
-                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                accept="image/*,.png,.jpg,.jpeg,.webp,.heic,.heif,.gif,.bmp,.tiff,.tif,.avif,.svg"
                 multiple
                 disabled={busy}
                 onChange={(event) => {

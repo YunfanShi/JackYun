@@ -19,7 +19,7 @@ let xlsxMod = null;
 try { xlsxMod = require('xlsx'); } catch {}
 
 const DB_FILENAME = 'kb.sqlite';
-const MAX_UPLOAD_BYTES = 12 * 1024 * 1024; // 12 MiB
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 const CHUNK_SIZE = 800;
 const CHUNK_OVERLAP = 120;
 
@@ -623,8 +623,8 @@ function readJsonBody(request) {
     let total = 0;
     request.on('data', (chunk) => {
       total += chunk.length;
-      if (total > 18 * 1024 * 1024) {
-        reject(new Error('请求体过大（超过 18 MB）'));
+      if (total > 160 * 1024 * 1024) {
+        reject(new Error('请求体过大（超过 160 MB）'));
         request.destroy();
         return;
       }

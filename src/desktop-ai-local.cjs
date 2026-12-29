@@ -7,7 +7,14 @@ const http = require('node:http');
 const https = require('node:https');
 const { execFile, spawn, spawnSync } = require('node:child_process');
 
-const KEYCHAIN_SERVICE = 'com.jackyun.desktop.ai-profile';
+const { getActiveReleaseChannel } = require('./release-channel.cjs');
+
+function getKeychainService() {
+  const ch = getActiveReleaseChannel();
+  return ch.id === 'stable'
+    ? 'com.jackyun.desktop.ai-profile'
+    : `com.jackyun.desktop.${ch.id}.ai-profile`;
+}
 
 function maskApiKey(key) {
   const raw = String(key || '').trim();
@@ -23,7 +30,7 @@ function canUseMacKeychain() {
 function saveKeychainSecret(account, secret) {
   if (!canUseMacKeychain() || !account || !secret) return false;
   try {
-    const res = spawnSync('/usr/bin/security', ['add-generic-password', '-U', '-s', KEYCHAIN_SERVICE, '-a', account, '-w', secret], {
+    const res = spawnSync('/usr/bin/security', ['add-generic-password', '-U', '-s', getKeychainService(), '-a', account, '-w', secret], {
       encoding: 'utf8',
       timeout: 3000,
     });
@@ -36,7 +43,7 @@ function saveKeychainSecret(account, secret) {
 function readKeychainSecret(account) {
   if (!canUseMacKeychain() || !account) return '';
   try {
-    const res = spawnSync('/usr/bin/security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account, '-w'], {
+    const res = spawnSync('/usr/bin/security', ['find-generic-password', '-s', getKeychainService(), '-a', account, '-w'], {
       encoding: 'utf8',
       timeout: 3000,
     });
@@ -49,7 +56,7 @@ function readKeychainSecret(account) {
 function deleteKeychainSecret(account) {
   if (!canUseMacKeychain() || !account) return;
   try {
-    spawnSync('/usr/bin/security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account], {
+    spawnSync('/usr/bin/security', ['delete-generic-password', '-s', getKeychainService(), '-a', account], {
       encoding: 'utf8',
       timeout: 3000,
     });
@@ -144,11 +151,17 @@ function normalizeThinkingEffort(effort, enableThinking) {
   return enableThinking === true ? 'medium' : 'off';
 }
 
-function deepSeekOptions(endpoint, effort) {
-  if (endpoint.hostname !== 'api.deepseek.com') return {};
+function isDeepSeekEndpoint(endpoint) {
+  return Boolean(endpoint && /(?:^|\.)deepseek\.com$/i.test(endpoint.hostname || ''));
+}
+
+function deepSeekOptions(endpoint, effort, modelName = '') {
+  if (!isDeepSeekEndpoint(endpoint)) return {};
+  const isReasonerModel = /reasoner/i.test(String(modelName || ''));
+  const enabled = isReasonerModel || effort !== 'off';
   return {
-    thinking: { type: effort === 'off' ? 'disabled' : 'enabled' },
-    ...(effort === 'off' ? {} : { reasoning_effort: effort }),
+    thinking: { type: enabled ? 'enabled' : 'disabled' },
+    ...(enabled && !isReasonerModel && effort !== 'off' ? { reasoning_effort: effort } : {}),
   };
 }
 
@@ -258,7 +271,7 @@ function parseLocalModelSpec(modelStr) {
   return { port, protocol, modelId };
 }
 
-function readJsonBody(request, maxBytes = 24 * 1024 * 1024) {
+function readJsonBody(request, maxBytes = 160 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -1026,11 +1039,13 @@ function streamCloudProfileChat({ profile, messages, temperature, maxTokens, ena
     const allowThink = effort !== 'off';
     const wireMessages = applyThinkingControl(messages, modelName, allowThink);
     const supportsEffortParam = /(?:^|\/)(?:o[134]|gpt-5|codex)/i.test(modelName);
+    const dsOpts = deepSeekOptions(endpointUrl, effort, modelName);
+    const omitTemp = Boolean(dsOpts.thinking?.type === 'enabled');
     const payload = {
       model: modelName,
       messages: wireMessages,
-      temperature,
-      ...deepSeekOptions(endpointUrl, effort),
+      ...(omitTemp ? {} : { temperature }),
+      ...dsOpts,
       ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { max_tokens: Math.min(32768, Math.round(maxTokens)) } : {}),
       ...(isQwenThinkingModel(modelName) ? { enable_thinking: allowThink } : {}),
       ...(supportsEffortParam && allowThink ? { reasoning_effort: effort } : {}),
@@ -1293,11 +1308,13 @@ function chatCloudProfile({ profile, messages, tools = [], temperature = 0.7, ma
     const wireMessages = applyThinkingControl(messages, modelName, allowThink);
     const supportsEffortParam = /(?:^|\/)(?:o[134]|gpt-5|codex)/i.test(modelName);
     const validTools = Array.isArray(tools) && tools.length > 0 ? tools : null;
+    const dsOpts = deepSeekOptions(endpointUrl, effort, modelName);
+    const omitTemp = Boolean(dsOpts.thinking?.type === 'enabled');
     const payload = {
       model: modelName,
       messages: wireMessages,
-      temperature,
-      ...deepSeekOptions(endpointUrl, effort),
+      ...(omitTemp ? {} : { temperature }),
+      ...dsOpts,
       ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { max_tokens: Math.min(32768, Math.round(maxTokens)) } : {}),
       ...(isQwenThinkingModel(modelName) ? { enable_thinking: allowThink } : {}),
       ...(supportsEffortParam && allowThink ? { reasoning_effort: effort } : {}),

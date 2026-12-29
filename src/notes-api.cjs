@@ -139,8 +139,8 @@ function readJsonBody(request) {
     let total = 0;
     request.on('data', (chunk) => {
       total += chunk.length;
-      if (total > 5 * 1024 * 1024) {
-        reject(new Error('笔记内容超过 5 MB 限制'));
+      if (total > 50 * 1024 * 1024) {
+        reject(new Error('笔记内容超过 50 MB 限制'));
         request.destroy();
         return;
       }

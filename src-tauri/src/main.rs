@@ -18,17 +18,48 @@ use tauri::{
 };
 
 const PORT: u16 = 45817;
-const FALLBACK_PORT_END: u16 = 45835;
+const FALLBACK_PORT_END: u16 = 45845;
 const DESKTOP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CRASH_RESTARTS: usize = 3;
 
 static ACTIVE_PORT: AtomicU16 = AtomicU16::new(PORT);
+static ACTIVE_LAN_PORT: AtomicU16 = AtomicU16::new(45820);
 static ISLAND_GHOST_MODE: AtomicBool = AtomicBool::new(false);
 static ISLAND_EXPANDED: AtomicBool = AtomicBool::new(false);
 
 fn active_port() -> u16 {
     ACTIVE_PORT.load(Ordering::SeqCst)
+}
+
+fn resolve_channel_spec(identifier: &str) -> (&'static str, u16, u16, u16, &'static str) {
+    if let Ok(env_ch) = std::env::var("JACKYUN_CHANNEL") {
+        let lower = env_ch.trim().to_ascii_lowercase();
+        if lower == "dev" {
+            return ("dev", 45827, 45829, 45830, "JackYun Dev");
+        }
+        if lower == "beta" {
+            return ("beta", 45822, 45824, 45825, "JackYun Beta");
+        }
+    }
+    let id = identifier.to_ascii_lowercase();
+    if id.ends_with(".dev") {
+        ("dev", 45827, 45829, 45830, "JackYun Dev")
+    } else if id.ends_with(".beta") {
+        ("beta", 45822, 45824, 45825, "JackYun Beta")
+    } else {
+        ("stable", 45817, 45819, 45820, "JackYun Desktop")
+    }
+}
+
+fn active_channel_name(data_dir: &Path) -> &'static str {
+    if let Ok(env_ch) = std::env::var("JACKYUN_CHANNEL") {
+        let lower = env_ch.trim().to_ascii_lowercase();
+        if lower == "dev" { return "dev"; }
+        if lower == "beta" { return "beta"; }
+    }
+    let s = data_dir.to_string_lossy().to_ascii_lowercase();
+    if s.ends_with(".dev") { "dev" } else if s.ends_with(".beta") { "beta" } else { "stable" }
 }
 
 #[cfg(target_os = "macos")]
@@ -1043,6 +1074,8 @@ fn spawn_and_wait(
         .env("NODE_ENV", "production")
         .env("JACKYUN_DESKTOP", "1")
         .env("JACKYUN_DESKTOP_VERSION", DESKTOP_VERSION)
+        .env("JACKYUN_CHANNEL", active_channel_name(data_dir))
+        .env("JACKYUN_LAN_PORT", ACTIVE_LAN_PORT.load(Ordering::SeqCst).to_string())
         .env("JACKYUN_DESKTOP_SECRET", secret)
         .env("JACKYUN_DESKTOP_DATA_DIR", data_dir)
         .env("JACKYUN_PORTAL_SOURCE", &launch.source)
@@ -1187,7 +1220,7 @@ fn show_diagnostic_window(app: &tauri::App, title: &str, detail: &str, data_dir:
 }
 
 #[cfg(target_os = "macos")]
-fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path) {
+fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path, expected_app_name: &str) {
     let port_spec = format!("TCP:{port}");
     let output = Command::new("/usr/sbin/lsof")
         .args(["-nP", "-i", &port_spec, "-sTCP:LISTEN", "-t"])
@@ -1202,6 +1235,7 @@ fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path) {
         .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
         .collect();
     let my_pid = std::process::id().to_string();
+    let data_dir_str = data_dir.to_string_lossy().to_string();
     let mut signaled = Vec::new();
     for pid in pids {
         if pid == my_pid {
@@ -1212,8 +1246,16 @@ fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path) {
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default();
-        if cmdline.contains("desktop-guard.cjs") || cmdline.contains("JackYun Desktop") || cmdline.contains("jackyun-desktop") {
-            log_line(data_dir, "WARN", &format!("Reclaiming stale JackYun process (pid {pid}) on port {port}"));
+        // Strict channel isolation: only reclaim stale processes belonging to THIS channel's bundle or data_dir
+        let belongs_to_other_channel =
+            (expected_app_name != "JackYun Dev" && (cmdline.contains("JackYun Dev") || cmdline.contains("top.jackyun.desktop.dev"))) ||
+            (expected_app_name != "JackYun Beta" && (cmdline.contains("JackYun Beta") || cmdline.contains("top.jackyun.desktop.beta"))) ||
+            (expected_app_name != "JackYun Desktop" && cmdline.contains("JackYun Desktop.app"));
+        if belongs_to_other_channel {
+            continue;
+        }
+        if cmdline.contains(&data_dir_str) || cmdline.contains(expected_app_name) {
+            log_line(data_dir, "WARN", &format!("Reclaiming stale {expected_app_name} process (pid {pid}) on port {port}"));
             let _ = Command::new("/bin/kill").args(["-TERM", &pid]).output();
             signaled.push(pid);
         }
@@ -1241,7 +1283,7 @@ fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path) {
     }
 }
 
-fn ensure_port_available(address: &str, port: u16, data_dir: &Path) -> bool {
+fn ensure_port_available(address: &str, port: u16, data_dir: &Path, expected_app_name: &str) -> bool {
     if TcpListener::bind(address).is_ok() {
         return true;
     }
@@ -1254,25 +1296,25 @@ fn ensure_port_available(address: &str, port: u16, data_dir: &Path) -> bool {
         }
     }
     #[cfg(target_os = "macos")]
-    reclaim_stale_jackyun_port(port, data_dir);
+    reclaim_stale_jackyun_port(port, data_dir, expected_app_name);
     TcpListener::bind(address).is_ok()
 }
 
-fn pick_available_port(data_dir: &Path) -> Option<u16> {
-    // 1. Prefer canonical port 45817 (grace wait + reclaim stale JackYun process if needed)
-    let primary_addr = format!("127.0.0.1:{PORT}");
-    if ensure_port_available(&primary_addr, PORT, data_dir) {
-        return Some(PORT);
+fn pick_available_port(data_dir: &Path, preferred_port: u16, fallback_end: u16, expected_app_name: &str) -> Option<u16> {
+    // 1. Prefer canonical channel port (45817 Stable / 45822 Beta / 45827 Dev)
+    let primary_addr = format!("127.0.0.1:{preferred_port}");
+    if ensure_port_available(&primary_addr, preferred_port, data_dir, expected_app_name) {
+        return Some(preferred_port);
     }
 
-    // 2. Fallback scan across 45818..=45835
-    for candidate in (PORT + 1)..=FALLBACK_PORT_END {
+    // 2. Strictly disjoint per-channel fallback scan (Stable 45817..=45819, Beta 45822..=45824, Dev 45827..=45829)
+    for candidate in (preferred_port + 1)..=fallback_end {
         let addr = format!("127.0.0.1:{candidate}");
         if TcpListener::bind(&addr).is_ok() {
             log_line(
                 data_dir,
                 "WARN",
-                &format!("Primary port {PORT} is busy; automatically switched to fallback port {candidate}"),
+                &format!("Primary port {preferred_port} is busy; automatically switched to channel fallback port {candidate}"),
             );
             return Some(candidate);
         }
@@ -1303,12 +1345,14 @@ fn main() {
         .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
             fs::create_dir_all(&data_dir)?;
-            log_line(&data_dir, "INFO", &format!("JackYun Desktop v{DESKTOP_VERSION} starting"));
+            let (channel_name, preferred_port, fallback_end, lan_port, app_name) = resolve_channel_spec(&app.config().identifier);
+            ACTIVE_LAN_PORT.store(lan_port, Ordering::SeqCst);
+            log_line(&data_dir, "INFO", &format!("{app_name} v{DESKTOP_VERSION} [{channel_name}] starting (ports={preferred_port}..={fallback_end}, lan={lan_port})"));
 
-            let chosen_port = match pick_available_port(&data_dir) {
+            let chosen_port = match pick_available_port(&data_dir, preferred_port, fallback_end, app_name) {
                 Some(p) => p,
                 None => {
-                    let err = format!("本地端口 {PORT} 及全部备用端口均无法绑定，无法启动 JackYun 本地服务。");
+                    let err = format!("本地端口 {preferred_port} 及全部备用端口均无法绑定，无法启动 JackYun 本地服务。");
                     log_line(&data_dir, "ERROR", &err);
                     show_diagnostic_window(app, "启动受阻：本地端口不可用", &err, &data_dir)?;
                     return Ok(());

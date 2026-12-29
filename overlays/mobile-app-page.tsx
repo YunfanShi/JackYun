@@ -49,6 +49,12 @@ interface MobileCourse {
   color?: string;
 }
 
+type MobilePlanMode='quick'|'feynman'|'weak'|'exam';
+interface MobileCueAnalytics {
+  overview:{due:number;supported:number;weak:number};
+  repair:{weekCount:number};
+  plan:{subject:string;mode:MobilePlanMode;budget:number;selectedIds:string[];selectedCount:number;estimatedMinutes:number;remaining:number;forecast:{low:number;high:number};calibratedCount:number;nearestExam:{title:string;days:number}|null};
+}
 interface MobileCue {
   id: string;
   subjectName?: string;
@@ -148,6 +154,8 @@ async function sqlPost<T = unknown>(payload: Record<string, unknown>, timeoutMs 
 
 export default function JackYunMobileAppPage() {
   const router = useRouter();
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => { setHydrated(true); }, []);
   const [tab, setTab] = useState<MobileTab>('today');
   const [toast, setToast] = useState<string>('');
   const [hasDocumentStudio, setHasDocumentStudio] = useState(false);
@@ -210,6 +218,30 @@ export default function JackYunMobileAppPage() {
   const [cueRevealed, setCueRevealed] = useState<boolean>(false);
   const [cueReviewedCount, setCueReviewedCount] = useState<number>(0);
   const [cueRatingBusy, setCueRatingBusy] = useState<boolean>(false);
+  const [cueSkipped, setCueSkipped] = useState<string[]>([]);
+  const [cueAnalyticsOpen,setCueAnalyticsOpen]=useState(false);
+  const [cueAnalytics,setCueAnalytics]=useState<MobileCueAnalytics|null>(null);
+  const [cuePlanMode,setCuePlanMode]=useState<MobilePlanMode>('feynman');
+  const [cuePlanBudget,setCuePlanBudget]=useState(15);
+  const [cuePlanIds,setCuePlanIds]=useState<string[]|null>(null);
+  const [cuePlanLoading,setCuePlanLoading]=useState(false);
+  const [cuePlanError,setCuePlanError]=useState('');
+  useEffect(()=>{
+    if(tab!=='cue'||studySection!=='cue'||!online||!cueAnalyticsOpen)return;
+    let cancelled=false;
+    setCuePlanLoading(true);setCuePlanError('');
+    void sqlPost<MobileCueAnalytics>({action:'cue-learning-analytics',mode:cuePlanMode,budget:cuePlanBudget,subject:cueSubjectFilter==='ALL'?'':cueSubjectFilter}).then(result=>{
+      if(cancelled)return;
+      if(!result?.plan)throw new Error('Mac 尚未返回学习计划');
+      setCueAnalytics(result);
+    }).catch(()=>{if(!cancelled)setCuePlanError('学习分析未同步，请检查 Mac 版本或连接。');}).finally(()=>{if(!cancelled)setCuePlanLoading(false);});
+    return()=>{cancelled=true;};
+  },[tab,studySection,online,cueAnalyticsOpen,cuePlanMode,cuePlanBudget,cueSubjectFilter,cueReviewedCount,cueSkipped.length]);
+
+  const skipStorageKey = 'jy:mobile-quick-skip:' + todayYmd();
+  useEffect(() => {
+    try { const ids = JSON.parse(localStorage.getItem(skipStorageKey) || '[]'); if (Array.isArray(ids)) setCueSkipped(ids.filter(id => typeof id === 'string')); } catch {}
+  }, [skipStorageKey]);
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const albumRef = useRef<HTMLInputElement | null>(null);
   const [captureBusy, setCaptureBusy] = useState<boolean>(false);
@@ -628,10 +660,12 @@ export default function JackYunMobileAppPage() {
   const cueSubjects = useMemo(() => ['ALL',...Array.from(new Set(scopedCues.map(c=>c.subjectName).filter((v):v is string=>Boolean(v))))], [scopedCues]);
   const filteredCues = useMemo(() => {
     if (handoffCue) return [handoffCue];
-    const bySubj = cueSubjectFilter === 'ALL' ? scopedCues : scopedCues.filter(c=>c.subjectName===cueSubjectFilter);
+    const available = scopedCues.filter(c => !cueSkipped.includes(c.id) && (cueScope !== 'due' || !cuePlanIds || cuePlanIds.includes(c.id)));
+    if(cuePlanIds && cueScope === 'due') available.sort((a,b)=>cuePlanIds.indexOf(a.id)-cuePlanIds.indexOf(b.id));
+    const bySubj = cueSubjectFilter === 'ALL' ? available : available.filter(c=>c.subjectName===cueSubjectFilter);
     const q=cueSearch.trim().toLowerCase();
     return q ? bySubj.filter(c=>[c.prompt,c.answer,c.unit,c.subjectName].some(v=>v?.toLowerCase().includes(q))) : bySubj;
-  }, [scopedCues,cueSubjectFilter,cueSearch,handoffCue]);
+  }, [scopedCues,cueSubjectFilter,cueSearch,handoffCue,cueSkipped,cueScope,cuePlanIds]);
   const cueRow = filteredCues[cueIndex] || filteredCues[0] || null;
   const activeCue = cueDetail?.id === cueRow?.id ? cueDetail : cueRow;
   activeCueIdRef.current = cueRow?.id || '';
@@ -668,6 +702,26 @@ export default function JackYunMobileAppPage() {
   const askAiAboutCue = (cue: MobileCue) => {
     const prompt = `请检查我对这条知识点的独立回忆，判断问题是概念、适用条件还是表达。先给一个最小必要提示，不提供完整答案；我明确要求时再完整讲解。不要新增练习题。\n\n科目：${cue.subjectName || '未分类'}${cue.unit ? ` · ${cue.unit}` : ''}\n知识卡：${cue.prompt}\n我的回忆：${cueRecall.trim() || '尚未填写'}${cueRevealed && cue.answer ? `\n参考答案：${cue.answer}` : ''}`;
     setTab('ai');setMobileAiPrompt({text:prompt,key:Date.now()});
+  };
+
+  const changeCueSkip = async (id: string, skip: boolean) => {
+    if (cueRatingBusy || !online) return;
+    setCueRatingBusy(true);
+    try {
+      const result = await sqlPost<MobileCue>({ action: 'cue-update', id, patch: { reviewSkippedOn: skip ? todayYmd() : null } });
+      if (!result || result.id !== id) throw new Error('Mac 未确认知识卡更新');
+      const ids = skip ? Array.from(new Set([...cueSkipped, id])) : cueSkipped.filter(value => value !== id);
+      setCueSkipped(ids);
+      try { localStorage.setItem(skipStorageKey, JSON.stringify(ids)); } catch {}
+      setHandoffCue(null); setCueIndex(0); setCueDetail(null); setCueRevealed(false); setCueRecall('');
+      if (skip) {
+        if (dueCues.some(c => c.id === id)) setDueTotal(total => total === null ? null : Math.max(0, total - 1));
+        setDueCues(prev => prev.filter(c => c.id !== id));
+      }
+      showNotice(skip ? '已暂缓今日复习，不计评分' : '已恢复今日待复习');
+      await loadTodayData();
+    } catch (e) { showNotice(e instanceof Error ? e.message : 'Mac 暂未确认操作'); }
+    finally { setCueRatingBusy(false); }
   };
 
   const rateActiveCue = async (rating: 1 | 2 | 3 | 4) => {
@@ -761,7 +815,7 @@ export default function JackYunMobileAppPage() {
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
       }}
-      data-jy-mobile-workbench className="relative min-h-[100dvh] overflow-x-hidden pb-[calc(102px_+_env(safe-area-inset-bottom,0px))] min-[600px]:pb-6 bg-[#09090d] text-[#f5f5f7] antialiased selection:bg-blue-500/30"
+      data-jy-mobile-workbench data-jy-mobile-ready={hydrated ? "ready" : "pending"} className="relative min-h-[100dvh] overflow-x-hidden pb-[calc(102px_+_env(safe-area-inset-bottom,0px))] min-[600px]:pb-6 bg-[#10111a] text-[#f5f5f7] antialiased selection:bg-blue-500/30"
     >
       {/* Unified JackYun Obsidian Glass Fluid Mesh Backdrop (Zero-Blur GPU Radial Gradients for 60/120fps) */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -866,17 +920,17 @@ export default function JackYunMobileAppPage() {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-[500px] px-4 pt-4 min-[600px]:max-w-[820px] min-[600px]:pl-[100px] min-[600px]:pr-6 min-[900px]:max-w-[1180px] min-[900px]:pl-[200px]">
+      <main className="relative mx-auto max-w-[560px] px-4 pt-4 min-[600px]:ml-[96px] min-[600px]:mr-0 min-[600px]:max-w-none min-[600px]:px-6 min-[600px]:pt-6 min-[900px]:ml-[184px] min-[900px]:px-8 min-[1440px]:px-12">
         {/* Apple iOS Large Title Header */}
-        <header className="mb-5 flex items-end justify-between">
+        <header className="mb-5 flex items-center justify-between gap-3 border-b border-white/[.08] pb-4 min-[600px]:pb-5">
           <div>
-            <div className="text-[12px] font-medium text-white/45">{todayFriendlyDate()}</div>
+            <div className="text-[12px] font-medium text-white/45">{hydrated ? todayFriendlyDate() : "JackYun"}</div>
             <h1 className="mt-0.5 text-[30px] font-bold leading-tight tracking-[-0.03em] text-white">
               {tab === 'today' && '今天'}
-              {tab === 'cue' && '错题'}
+              {tab === 'cue' && '学习'}
               {tab === 'ai' && 'AI 助手'}
               {tab === 'focus' && '专注'}
-              {tab === 'more' && '我的'}
+              {tab === 'more' && '工作台'}
             </h1>
           </div>
           <div className="mb-1 flex items-center gap-1.5">
@@ -1144,11 +1198,23 @@ export default function JackYunMobileAppPage() {
         {tab === 'cue' && studySection==='cue' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex gap-2">{(['due','library'] as const).map(scope=><button key={scope} type="button" disabled={cueRatingBusy} onClick={()=>{setCueScope(scope);setCueSubjectFilter('ALL');setCueSearch('');setCueIndex(0);setHandoffCue(null);setCueRevealed(false);}} className={`min-h-11 rounded-xl px-3 text-sm ${cueScope===scope?'bg-blue-500/20 text-blue-200':'bg-white/5 text-white/65'}`}>{scope==='due'?'到期复习':'全部知识卡'}</button>)}</div>
+              <div className="flex gap-2">{(['due','library'] as const).map(scope=><button key={scope} type="button" disabled={cueRatingBusy} onClick={()=>{setCueScope(scope);setCuePlanIds(null);setCueSubjectFilter('ALL');setCueSearch('');setCueIndex(0);setHandoffCue(null);setCueRevealed(false);}} className={`min-h-11 rounded-xl px-3 text-sm ${cueScope===scope?'bg-blue-500/20 text-blue-200':'bg-white/5 text-white/65'}`}>{scope==='due'?'到期复习':'全部知识卡'}</button>)}</div>
               <button type="button" disabled={cueLoading&&cueScope==='due'||libraryBusy&&cueScope==='library'} onClick={()=>cueScope==='due'?void loadTodayData(true):void loadLibrary()} className="min-h-11 rounded-xl px-3 text-sm text-blue-300">刷新</button>
             </div>
             {(cueScope==='due'?cueError:libraryError) && <p role="status" className="rounded-xl bg-amber-500/10 p-3 text-xs text-amber-300">{cueScope==='due'?cueError:libraryError}</p>}
             <p className="px-1 text-xs text-white/50">本轮已复习 {cueReviewedCount} 张 · 知识点和通用方法在 CUE，完整计算与作答练习在 PQ。</p>
+            <details open={cueAnalyticsOpen} onToggle={e=>setCueAnalyticsOpen(e.currentTarget.open)} className="rounded-2xl border border-white/10 bg-[#16161b] p-4">
+              <summary className="cursor-pointer text-sm font-semibold">学习分析与时间计划</summary>
+              {cueAnalyticsOpen && <div className="mt-3 space-y-3">
+                {cueAnalytics && <div className="grid grid-cols-3 gap-2 text-center text-xs text-white/60"><div className="rounded-xl bg-white/5 p-2"><strong className="block text-xl text-white">{cueAnalytics.overview.supported}</strong>独立/A-B</div><div className="rounded-xl bg-white/5 p-2"><strong className="block text-xl text-amber-300">{cueAnalytics.overview.weak}</strong>薄弱</div><div className="rounded-xl bg-white/5 p-2"><strong className="block text-xl text-emerald-300">{cueAnalytics.repair.weekCount}</strong>本周修复</div></div>}
+                <div className="grid grid-cols-2 gap-2">
+                  <select aria-label="学习模式" value={cuePlanMode} onChange={e=>{setCuePlanMode(e.target.value as MobilePlanMode);setCuePlanIds(null);}} className="min-h-11 rounded-xl bg-black/30 px-2 text-xs text-white"><option value="quick">快速回忆</option><option value="feynman">深度费曼</option><option value="weak">薄弱点专项</option><option value="exam">考前冲刺</option></select>
+                  <select aria-label="时间预算" value={cuePlanBudget} onChange={e=>{setCuePlanBudget(Number(e.target.value));setCuePlanIds(null);}} className="min-h-11 rounded-xl bg-black/30 px-2 text-xs text-white">{[15,30,60].map(n=><option key={n} value={n}>{n} 分钟</option>)}</select>
+                </div>
+                {!online?<p className="text-xs text-amber-300">连接 Mac 后刷新学习计划。</p>:cuePlanLoading?<p className="text-xs text-white/60">Mac 正在计算计划…</p>:cuePlanError?<p className="text-xs text-amber-300">{cuePlanError}</p>:cueAnalytics&&!cuePlanIds&&<div className="space-y-2"><p className="text-sm font-semibold">建议 {cueAnalytics.plan.selectedCount} 张 · 约 {cueAnalytics.plan.estimatedMinutes} 分钟</p><p className="text-xs text-white/60">当前模式全量估计 {cueAnalytics.plan.forecast.low}–{cueAnalytics.plan.forecast.high} 分钟，{cueAnalytics.plan.calibratedCount} 张有实测依据；其余 {cueAnalytics.plan.remaining} 张保留原到期日。{cueAnalytics.plan.nearestExam?' 近期考试：'+cueAnalytics.plan.nearestExam.title:''}</p><button type="button" disabled={!online||cueRatingBusy||cueAnalytics.plan.selectedCount===0} onClick={()=>{const ids=cueAnalytics.plan.selectedIds;if(ids.some(id=>!dueCues.some(c=>c.id===id))){showNotice('计划卡片未全部加载，请刷新后再试');return;}setCueScope('due');setCueSearch('');setCueIndex(0);setHandoffCue(null);setCueRevealed(false);setCuePlanIds(ids);}} className="min-h-11 w-full rounded-xl bg-white text-sm font-semibold text-black disabled:opacity-40">复习本次计划</button></div>}
+                {cuePlanIds&&<div className="flex items-center justify-between gap-2 text-xs text-white/70"><span>本次计划剩余 {dueCues.filter(c=>cuePlanIds.includes(c.id)&&!cueSkipped.includes(c.id)).length} 张</span><button onClick={()=>{setCuePlanIds(null);setCueIndex(0);}} type="button" className="min-h-11 rounded-lg bg-white/10 px-3">完整队列</button></div>}
+              </div>}
+            </details>
             {/* Search & Filter */}
             <div className="flex items-center gap-2 rounded-[16px] bg-[#16161b] px-3.5 py-2">
               <span className="material-icons-round text-[18px] text-white/40">search</span>
@@ -1184,6 +1250,7 @@ export default function JackYunMobileAppPage() {
                   type="button"
                   onClick={() => {
                     setCueSubjectFilter(subj);
+                    setCuePlanIds(null);
                     setCueIndex(0);
                     setCueRevealed(false);
                   }}
@@ -1196,6 +1263,10 @@ export default function JackYunMobileAppPage() {
               ))}
             </div>
 
+            {cueSkipped.length > 0 && <div className="flex items-center justify-between gap-2 rounded-2xl bg-amber-500/10 px-4 py-2 text-sm text-amber-200">
+              <span>今日暂缓 {cueSkipped.length} 张 · 不计评分</span>
+              <button type="button" disabled={cueRatingBusy || !online} onClick={() => void changeCueSkip(cueSkipped[cueSkipped.length - 1], false)} className="min-h-11 rounded-xl bg-white/10 px-3 disabled:opacity-40">恢复最近一张</button>
+            </div>}
             {handoffCue && <div className="flex items-center justify-between gap-3 rounded-xl bg-blue-500/15 p-3 text-sm text-blue-100">
               <span>来自学习接力的知识卡</span>
               <button type="button" onClick={()=>{setHandoffCue(null);setCueRevealed(false);setCueIndex(0);}} className="min-h-11 rounded-lg bg-white/10 px-3">返回到期复习</button>
@@ -1230,6 +1301,7 @@ export default function JackYunMobileAppPage() {
 
                 <button type="button" disabled={!online} onClick={()=>void sendCueHandoff(activeCue)}
                   className="mb-3 min-h-11 rounded-xl bg-white/10 px-3 text-sm text-white/80 disabled:opacity-40">发送到 Mac 接力</button>
+                {cueRevealed && <button type="button" disabled={cueRatingBusy || !online} onClick={() => void changeCueSkip(activeCue.id, true)} className="ml-2 mb-3 min-h-11 rounded-xl bg-white/10 px-3 text-sm text-white/80 disabled:opacity-40">今日暂缓</button>}
                 {readCueImage(activeCue).map(url=><img key={url} src={url} alt="知识卡题面配图" loading="lazy" className="mb-4 max-h-80 w-full rounded-[18px] bg-black/40 object-contain"/>)}
                 <div className="min-h-[100px] text-[17px] font-medium leading-[1.65] text-white"><DesktopMarkdownRenderer content={activeCue.prompt}/></div>
                 {cueDetailLoading && <p className="mt-3 text-sm text-white/50">正在加载完整卡片…</p>}
@@ -1238,18 +1310,8 @@ export default function JackYunMobileAppPage() {
                   <div className="mt-5 space-y-3">
                     <label className="block text-sm text-white/60">先独立回忆（可口述或写下关键词）<textarea value={cueRecall} onChange={event=>setCueRecall(event.target.value)} placeholder="我记得的是…" rows={3} className="mt-2 w-full rounded-xl bg-black/30 p-3 text-white outline-none" /></label>
                     <div className="flex items-center gap-2">
-                    {filteredCues.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCueRevealed(false);
-                          setCueIndex((i) => (i + 1) % filteredCues.length);
-                        }}
-                        className="rounded-[18px] bg-white/10 px-4 py-4 text-[14px] font-medium text-white/80 active:scale-95"
-                      >
-                        跳过
-                      </button>
-                    )}
+                    <button type="button" disabled={cueRatingBusy || !online} onClick={() => void changeCueSkip(activeCue.id, true)}
+                      className="rounded-[18px] bg-white/10 px-4 py-4 text-[14px] font-medium text-white/80 active:scale-95 disabled:opacity-40">今日暂缓</button>
                     <button
                       type="button"
                       disabled={!cueDetail||cueDetailLoading||Boolean(cueDetailError)}
@@ -1318,7 +1380,7 @@ export default function JackYunMobileAppPage() {
                 <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400">
                   <span className="material-icons-round text-3xl">done_all</span>
                 </div>
-                <div className="text-[18px] font-bold">{cueLoading&&cueScope==='due'||libraryBusy&&cueScope==='library'?'正在同步知识卡…':cueSearch||cueSubjectFilter!=='ALL'?'没有符合筛选的知识卡':(cueScope==='due'?cueError:libraryError)?'无法确认剩余数量':cueScope==='due'&&dueTotal===0?'今日到期知识卡已完成':'暂无已加载的知识卡'}</div>
+                <div className="text-[18px] font-bold">{cueLoading&&cueScope==='due'||libraryBusy&&cueScope==='library'?'正在同步知识卡…':cuePlanIds&&cueScope==='due'?'本计划已处理 · 可返回完整队列':cueSearch||cueSubjectFilter!=='ALL'?'没有符合筛选的知识卡':(cueScope==='due'?cueError:libraryError)?'无法确认剩余数量':cueScope==='due'&&dueTotal===0?(cueSkipped.length?'今日剩余卡已处理 · 暂缓不计完成':'今日到期知识卡已完成'):'暂无已加载的知识卡'}</div>
                 <p className="mt-1.5 text-[13px] text-white/50">本轮共复习 {cueReviewedCount} 张卡片</p>
                 <button
                   type="button"
@@ -1805,15 +1867,15 @@ export default function JackYunMobileAppPage() {
       {/* Floating Apple-Style Frosted Pill Tab Bar */}
       <nav
         style={{ bottom: 'calc(14px + env(safe-area-inset-bottom, 0px))' }}
-        className="fixed left-1/2 z-40 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between rounded-[28px] min-[600px]:left-3 min-[600px]:top-5 min-[600px]:w-[76px] min-[600px]:translate-x-0 min-[600px]:flex-col min-[600px]:justify-start min-[600px]:gap-3 min-[900px]:w-[164px] bg-[#18181f]/88 px-2 py-2 shadow-[0_18px_50px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-3xl"
+        className="fixed left-1/2 z-40 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between rounded-[28px] min-[600px]:left-3 min-[600px]:top-5 min-[600px]:w-[76px] min-[600px]:translate-x-0 min-[600px]:flex-col min-[600px]:justify-start min-[600px]:gap-3 min-[900px]:w-[164px] border border-[#454762]/65 bg-[#202238]/95 px-2 py-2 shadow-[0_12px_40px_rgba(0,0,0,0.35)] backdrop-blur-xl"
       >
         {(
           [
             { id: 'today', icon: 'today', label: '今天' },
-            { id: 'cue', icon: 'style', label: '错题' },
+            { id: 'cue', icon: 'style', label: '学习' },
             { id: 'ai', icon: 'auto_awesome', label: 'AI' },
             { id: 'focus', icon: 'timer', label: '专注' },
-            { id: 'more', icon: 'person', label: '我的' },
+            { id: 'more', icon: 'dashboard', label: '工作台' },
           ] as Array<{ id: MobileTab; icon: string; label: string }>
         ).map((item) => {
           const active = tab === item.id;
@@ -1824,11 +1886,11 @@ export default function JackYunMobileAppPage() {
               onClick={() => setTab(item.id)}
               aria-current={active ? "page" : undefined}
               className={`flex flex-1 min-h-[48px] flex-col items-center gap-0.5 rounded-[20px] py-1.5 min-[600px]:w-full min-[600px]:flex-none min-[900px]:flex-row min-[900px]:justify-start min-[900px]:gap-3 min-[900px]:px-4 transition-all active:scale-90 ${
-                active ? 'bg-white/12 text-white' : 'text-white/45'
+                active ? 'bg-[#7c8bff]/20 text-[#d6ddff]' : 'text-[#9da6bf]'
               }`}
             >
               <span className="material-icons-round text-[21px]">{item.icon}</span>
-              <span className="text-[10px] font-medium">{item.label}</span>
+              <span className="text-[10px] font-medium min-[900px]:text-[13px]">{item.label}</span>
             </button>
           );
         })}

@@ -80,6 +80,57 @@ class PluginContext {
   }
 }
 
+function validateToolArgs(parameters, rawArgs) {
+  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...rawArgs } : {};
+  if (!parameters || typeof parameters !== 'object') return { ok: true, args };
+  const required = Array.isArray(parameters.required) ? parameters.required : [];
+  const props = parameters.properties && typeof parameters.properties === 'object' ? parameters.properties : {};
+  const errors = [];
+
+  for (const reqKey of required) {
+    const val = args[reqKey];
+    if (val === undefined || val === null || (typeof val === 'string' && val.trim() === '')) {
+      errors.push(`缺少必填参数「${reqKey}」`);
+    }
+  }
+
+  for (const [key, schema] of Object.entries(props)) {
+    if (!(key in args) || args[key] === undefined || args[key] === null) continue;
+    let val = args[key];
+    if (schema.type === 'number' || schema.type === 'integer') {
+      if (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val))) {
+        val = Number(val);
+        args[key] = val;
+      }
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        errors.push(`参数「${key}」应为数字`);
+        continue;
+      }
+    } else if (schema.type === 'boolean') {
+      if (val === 'true') { val = true; args[key] = true; }
+      else if (val === 'false') { val = false; args[key] = false; }
+      if (typeof val !== 'boolean') {
+        errors.push(`参数「${key}」应为布尔值`);
+        continue;
+      }
+    } else if (schema.type === 'string' && typeof val !== 'string') {
+      errors.push(`参数「${key}」应为字符串`);
+      continue;
+    } else if (schema.type === 'array' && !Array.isArray(val)) {
+      errors.push(`参数「${key}」应为数组`);
+      continue;
+    } else if (schema.type === 'object' && (typeof val !== 'object' || Array.isArray(val))) {
+      errors.push(`参数「${key}」应为对象`);
+      continue;
+    }
+    if (Array.isArray(schema.enum) && !schema.enum.includes(val)) {
+      errors.push(`参数「${key}」的值「${String(val)}」不在允许范围 [${schema.enum.join(', ')}] 内`);
+    }
+  }
+
+  return errors.length > 0 ? { ok: false, error: `工具参数校验失败：${errors.join('；')}`, args } : { ok: true, args };
+}
+
 class CordisKernel {
   constructor() {
     this.services = new Map();
@@ -176,12 +227,24 @@ class CordisKernel {
   async executeTool(name, args = {}, context = {}) {
     const tool = this.tools.get(name);
     if (!tool) throw new Error(`未找到已注册的工具：${name}`);
+    const validation = validateToolArgs(tool.parameters, args);
+    if (!validation.ok) {
+      this.emit('tool:validation_failed', { name, error: validation.error });
+      throw new Error(validation.error);
+    }
     const started = Date.now();
-    const result = await tool.execute(args || {}, context);
+    const result = await tool.execute(validation.args, context);
     const durationMs = Date.now() - started;
+    if (typeof tool.validateResult === 'function') {
+      const outCheck = tool.validateResult(result);
+      if (outCheck !== true && typeof outCheck === 'string' && outCheck) {
+        this.emit('tool:output_invalid', { name, error: outCheck });
+        throw new Error(`工具输出校验失败：${outCheck}`);
+      }
+    }
     this.emit('tool:executed', { name, durationMs });
     return { tool: name, owner: tool.owner, durationMs, result };
   }
 }
 
-module.exports = { CordisKernel, PluginContext };
+module.exports = { CordisKernel, PluginContext, validateToolArgs };

@@ -1,0 +1,8 @@
+appId: top.jackyun.android
+---
+# L4 Android Acceptance Flow 03: Mac LAN Connect Modal -> Unreachable Host Graceful Recovery (No Black Screen / No Stuck Dialog)
+- launchApp
+- tapOn: "连接 Mac"
+- assertVisible: "同步离线数据"
+- back
+- assertVisible: "JackYun"

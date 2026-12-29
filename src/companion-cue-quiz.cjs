@@ -77,6 +77,8 @@ function loadPersistedState() {
         active: Boolean(m.active),
         sessionMode: m.sessionMode === 'ai-batch' ? 'ai-batch' : 'single',
         aiStyle: sanitizeAiStyle(m.aiStyle),
+        learningMode: require('./cue-learning-analytics.cjs').modeKey(m.learningMode),
+        learningPlan:sanitizeLearningPlan(m.learningPlan),
         aiInputMode: m.aiInputMode === 'silent' ? 'silent' : 'voice',
         batchNumber: Number.isInteger(m.batchNumber) && m.batchNumber >= 0 ? m.batchNumber : 0,
         cueId: typeof m.cueId === 'string' ? m.cueId.slice(0, 200) : '',
@@ -143,20 +145,48 @@ function sanitizeBatchItems(raw) {
         ...(typeof item.answer === 'string' && item.answer.trim() ? { answer: item.answer.trim().slice(0, 1200) } : {}),
         ...(typeof item.subtitle === 'string' && item.subtitle.trim() ? { subtitle: item.subtitle.trim().slice(0, 280) } : {}),
         ...(markingPoints.length ? { markingPoints } : {}),
-        ...(hitPoints.length ? { hitPoints } : {}),
-        ...(missedPoints.length ? { missedPoints } : {}),
+        ...(require('./cue-point-recall.cjs').normalizePointRecall(item.pointRecall,markingPoints.length) ? {pointRecall:require('./cue-point-recall.cjs').normalizePointRecall(item.pointRecall,markingPoints.length)} : {}),
+        ...(Array.isArray(item.hitPoints) ? { hitPoints } : {}),
+        ...(Array.isArray(item.missedPoints) ? { missedPoints } : {}),
         ...(item.isRetry ? { isRetry: true } : {}),
-        ...(ratedGrade ? { ratedGrade } : {}),
+        ...(item.skipped === true ? { skipped: true } : ratedGrade ? { ratedGrade } : {}),
       };
     })
     .filter(Boolean);
 }
 
+// The Mac database is the authoritative source for daily deferrals.
+function cueDb() {
+  const { openLearningDb } = require('./learning-db.cjs');
+  return openLearningDb(process.env.JACKYUN_DESKTOP_DATA_DIR || process.env.JACKYUN_DATA_DIR || path.join(os.homedir(), 'Library', 'Application Support', 'JackYun Desktop'));
+}
+function reconcileSkipped(items) {
+  if (!items?.length) return items;
+  const { localDateKey } = require('./learning-db.cjs');
+  const today = localDateKey();
+  try {
+    const db = cueDb();
+    return items.map(item => {
+      const cue = db.getCue(item.cueId);
+      if (!cue) return item;
+      if (cue.reviewSkippedOn === today) return { ...item, skipped: true, ratedGrade: undefined };
+      return { ...item, skipped: false };
+    });
+  } catch { return items; }
+}
+function sanitizeLearningPlan(input) {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.ids)) return undefined;
+  const { modeKey,budgetValue }=require('./cue-learning-analytics.cjs');
+  const ids=Array.from(new Set(input.ids.filter(id=>typeof id==='string'&&id.length<=200))).slice(0,120);
+  return {mode:modeKey(input.mode),budget:budgetValue(input.budget),subject:String(input.subject||'').slice(0,120),unit:String(input.unit||'').slice(0,120),ids,servedIds:(Array.isArray(input.servedIds)?input.servedIds.filter(id=>ids.includes(id)):[]).slice(0,120)};
+}
 function buildPublicMeta() {
   return {
     active: sessionMeta.active,
     sessionMode: sessionMeta.sessionMode || 'single',
     aiStyle: sessionMeta.aiStyle || 'batch-qa',
+    learningMode: require('./cue-learning-analytics.cjs').modeKey(sessionMeta.learningMode),
+    learningPlan: sanitizeLearningPlan(sessionMeta.learningPlan),
     aiInputMode: sessionMeta.aiInputMode === 'silent' ? 'silent' : 'voice',
     batchNumber: Number.isInteger(sessionMeta.batchNumber) ? sessionMeta.batchNumber : 0,
     cueId: sessionMeta.cueId,
@@ -165,7 +195,7 @@ function buildPublicMeta() {
     index: sessionMeta.index,
     total: sessionMeta.total,
     cardPrompt: sessionMeta.cardPrompt,
-    batchItems: Array.isArray(sessionMeta.batchItems) ? sessionMeta.batchItems : [],
+    batchItems: reconcileSkipped(Array.isArray(sessionMeta.batchItems) ? sessionMeta.batchItems : []),
     activeCodes: Array.isArray(sessionMeta.activeCodes) ? sessionMeta.activeCodes : [],
     remainingCount: Number.isFinite(sessionMeta.remainingCount) ? sessionMeta.remainingCount : 0,
     pendingPatchCount: Number.isFinite(sessionMeta.pendingPatchCount) ? sessionMeta.pendingPatchCount : 0,
@@ -175,10 +205,11 @@ function buildPublicMeta() {
   };
 }
 
-function buildSplitFeynmanPrompt(picked, batchNum, remainingAfter) {
+function buildSplitFeynmanPrompt(picked, batchNum, remainingAfter, prefix = 'B', learningMode = 'feynman') {
+  const mode = require('./cue-learning-analytics.cjs').MODES[learningMode];
   const cardsBlock = picked
     .map((c, i) => {
-      const code = `B${batchNum}-${i + 1}`;
+      const code = `${prefix}${batchNum}-${i + 1}`;
       const lines = [`[${code}] [${c.subjectName || '未分类'}${c.unit ? ' · ' + c.unit : ''}] ${c.prompt || ''}`];
       if (c.subtitle) lines.push(`   补充：${c.subtitle}`);
       if (c.answer) lines.push(`   参考答案（保密）：${c.answer}`);
@@ -198,33 +229,37 @@ function buildSplitFeynmanPrompt(picked, batchNum, remainingAfter) {
     '',
     '【1. 英文学科必须双语提问（严禁把英文题翻成纯中文问！）】：',
     '- 凡是英文原题或 A-Level / IAL 学科（CS / Physics / Math / IELTS），**提问必须保留英文原题干或关键英文专业术语**（可附 1 句简短中文辅助理解，严禁把定义词/术语全部翻成纯中文问）。',
-    '- 每题给出具体场景/前提条件，明确指出需要回答哪 1–2 个具体点，绝不剧透答案或得分点原文；每题开头务必带上唯一编号（如 `B' + batchNum + '-1`）。',
+    '- 每题给出具体场景/前提条件，明确指出需要回答哪 1–2 个具体点，绝不剧透答案或得分点原文；每题开头务必带上唯一编号（使用卡片前的实际编号）。',
     '',
     '【2. 逐句核对原话 · OWTE 意译得分 · 区分未学/超纲内容】：',
     '- **严禁曲解原话**：评分和讲解前逐字核对我刚才的回答，我已经说对的观点严禁反诬为“误区”！',
     '- 除明确要求 `Define / 严格定义` 的题外，其余解释/原理题**只要大白话说出等价核心逻辑即算命中 `M+`**，次要半句只做考场加分提醒不死板判 `✗`。',
-    '- 若我明确说某点「老师没教/没学过」，属于未学内容而非遗忘，按已学范围评定通过，不扣分，并可顺手用下方 `[[JY_EDIT: ...]]` 提议移出超纲采分点。',
+    '- 若我明确说整张卡没学过、不重要或想跳过，立即输出 [[JY: 实际编号=SKIP]]（使用实际编号），不评分、不讲解、不再提问；继续其余卡。部分未学可先询问是否暂缓，不自动判通过。',
     '- 我用语音转文字作答，若方向对、只差半步或疑似识别错字，可无剧透连续引导追问 1–3 轮帮我自己悟出，未定分前先不输出 `[[JY: ...]]`。',
     '',
     '【3. 讲透再刹车（英文题必须给英文考场标准定义/答案 + 关键术语）】：',
     '- 只要本轮有任意一题没拿到 A（答错/混淆/漏关键点）：① 按讲解前独立表现锁分；② 对照我原话指出「哪里错了/漏了什么」；③ **英文学科必须同时给出：中文白话原理解释 + 英文考场标准定义/答案（Mark Scheme 级可直接照写）+ 核心英文关键词 + 1 个例子 + 1 句口诀**；④ **在本条回复停住问我“明白了吗？”**，绝不在同条回复末尾直接抛下一组新题！',
     '',
     '【4. 严格明确的 A / B / C / D 四档评分标准（绝不与题面得分混用 · 提示救回不算对）】：',
-    '- **【铁律 · 提示救回 ≠ 独立掌握】**：凡是我**先选错/答错概念、靠你给出公式/原理/思路提示后才改对的得分点**，一律算独立作答失败，**必须记入 `M-` 纳入后续间隔复习，严禁标为 `M+` 或给满分**！只要核心点是靠提示改对的，最高只能评 **C（模糊）**，**严禁评 B 或 A**！',
+    '- **【铁律 · 提示救回 ≠ 独立掌握】**：凡是我**先选错/答错概念、靠你给出公式/原理/思路提示后才改对的得分点**，一律算独立作答失败，**必须记入 `M~` 纳入后续间隔复习，严禁标为 `M+` 或给满分**！只要核心点是靠提示改对的，最高只能评 **C（模糊）**，**严禁评 B 或 A**！',
     '- **A（秒过）**：首次独立回答即命中全部核心得分点（100% 或仅极微表述差异），无须追问、无提示、无概念错误；',
     '- **B（想起）**：**没有任何概念错误、也未靠你给公式/思路提示**，仅首次表达漏说 1 个次要细节，经一句中立追问（如“还有补充吗？”）自己补全，或首次独立命中 ≥ 75% 核心得分点；',
-    '- **C（模糊）**：首次独立只答对部分（约 30%–70%）、存在概念混淆/选错方向，或**先答错后经你给出提示才改对**（改对的点记 `M-`）；',
+    '- **C（模糊）**：首次独立只答对部分（约 30%–70%）、存在概念混淆/选错方向，或**先答错后经你给出提示才改对**（改对的点记 `M~`）；',
     '- **D（忘了）**：完全答不上来、方向全错或直接说“不会”，需你完整从零讲解。',
     '- **【最高铁律 · 用户指定档位绝对优先】**：只要我明确说「这题给我评 A/B/C/D」或「我觉得这题算秒过/想起/模糊/忘了」，**无条件以我指定的档位为准**，立刻按我要求的档位输出 `[[JY: ...]]`！',
+    '三色采分点必须逐点区分：M+ 独立答出（含无信息的中立澄清），M~ 给出实际提示后自己答出/不熟练，M- 经尝试和提示仍不能答出或只重复你给出的答案。三类互斥，未核实不标红；输出全部三类，空类用 0（如 [[JY: 实际编号=C|M+1|M~2|M-3]]，无红点写 M-0）。提示后答出不算首次独立成功，但不得标红；若先发过评分，核对原话及后续提示完成情况，用 JY_CORRECT 更新采分点且不虚增独立档位。',
     '- 每轮有最终定分的题时，在回复最后一行写入（仍在追问未定分则不写）：',
-    `[[JY: B${batchNum}-1=A|M+1,2, B${batchNum}-2=C(错因)|M+1|M-2]]`,
+    `[[JY: ${prefix}${batchNum}-1=A|M+1,2|M~0|M-0, ${prefix}${batchNum}-2=C(错因)|M+1|M~2|M-0]]`,
     '',
     '【5. 发现 CUE 题目/答案/采分点本身有误或太死板时（可提议修改，需我二次确认）】：',
     '- 如果讨论中发现某张 CUE 的**题干表述不清、参考答案有误/过时、或采分点过于死板/缺失**，先在正文跟我说明问题与修改建议；',
     '- 并在回复末尾附上修改提案标签（只写需要修改的字段，多项采分点用英文分号 `;` 隔开），右侧工作台会弹出**二次确认对比卡片**等我点同意后才会写入数据库：',
-    `[[JY_EDIT: B${batchNum}-1 | prompt=改进后的题干 | answer=改进后的参考答案 | points=采分点1; 采分点2; 采分点3 | reason=原题干歧义/采分点补全]]`,
+    `[[JY_EDIT: ${prefix}${batchNum}-1 | prompt=改进后的题干 | answer=改进后的参考答案 | points=采分点1; 采分点2; 采分点3 | reason=原题干歧义/采分点补全]]`,
     '',
     '--- 本批 CUE 题库（参考答案先保密）---',
+    mode.prompt,
+    '模式规则优先于长讲解规则：先独立作答，提示后成功不得提升首次档位；明确要求时再完整讲解。',
+    '首次评分如果误判，核对原话后用 [[JY_CORRECT: 实际编号=A|M+1,2]] 明确更正原评分；教学后复测仅正文记录，不输出新的首次评分标签。',
     cardsBlock,
     '',
     '请按上面规范，清晰地向我发起第一波提问！',
@@ -407,10 +442,13 @@ function handleCompanionCueQuiz(request, response, url) {
       const nextRemaining = Number.isInteger(body.remainingCount) && body.remainingCount >= 0
         ? body.remainingCount
         : sessionMeta.remainingCount;
+      const sameBatch = nextBatchItems.length > 0 && nextBatchItems.some(b => sessionMeta.batchItems?.some(old => old.code === b.code && old.cueId === b.cueId));
       sessionMeta = {
         active: body.active !== false,
         sessionMode: nextSessionMode,
         aiStyle: nextAiStyle,
+        learningMode: require('./cue-learning-analytics.cjs').modeKey(body.learningMode || (sameBatch ? sessionMeta.learningMode : undefined)),
+        learningPlan:sanitizeLearningPlan(body.learningPlan || (sameBatch ? sessionMeta.learningPlan : undefined)),
         aiInputMode: body.aiInputMode === 'silent' || body.aiInputMode === 'voice' ? body.aiInputMode : sessionMeta.aiInputMode,
         batchNumber: Number.isInteger(body.batchNumber) && body.batchNumber >= 0 ? body.batchNumber : sessionMeta.batchNumber,
         cueId: nextCueId,
@@ -473,10 +511,30 @@ function handleCompanionCueQuiz(request, response, url) {
     companionHeartbeatAt = now;
     readJsonBody(request, (err, body) => {
       if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
-      const allowedTypes = new Set(['next', 'prev', 'skip', 'rate', 'batch-rate', 'clear-rating', 'request-next-batch', 'finish-session', 'send-current', 'upgrade-points', 'close']);
+      const allowedTypes = new Set(['next', 'prev', 'skip', 'batch-skip', 'batch-unskip', 'rate', 'batch-rate', 'clear-rating', 'request-next-batch', 'finish-session', 'send-current', 'upgrade-points', 'close']);
       const type = typeof body.type === 'string' && allowedTypes.has(body.type) ? body.type : '';
       if (!type) return sendJson(request, response, 400, { ok: false, error: '无效的控制指令' });
       const reqCueId = typeof body.cueId === 'string' ? body.cueId.slice(0, 200) : '';
+      if (type === 'batch-skip' || type === 'batch-unskip') {
+        const item = sessionMeta.batchItems?.find(b => b.cueId === reqCueId && b.code === body.code);
+        if (!sessionMeta.active || !item || item.ratedGrade) return sendJson(request, response, 409, { ok: false, error: '仅可暂缓当前批次未评分的卡片' });
+        const skip = type === 'batch-skip';
+        const { localDateKey } = require('./learning-db.cjs');
+        try {
+          const db = cueDb();
+          const cue = db.getCue(reqCueId);
+          if (!cue) throw new Error('知识卡不存在');
+          db.updateCue(reqCueId, { reviewSkippedOn: skip ? localDateKey() : null });
+          sessionMeta = { ...sessionMeta, batchItems: sessionMeta.batchItems.map(b => b.cueId === reqCueId ? { ...b, skipped: skip } : b), updatedAt: Date.now() };
+          // Desktop receives a state-only notification, never a review/grade.
+          pendingCommands.push({ seq: nextCmdSeq(), type, cueId: reqCueId, date: localDateKey(), createdAt: Date.now() });
+          pendingCommands = pendingCommands.slice(-MAX_QUEUED_COMMANDS);
+          savePersistedState();
+          return sendJson(request, response, 200, { ok: true, serverBootId, sessionMeta: buildPublicMeta() });
+        } catch (e) {
+          return sendJson(request, response, 400, { ok: false, error: e.message || '暂缓失败' });
+        }
+      }
       if (type === 'close') {
         sessionMeta = { ...sessionMeta, active: false, updatedAt: Date.now() };
       }
@@ -526,14 +584,17 @@ function handleCompanionCueQuiz(request, response, url) {
             .map((p) => p.trim().slice(0, 180))
             .slice(0, 6)
         : undefined;
+      const skippedIds = new Set(reconcileSkipped(sessionMeta.batchItems).filter(b => b.skipped).map(b => b.cueId));
       const ratings = type === 'batch-rate' && Array.isArray(body.ratings)
         ? body.ratings
             .slice(0, 15)
             .map((r) => {
               if (!r || typeof r !== 'object') return null;
               const cid = typeof r.cueId === 'string' ? r.cueId.trim().slice(0, 200) : '';
-              const g = r.grade === 1 || r.grade === 2 || r.grade === 3 || r.grade === 4 ? r.grade : 0;
-              if (!cid || !g) return null;
+              let g = r.grade === 1 || r.grade === 2 || r.grade === 3 || r.grade === 4 ? r.grade : 0;
+              if (!cid || !g || skippedIds.has(cid) || !sessionMeta.batchItems?.some(b => b.cueId === cid)) return null;
+              const pointRecall=require('./cue-point-recall.cjs').normalizePointRecall(r.pointRecall,sessionMeta.batchItems.find(b=>b.cueId===cid)?.markingPoints?.length);
+              g=require('./cue-point-recall.cjs').pointRecallGrade(g,pointRecall);
               const st = g === 1 ? 'unclear' : g === 2 ? 'partial' : 'stable';
               const note = typeof r.note === 'string' && r.note.trim() ? r.note.trim().slice(0, 200) : undefined;
               const hitPoints = Array.isArray(r.hitPoints)
@@ -547,8 +608,10 @@ function handleCompanionCueQuiz(request, response, url) {
                 grade: g,
                 status: st,
                 ...(note ? { note } : {}),
-                ...(hitPoints && hitPoints.length ? { hitPoints } : {}),
-                ...(missedPoints && missedPoints.length ? { missedPoints } : {}),
+                ...(r.correction === true ? { correction: true } : {}),
+                ...(pointRecall ? {pointRecall} : {}),
+                ...(hitPoints ? { hitPoints } : {}),
+                ...(missedPoints ? { missedPoints } : {}),
               };
             })
             .filter(Boolean)
@@ -562,6 +625,7 @@ function handleCompanionCueQuiz(request, response, url) {
             delete copy.ratedGrade;
             delete copy.hitPoints;
             delete copy.missedPoints;
+            delete copy.pointRecall;
             return copy;
           }),
           updatedAt: Date.now(),
@@ -572,6 +636,18 @@ function handleCompanionCueQuiz(request, response, url) {
           serverBootId,
           sessionMeta: buildPublicMeta(),
         });
+      }
+      // A correction can arrive before the original command has even reached Desktop.
+      // Replace only that cue's queued score so a stale C cannot be applied ahead of A.
+      if (type === 'batch-rate' && ratings?.some(r=>r.correction)) {
+        for (const r of ratings.filter(r=>r.correction)) {
+          const outstanding = pendingCommands.some(c=>c.type==='batch-rate' && c.ratings?.some(old=>old.cueId===r.cueId));
+          if (!outstanding) continue;
+          pendingCommands = pendingCommands.map(c=>c.type==='batch-rate' && Array.isArray(c.ratings) ? {...c,ratings:c.ratings.filter(old=>old.cueId!==r.cueId)} : c)
+            .filter(c=>c.type!=='batch-rate'||c.ratings?.length);
+          // An undelivered original score is not yet an actual review.
+          delete r.correction;
+        }
       }
       if (type === 'batch-rate' && ratings && ratings.length && Array.isArray(sessionMeta.batchItems)) {
         const ratingMap = new Map(ratings.map((r) => [r.cueId, r]));
@@ -586,8 +662,9 @@ function handleCompanionCueQuiz(request, response, url) {
             return {
               ...item,
               ratedGrade: matched.grade,
-              ...(matched.hitPoints ? { hitPoints: matched.hitPoints } : {}),
-              ...(matched.missedPoints ? { missedPoints: matched.missedPoints } : {}),
+              hitPoints: matched.hitPoints?.length ? matched.hitPoints : matched.grade === 4 ? (item.markingPoints || []).map((_,i)=>i+1) : [],
+              missedPoints: matched.missedPoints || [],
+              pointRecall:matched.pointRecall,
             };
           }),
           lastActivityText: summaryTags.length ? `已同步 ${summaryTags.slice(0, 3).join(' · ')}` : sessionMeta.lastActivityText,
@@ -658,8 +735,7 @@ function handleCompanionCueQuiz(request, response, url) {
         return sendJson(request, response, 400, { ok: false, error: '没有可应用的修改字段' });
       }
       try {
-        const { openLearningDb } = require('./learning-db.cjs');
-        const db = openLearningDb();
+        const db = cueDb();
         const updated = db.updateCue(cueId, cleanPatch);
         if (Array.isArray(sessionMeta.batchItems)) {
           sessionMeta.batchItems = sessionMeta.batchItems.map((it) =>
@@ -728,6 +804,8 @@ function handleCompanionCueQuiz(request, response, url) {
       sessionMeta = {
         ...sessionMeta,
         ...(typeof body.active === 'boolean' ? { active: body.active } : {}),
+        ...(typeof body.learningMode === 'string' ? {learningMode:require('./cue-learning-analytics.cjs').modeKey(body.learningMode)} : {}),
+        ...(Object.hasOwn(body,'learningPlan') ? {learningPlan:sanitizeLearningPlan(body.learningPlan)} : {}),
         ...(body.sessionMode === 'ai-batch' || body.sessionMode === 'single' ? { sessionMode: body.sessionMode } : {}),
         ...(Number.isInteger(body.batchNumber) && body.batchNumber > 0 ? { batchNumber: body.batchNumber } : {}),
         ...(typeof body.subjectName === 'string' && body.subjectName.trim() ? { subjectName: body.subjectName.trim().slice(0, 120) } : {}),
@@ -779,17 +857,23 @@ function handleCompanionCueQuiz(request, response, url) {
     readJsonBody(request, (err, body) => {
       if (err) return sendJson(request, response, 400, { ok: false, error: err.message });
       try {
-        const { getLearningDb } = require('./learning-db.cjs');
-        const ldb = getLearningDb();
+        const ldb = cueDb();
         const limit = Math.max(1, Math.min(12, Number(body.limit) || 10));
+        const { modeKey } = require('./cue-learning-analytics.cjs');
+        const planned = typeof body.learningMode === 'string';
+        const learningMode = modeKey(body.learningMode);
+        if (sessionMeta.active && sessionMeta.batchItems?.some(b=>!b.ratedGrade&&!b.skipped) && planned) {
+          return sendJson(request,response,409,{ok:false,error:'Companion 仍有未完成批次，请先继续或结束该批。'});
+        }
         const excludeIds = new Set(Array.isArray(body.excludeIds) ? body.excludeIds.map(String) : []);
         const qRes = ldb.queryCues({ dueOnly: true, limit: 40 });
         const dueIds = new Set((qRes?.items || []).map((c) => c.id));
-        const snap = ldb.exportWorkspaceSnapshot?.();
-        const allCues = Array.isArray(snap?.cues) ? snap.cues : [];
+        const allCues = [...dueIds].map(id => ldb.getCue(id)).filter(Boolean);
         let pool = allCues.filter((c) => c && dueIds.has(c.id) && !c.reviewSuspended && !excludeIds.has(c.id));
-        if (pool.length === 0 && body.allowFallbackAll) {
-          pool = allCues.filter((c) => c && !c.reviewSuspended && !excludeIds.has(c.id));
+        const plan = planned ? ldb.getCueLearningAnalytics({mode:learningMode,budget:body.budget,subject:body.subject,unit:body.unit,excludeIds:[...excludeIds]}).plan : null;
+        if (plan) pool=plan.selectedIds.map(id=>ldb.getCue(id)).filter(Boolean);
+        if (!planned && pool.length === 0 && body.allowFallbackAll) {
+          pool = ldb.queryCues({ limit: 200 }).items.map(c => ldb.getCue(c.id)).filter(c => c && !c.reviewSuspended && c.reviewSkippedOn !== require('./learning-db.cjs').localDateKey() && !c.snoozeUntil && !excludeIds.has(c.id));
         }
         const picked = pool.slice(0, limit).map((c) => ({
           id: c.id,
@@ -822,11 +906,13 @@ function handleCompanionCueQuiz(request, response, url) {
           });
         }
 
-        const nextBatchNum = (Number(sessionMeta.batchNumber) || 0) + 1;
-        const remainingAfter = Math.max(0, pool.length - picked.length);
+        const nextBatchNum = planned ? Date.now() : (Number(sessionMeta.batchNumber) || 0) + 1;
+        const prefix = planned ? 'S' : 'B';
+        const remainingAfter = Math.max(0, (plan?.selectedCount ?? pool.length) - picked.length);
+        const learningPlan=plan?sanitizeLearningPlan({mode:learningMode,budget:plan.budget,subject:plan.subject,unit:plan.unit,ids:plan.selectedIds,servedIds:picked.map(c=>c.id)}):undefined;
         const batchItems = picked.map((c, idx) => ({
           slot: idx + 1,
-          code: `B${nextBatchNum}-${idx + 1}`,
+          code: `${prefix}${nextBatchNum}-${idx + 1}`,
           cueId: c.id,
           subjectName: c.subjectName,
           unit: c.unit,
@@ -835,12 +921,14 @@ function handleCompanionCueQuiz(request, response, url) {
           answer: c.answer,
           markingPoints: c.markingPoints,
         }));
-        const promptText = buildSplitFeynmanPrompt(picked, nextBatchNum, remainingAfter);
+        const promptText = buildSplitFeynmanPrompt(picked, nextBatchNum, remainingAfter, prefix, learningMode);
         const seq = nextSendSeq();
         sessionMeta = {
           active: true,
           sessionMode: 'ai-batch',
           aiStyle: 'feynman',
+          learningMode,
+          learningPlan,
           aiInputMode: 'voice',
           batchNumber: nextBatchNum,
           cueId: picked[0].id,
@@ -851,7 +939,7 @@ function handleCompanionCueQuiz(request, response, url) {
           cardPrompt: picked[0].prompt,
           promptText,
           batchItems: sanitizeBatchItems(batchItems),
-          activeCodes: [`B${nextBatchNum}-1`, ...(picked.length > 1 ? [`B${nextBatchNum}-2`] : [])],
+          activeCodes: [`${prefix}${nextBatchNum}-1`, ...(picked.length > 1 ? [`${prefix}${nextBatchNum}-2`] : [])],
           remainingCount: remainingAfter,
           updatedAt: Date.now(),
         };
@@ -865,7 +953,8 @@ function handleCompanionCueQuiz(request, response, url) {
           cardPrompt: picked[0].prompt,
           promptText,
           mode: body.newChat ? 'new' : 'reuse',
-          isFirstInSession: nextBatchNum === 1,
+          isFirstInSession: planned || nextBatchNum === 1,
+          sessionMode:'ai-batch',aiStyle:'feynman',learningMode,learningPlan,batchNumber:nextBatchNum,batchItems:sanitizeBatchItems(batchItems),remainingCount:remainingAfter,
           createdAt: Date.now(),
         };
         savePersistedState();

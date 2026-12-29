@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '@/components/language-provider';
+import { darkenAmbientColor, MUSIC_FALLBACK_PALETTE, renderMusicAmbientFrame } from './desktop-music-ambient';
 
 type StudioTab = 'now-playing' | 'sync' | 'local';
 type ActiveView = 'now-playing' | 'local';
@@ -139,7 +140,7 @@ function formatClock(sec: number): string {
 /** Extract 3 rich ambient colors from album artwork dataUrl for Apple Music / Cider mesh backdrop. */
 function extractPaletteFromImage(url: string): Promise<[string, string, string]> {
   return new Promise((resolve) => {
-    const fallback: [string, string, string] = ['#4c1d95', '#9f1239', '#0f172a'];
+    const fallback = MUSIC_FALLBACK_PALETTE;
     if (!url) return resolve(fallback);
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -157,17 +158,15 @@ function extractPaletteFromImage(url: string): Promise<[string, string, string]>
           for (let y = sy; y < sy + 8; y += 1) {
             for (let x = sx; x < sx + 8; x += 1) {
               const i = (y * 24 + x) * 4;
-              r += data[i];
-              g += data[i + 1];
-              b += data[i + 2];
-              n += 1;
+              const alpha = data[i + 3] / 255;
+              r += data[i] * alpha;
+              g += data[i + 1] * alpha;
+              b += data[i + 2] * alpha;
+              n += alpha;
             }
           }
-          // Slightly boost saturation & cap brightness so white lyrics always pop
-          const avgR = Math.min(210, Math.max(24, Math.round(r / n)));
-          const avgG = Math.min(210, Math.max(24, Math.round(g / n)));
-          const avgB = Math.min(210, Math.max(24, Math.round(b / n)));
-          return `rgb(${avgR}, ${avgG}, ${avgB})`;
+          if(n < 0.01) return fallback[0];
+          return darkenAmbientColor(r/n,g/n,b/n);
         };
         resolve([sample(2, 2), sample(14, 4), sample(6, 14)]);
       } catch {
@@ -208,7 +207,7 @@ export default function DesktopMusicStudio({
   const [fetchedAt, setFetchedAt] = useState(() => Date.now());
   const [tickNow, setTickNow] = useState(() => Date.now());
   const [artworkUrl, setArtworkUrl] = useState('');
-  const [palette, setPalette] = useState<[string, string, string]>(['#3b0764', '#881337', '#0c4a6e']);
+  const [palette, setPalette] = useState<[string, string, string]>(MUSIC_FALLBACK_PALETTE);
   const lastArtworkKeyRef = useRef('');
 
   const [showTranslation, setShowTranslation] = useState(true);
@@ -366,11 +365,11 @@ export default function DesktopMusicStudio({
     if (!trackKey) {
       lastArtworkKeyRef.current = '';
       setArtworkUrl('');
-      setPalette(['#3b0764', '#881337', '#0c4a6e']);
       return;
     }
     if (trackKey === lastArtworkKeyRef.current) return;
     lastArtworkKeyRef.current = trackKey;
+    setArtworkUrl('');
     void (async () => {
       try {
         const res = await fetch('/__desktop/v1/lyrics', {
@@ -381,11 +380,9 @@ export default function DesktopMusicStudio({
         if (!res.ok) return;
         const data = (await res.json()) as { result?: { artworkUrl?: string } };
         const url = data.result?.artworkUrl || '';
-        setArtworkUrl(url);
-        const colors = await extractPaletteFromImage(url);
-        setPalette(colors);
+        if(lastArtworkKeyRef.current === trackKey) setArtworkUrl(url);
       } catch {
-        setArtworkUrl('');
+        if(lastArtworkKeyRef.current === trackKey) setArtworkUrl('');
       }
     })();
   }, [trackKey, snapshot?.player]);
@@ -1829,12 +1826,6 @@ export default function DesktopMusicStudio({
       return next;
     });
 
-    if (activeLocalTrack.coverUrl) {
-      void extractPaletteFromImage(activeLocalTrack.coverUrl).then((colors) => {
-        if (usingLocalInDock) setPalette(colors);
-      });
-    }
-
     let cancelled = false;
     void (async () => {
       try {
@@ -1887,6 +1878,12 @@ export default function DesktopMusicStudio({
   }, [localLyrics, localTime, offsetMs]);
 
   const stageCoverUrl = usingLocalInDock ? (activeLocalTrack?.coverUrl || '') : artworkUrl;
+  useEffect(() => {
+    let cancelled=false;
+    if(!stageCoverUrl) {setPalette(MUSIC_FALLBACK_PALETTE); return;}
+    void extractPaletteFromImage(stageCoverUrl).then(colors=>{if(!cancelled)setPalette(colors);});
+    return()=>{cancelled=true;};
+  },[stageCoverUrl]);
   const stageTitle = usingLocalInDock ? activeLocalTrack!.name : (snapshot?.track?.title || (isEn ? 'Ready to Play' : '等待音乐播放'));
   const stageSubtitle = usingLocalInDock
     ? [activeLocalTrack!.artist, activeLocalTrack!.album, activeLocalTrack!.ext].filter(Boolean).join(' — ') || (isEn ? 'Local Lossless Library' : '本机无损曲库')
@@ -1954,47 +1951,7 @@ export default function DesktopMusicStudio({
       // Faster organic swirl while playing, serene breathing drift when paused
       phase += dt * (stagePlaying ? 0.42 : 0.11);
 
-      const w = canvas.width;
-      const h = canvas.height;
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = '#09090d';
-      ctx.fillRect(0, 0, w, h);
-
-      // Base ambient palette radial washes
-      const blobs = [
-        { x: w * (0.28 + Math.sin(phase * 0.7) * 0.2), y: h * (0.3 + Math.cos(phase * 0.55) * 0.18), r: w * 0.72, color: palette[0] || '#4f46e5' },
-        { x: w * (0.74 + Math.cos(phase * 0.62) * 0.18), y: h * (0.68 + Math.sin(phase * 0.48) * 0.2), r: w * 0.76, color: palette[1] || '#db2777' },
-        { x: w * (0.5 + Math.sin(phase * 0.42 + 1.8) * 0.24), y: h * (0.52 + Math.cos(phase * 0.52 + 1.1) * 0.22), r: w * 0.68, color: palette[2] || '#0891b2' },
-      ];
-      for (const b of blobs) {
-        const grad = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
-        grad.addColorStop(0, b.color);
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.globalAlpha = 0.78;
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      // 4 counter-rotating orbiting album-art slices (Apple Music Live Mesh)
-      if (coverReady && coverImg) {
-        const layers = [
-          { angle: phase * 0.35, ox: Math.sin(phase * 0.52) * 34, oy: Math.cos(phase * 0.44) * 28, scale: 1.55, alpha: 0.68, comp: 'source-over' as GlobalCompositeOperation },
-          { angle: -phase * 0.28 + 1.4, ox: Math.cos(phase * 0.48) * 40, oy: Math.sin(phase * 0.58) * 32, scale: 1.45, alpha: 0.52, comp: 'screen' as GlobalCompositeOperation },
-          { angle: phase * 0.22 + 3.1, ox: Math.sin(phase * 0.65 + 2.1) * 30, oy: Math.cos(phase * 0.39 + 0.9) * 36, scale: 1.38, alpha: 0.44, comp: 'lighter' as GlobalCompositeOperation },
-          { angle: -phase * 0.42 + 4.5, ox: Math.cos(phase * 0.36 + 1.7) * 26, oy: Math.sin(phase * 0.61 + 2.4) * 24, scale: 1.3, alpha: 0.36, comp: 'soft-light' as GlobalCompositeOperation },
-        ];
-        for (const l of layers) {
-          ctx.save();
-          ctx.globalCompositeOperation = l.comp;
-          ctx.globalAlpha = l.alpha;
-          ctx.translate(w / 2 + l.ox, h / 2 + l.oy);
-          ctx.rotate(l.angle);
-          const drawW = w * l.scale;
-          const drawH = h * l.scale;
-          ctx.drawImage(coverImg, -drawW / 2, -drawH / 2, drawW, drawH);
-          ctx.restore();
-        }
-      }
+      renderMusicAmbientFrame(ctx,canvas.width,canvas.height,palette,phase,coverReady?coverImg:null);
 
       rafId = window.requestAnimationFrame(renderFluid);
     };
@@ -2286,6 +2243,7 @@ export default function DesktopMusicStudio({
 
   return (
     <div
+      data-jy-music-stage
       className={`${
         immersive
           ? 'fixed inset-0 z-50 m-0 h-[100dvh] w-[100vw]'
@@ -2324,6 +2282,8 @@ export default function DesktopMusicStudio({
           transition: opacity 420ms ease, filter 460ms ease;
           will-change: transform, opacity, filter;
         }
+        [data-jy-music-stage] button.jy-lyric-button { box-shadow: none !important; background: transparent !important; border-color: transparent !important; }
+        [data-jy-music-stage] button.jy-lyric-button:hover { background: rgba(255,255,255,.07) !important; transform:none; }
         .jy-lyric-token {
           display: inline-block;
           white-space: pre-wrap;
@@ -2344,9 +2304,9 @@ export default function DesktopMusicStudio({
           ref={fluidBgCanvasRef}
           width={240}
           height={240}
-          className="h-full w-full scale-125 object-cover blur-[72px] saturate-[1.85] contrast-[1.12] transition-opacity duration-700"
+          className="h-full w-full scale-125 object-cover blur-[72px] transition-opacity duration-700"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/28 via-black/38 to-black/72" />
+        <div className="absolute inset-0" style={{background:'linear-gradient(180deg, rgba(5,8,13,.16), rgba(5,8,13,.04) 45%, rgba(5,8,13,.34))'}} />
       </div>
 
       {/* Secondary Crossfade Deck (plays outgoing track while primary fades in) */}
@@ -2954,7 +2914,7 @@ export default function DesktopMusicStudio({
                               setUserScrollingLyrics(false);
                               handleDockSeek(line.timeSec);
                             }}
-                            className={`group relative block w-full appearance-none rounded-2xl border-0 bg-transparent px-4 py-2.5 shadow-none outline-none transition-colors duration-200 hover:bg-white/[0.08] active:scale-[0.985] focus:outline-none ${
+                            className={`jy-lyric-button group relative block w-full appearance-none rounded-2xl border-0 bg-transparent px-4 py-2.5 shadow-none outline-none transition-colors duration-200 hover:bg-white/[0.08] active:scale-[0.985] focus:outline-none ${
                               lyricAlign === 'center' ? 'text-center' : 'text-left'
                             } ${
                               isCurrent
@@ -2989,11 +2949,11 @@ export default function DesktopMusicStudio({
                                       className="jy-lyric-token"
                                       style={{
                                         transform: `translate3d(0, ${liftY.toFixed(2)}px, 0) scale(${popScale.toFixed(3)})`,
-                                        color: isLit ? 'rgba(255,255,255,0.99)' : 'rgba(255,255,255,0.40)',
+                                        color: isLit ? 'rgba(255,255,255,0.99)' : 'rgba(255,255,255,0.71)',
                                         textShadow: isSinging
-                                          ? '0 0 24px rgba(255,255,255,0.72), 0 4px 18px rgba(255,255,255,0.36)'
+                                          ? '0 0 12px rgba(255,255,255,0.18), 0 3px 12px rgba(0,0,0,0.45)'
                                           : isLit
-                                            ? '0 2px 18px rgba(255,255,255,0.32)'
+                                            ? '0 2px 8px rgba(0,0,0,0.35)'
                                             : 'none',
                                       }}
                                     >

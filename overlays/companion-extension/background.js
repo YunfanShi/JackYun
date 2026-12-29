@@ -1537,7 +1537,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     }
     if (message.type === 'STUDY_CONTEXT_FETCH') {
-      const res = await fetch(`${DESKTOP_LOCAL_BASE}/companion/study-context`, {
+      const subject = typeof message.subject === 'string' ? message.subject.slice(0,120) : '';
+      const url = new URL(`${DESKTOP_LOCAL_BASE}/companion/study-context`);
+      if (subject) url.searchParams.set('subject', subject);
+      if (typeof message.unit === 'string' && message.unit) url.searchParams.set('unit', message.unit.slice(0,120));
+      if (['quick','feynman','weak','exam'].includes(message.mode)) url.searchParams.set('mode',message.mode);
+      if ([15,30,60].includes(Number(message.budget))) url.searchParams.set('budget',String(message.budget));
+      if (Array.isArray(message.planIds)) url.searchParams.set('planIds',JSON.stringify(message.planIds.filter(id=>typeof id==='string').slice(0,120)));
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(8000),
         headers: { 'X-JackYun-Companion': '1' },
       });
       const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));

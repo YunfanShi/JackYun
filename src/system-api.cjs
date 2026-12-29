@@ -7,6 +7,7 @@ const { join } = require('node:path');
 const { DESKTOP_CORE_VERSION, listPackages } = require('./package-store.cjs');
 const { defaultPowerController } = require('./power-api.cjs');
 const { emitWindowCommand, listFloatingWindows } = require('./window-api.cjs');
+const { getActiveReleaseChannel } = require('./release-channel.cjs');
 
 const startedAt = Date.now();
 
@@ -85,7 +86,8 @@ function collectHostTelemetry() {
 }
 
 function getLaunchAgentPath() {
-  return join(os.homedir(), 'Library', 'LaunchAgents', 'top.jackyun.desktop.plist');
+  const ch = getActiveReleaseChannel();
+  return join(os.homedir(), 'Library', 'LaunchAgents', `${ch.bundleId}.plist`);
 }
 
 function isLaunchAtLoginEnabled() {
@@ -230,9 +232,14 @@ function clearTempCaches(dataDir) {
 
 function handleHealth(request, response) {
   if (request.method !== 'GET') return sendJson(response, 405, { error: 'Method Not Allowed' });
+  const ch = getActiveReleaseChannel();
   return sendJson(response, 200, {
     result: {
       ok: true,
+      channel: ch.id,
+      bundleId: ch.bundleId,
+      appName: ch.appName,
+      port: Number(process.env.PORT || ch.localPort),
       desktopVersion: DESKTOP_CORE_VERSION || process.env.JACKYUN_DESKTOP_VERSION,
       portalSource: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),

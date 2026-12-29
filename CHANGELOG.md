@@ -2,9 +2,30 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.5.12`
+- **Current Desktop Version**: `v0.6.0`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-28
+- **Last Updated**: 2026-12-29
+
+## [v0.6.0] - 2026-12-29
+
+### v0.6.0 Unified AI Workspace, DeepSeek Tools, Education Agent Harness, Obsidian Knowledge Graph & Three-Track Isolation
+
+Introduces 8 unified workspaces with multi-tabs & right split pane, Obsidian backlinks & SVG knowledge graph, DeepSeek search/fetch tools, persistent agent goals & event-driven background jobs, 100MB attachment limits, anti-twitch regression guards, and Stable/Beta/Dev physical isolation with read-only Stable snapshot seeding.
+
+#### Added
+- overlays/desktop-workspace-tabs.tsx & navigation.ts: 8 unified workspaces, contextual workspace sub-navigation bar, Obsidian-style multi-tabs, and right split-pane workspace.
+- src/agent-goals-jobs.cjs & overlays/desktop-ai-goals-panel.tsx: SQLite persistent learning goals, background diagnosis jobs queue, and Cordis event-driven hooks (cue:assessed, task:completed).
+- overlays/notes-knowledge-graph.tsx: interactive SVG knowledge graph and backlinks/wiki-links drawer in Notes Vault.
+- src/deepseek-tools.cjs: DeepSeek /v1/tools/search & /v1/tools/fetch with TTL cache, 429 retry, and shared WebSourcesBar.
+- src/release-channel.cjs, scripts/build-channel.mjs & scripts/release-gate.mjs: Stable/Beta/Dev port & data isolation, read-only Stable snapshot seeder, pre-update SQLite snapshot rollback, and mandatory L1-L5 release gate.
+
+#### Changed
+- Lifted 4MB upload caps to 100MB across AI Quick Ask, AI Workspace, Mobile AI, CUE images, KB store, file-parser, and Next.js serverActions bodySizeLimit.
+- Hardened CordisKernel tool argument validation, submit_cue_assessment 3-color mutual exclusion, and idempotent session checkpoint recovery.
+
+#### Fixed
+- Eliminated infinite model-scan twitch in DesktopAiEverywhere and hover hit-box displacement flicker in desktop-design-system.css.
+- Fixed Android LAN ping prefix matching and modal back-button dismissal in MainActivity.kt.
 
 ## [v0.5.12] - 2026-12-28
 

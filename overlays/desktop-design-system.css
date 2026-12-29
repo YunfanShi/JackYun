@@ -249,7 +249,64 @@ button,
   background: transparent !important;
   border-bottom: 1px solid transparent !important;
   box-shadow: none !important;
+  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 240ms ease;
   -webkit-app-region: drag;
+}
+
+[data-portal-content] > header[data-scrolled="true"] {
+  background: color-mix(in srgb, var(--background) 78%, transparent) !important;
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border-bottom-color: var(--card-border) !important;
+  box-shadow: 0 8px 24px -18px rgba(0, 0, 0, 0.36) !important;
+}
+
+/* Top micro-progress shimmer bar (only appears if route transition > 140ms) */
+.jy-route-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 9998;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--brand), var(--accent), transparent);
+  background-size: 200% 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform 280ms var(--jy-ease-out), opacity 180ms ease;
+}
+
+.jy-route-progress[data-active="1"] {
+  opacity: 1;
+  transform: scaleX(0.76);
+  animation: jyRouteShimmer 1.1s linear infinite;
+}
+
+.jy-route-progress[data-active="done"] {
+  opacity: 0;
+  transform: scaleX(1);
+  transition: transform 160ms var(--jy-ease-out), opacity 220ms ease 90ms;
+}
+
+@keyframes jyRouteShimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -20% 0; }
+}
+
+/* Smooth crossfade theme switching via View Transitions API */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 240ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Zero idle GPU/CPU drain when window or tab is hidden in the background */
+html[data-page-hidden="1"] *,
+html[data-page-hidden="1"] *::before,
+html[data-page-hidden="1"] *::after {
+  animation-play-state: paused !important;
 }
 
 /* Global Portal Fluid Ambient Mesh Backdrop (GPU Zero-Blur Radial Orbs for 120fps WKWebView) */
@@ -388,7 +445,6 @@ button,
 
 [data-portal-shell] .jy-nav-link:hover {
   background: color-mix(in srgb, var(--foreground) 6.5%, transparent) !important;
-  transform: translate3d(3px, 0, 0);
 }
 
 [data-portal-shell] .jy-nav-link:hover :is(svg, .material-icons-round) {
@@ -665,7 +721,6 @@ button[role="switch"] > span {
 .jy-spring-btn:hover:not(:disabled),
 [data-portal-main] button:hover:not(:disabled):not([role="switch"]):not([role="tab"]),
 [data-portal-content] > header button:hover:not(:disabled) {
-  transform: translate3d(0, -1px, 0);
   box-shadow: var(--btn-shadow-hover);
 }
 
@@ -1010,7 +1065,6 @@ html[data-practice-focus="true"] iframe[data-practice-focused="true"] {
               opacity 140ms ease;
 }
 [data-desktop-ai-widget] button:not(:disabled):hover {
-  transform: translate3d(0, -1px, 0);
   box-shadow: var(--btn-shadow-hover);
 }
 [data-desktop-ai-widget] button:not(:disabled):active {
@@ -1329,53 +1383,53 @@ html[data-reduced-motion="true"] .jy-ai-fluid-c {
   100% { transform: scale3d(1, 1, 1); }
 }
 
-/* Smooth elastic page entrance (use backwards so transform:none after finish never traps position:fixed modals) */
-[data-portal-main] > .page-enter,
-[data-portal-main] > div:not(.portal-legacy-frame) {
-  animation: jyApplePageIn 420ms var(--jy-spring-sheet) backwards;
+@keyframes jyPageFadeIn {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
 }
 
-/* Bouncy Apple Music tactile buttons & interactive pills across the whole app */
+/* Clean container fade (no competing translateY against DesktopFluidMotion staggered cards) */
+[data-portal-main] > .page-enter,
+[data-portal-main] > div:not(.portal-legacy-frame) {
+  animation: jyPageFadeIn 200ms var(--jy-ease-out) backwards;
+}
+
+/* Bouncy Apple Music tactile buttons & interactive pills across the whole app (no idle will-change bloat) */
 [data-portal-shell] :is(button, a[role="button"]):not(:disabled):not(.jy-nav-link):not([data-no-spring]) {
   transition:
-    transform 320ms var(--jy-spring-bouncy),
-    background-color 180ms ease,
-    border-color 180ms ease,
-    box-shadow 260ms var(--jy-spring-sheet),
-    opacity 160ms ease;
-  will-change: transform;
+    transform 260ms var(--jy-spring-bouncy),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 220ms var(--jy-spring-sheet),
+    opacity 150ms ease;
 }
 
 [data-portal-shell] :is(button, a[role="button"]):not(:disabled):not(.jy-nav-link):not([data-no-spring]):hover {
-  transform: translate3d(0, -1px, 0) scale3d(1.022, 1.022, 1);
+  box-shadow: var(--btn-shadow-hover);
 }
 
 [data-portal-shell] :is(button, a[role="button"]):not(:disabled):not(.jy-nav-link):not([data-no-spring]):active {
-  transform: translate3d(0, 0.5px, 0) scale3d(0.945, 0.945, 1);
-  transition-duration: 90ms;
+  transform: scale3d(0.96, 0.96, 1);
+  transition-duration: 85ms;
   transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* Bouncy sidebar navigation items with playful icon lift */
+/* Crisp sidebar navigation items without horizontal hit-box displacement flicker */
 [data-portal-shell] .jy-nav-link {
   transition:
     background-color 140ms ease,
     color 140ms ease,
-    transform 320ms var(--jy-spring-bouncy),
-    box-shadow 260ms ease !important;
-}
-
-[data-portal-shell] .jy-nav-link:hover {
-  transform: translate3d(4px, 0, 0) scale3d(1.015, 1.015, 1);
+    transform 220ms var(--jy-spring-bouncy),
+    box-shadow 220ms ease !important;
 }
 
 [data-portal-shell] .jy-nav-link:hover :is(svg, .material-icons-round) {
-  transform: scale3d(1.13, 1.13, 1) rotate(-2deg);
-  transition: transform 320ms var(--jy-spring-bouncy);
+  transform: scale3d(1.1, 1.1, 1);
+  transition: transform 240ms var(--jy-spring-bouncy);
 }
 
 [data-portal-shell] .jy-nav-link:active {
-  transform: translate3d(1px, 0, 0) scale3d(0.955, 0.955, 1);
+  transform: scale3d(0.97, 0.97, 1);
   transition-duration: 85ms !important;
 }
 

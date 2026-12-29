@@ -152,7 +152,7 @@ export default function MobileAiWorkspace({ active, online, prompt, notify, open
         if (file.size===0) throw new Error('空文件');
         if (kind==='image') {
           if (!currentVision) throw new Error('当前模型的图像能力未确认');
-          if (file.size>MOBILE_AI_LIMITS.imageBytes) throw new Error('图片最大 4 MB');
+          if (file.size>MOBILE_AI_LIMITS.imageBytes) throw new Error('图片最大 100 MB');
           const ext=file.name.split('.').pop()?.toLowerCase();
           const mime=file.type || (ext==='jpg'||ext==='jpeg'?'image/jpeg':'image/'+ext);
           const dataUrl=await encodeFile(new Blob([file],{type:mime}));
@@ -164,13 +164,13 @@ export default function MobileAiWorkspace({ active, online, prompt, notify, open
           let content:string, truncated=false, originalChars:number|undefined;
           if (kind==='rich') {
             if (!online) throw new Error('复杂文档需要连接 Mac 提取文本');
-            if (file.size>MOBILE_AI_LIMITS.fileBytes) throw new Error('文档最大 8 MB');
+            if (file.size>MOBILE_AI_LIMITS.fileBytes) throw new Error('文档最大 100 MB');
             const base64Content=(await encodeFile(file)).split(',')[1];
             const r=await api<{ok:boolean;text?:string;truncated?:boolean;originalChars?:number;error?:string}>('local-ai/parse-file',{filename:name,mimeType:file.type,base64Content,maxChars:MOBILE_AI_LIMITS.perFileTextChars},timeoutSignal(45000));
             if (!r.ok) throw new Error(r.error || 'Mac 无法解析文档');
             content=r.text || '';truncated=!!r.truncated;originalChars=r.originalChars;
           } else {
-            if (file.size>MOBILE_AI_LIMITS.textFileBytes) throw new Error('文本文件最大 512 KB');
+            if (file.size>MOBILE_AI_LIMITS.textFileBytes) throw new Error('文本文件最大 20 MB');
             content=await file.text();originalChars=content.length;
           }
           if (!content.trim()) throw new Error('没有可提取文字；扫描件需用支持图片的模型');

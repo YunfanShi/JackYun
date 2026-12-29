@@ -219,7 +219,7 @@
     <div class="brand">
       <div class="brand-logo">J</div>
       <div>
-        <div class="brand-title">JackYun 离线工作台</div>
+        <div class="brand-title">JackYun</div>
         <div class="brand-sub" id="syncStatusSub">本地离线可用 · 连 Mac 一键同步</div>
       </div>
     </div>
@@ -230,6 +230,10 @@
   </header>
 
   <main class="main">
+    <aside id="liveFailureNotice" class="connection-notice" hidden role="status">
+      <div class="connection-notice-copy"><strong>已回到本地工作台</strong><p id="liveFailureDetail"></p></div>
+      <div class="connection-notice-actions"><button class="btn btn-primary" onclick="switchTab('mac');syncWithMac(true)">重新连接</button><button class="btn" onclick="openNativeMacHub()">诊断</button><button class="btn" aria-label="关闭提示" onclick="document.getElementById('liveFailureNotice').hidden=true">关闭</button></div>
+    </aside>
     <!-- TAB 1: TODAY -->
     <section class="tab-pane active" id="pane-today">
       <div class="kpi-grid">
@@ -290,6 +294,7 @@
           <button id="allMode" aria-pressed="false" onclick="setCueMode('all')">全部 CUE</button>
         </div>
         <span id="reviewSessionMeta" class="card-meta"></span>
+        <button id="restoreSkippedCue" class="btn btn-sm" hidden onclick="restoreLastSkippedCue()">恢复最近暂缓</button>
       </div>
       <label class="muted">每日随身复习上限 <select class="input" id="reviewLimit" onchange="changeReviewLimit()"><option value="10">10 张</option><option value="25" selected>25 张</option><option value="50">50 张</option><option value="2000">不限（已缓存）</option></select></label>
       <div class="pills" id="cueSubjectPills"></div>
@@ -530,8 +535,10 @@
       dot.className = 'badge-dot pending';
       pillText.textContent = `待同步 ${pCount}`;
     } else {
-      dot.className = 'badge-dot';
-      pillText.textContent = '连接 Mac';
+      let connected = false;
+      try { connected = JSON.parse(bridge?.getConnectionDiagnostics?.() || '{}').state === 'connected'; } catch (_) {}
+      dot.className = connected ? 'badge-dot connected' : 'badge-dot';
+      pillText.textContent = connected ? 'Mac 已连接' : '连接 Mac';
     }
     const timeLabel = pack.exportedAt ? new Date(pack.exportedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '尚未同步';
     sub.textContent = storageReadError ? "离线队列读取失败 · 已保护原数据" : `缓存时间：${timeLabel} · ${pack.cues.length} 张 CUE`;
@@ -636,7 +643,9 @@
 
   function getFilteredCues() {
     const q = (document.getElementById('cueSearchInput')?.value || '').trim().toLowerCase();
-    const source = cueMode === 'due' ? M.dailySession(pack, outbox, reviewLimit).cards : pack.cues;
+    const deferred = new Set(readSkippedCues());
+    const available = pack.cues.filter(c => !deferred.has(c.id));
+    const source = cueMode === 'due' ? M.dailySession({...pack,cues:available}, outbox, reviewLimit).cards : available;
     return source.filter(c => {
       const subj = c.subject || c.subjectName || '未分类';
       if (activeSubject !== '全部' && subj !== activeSubject) return false;
@@ -655,11 +664,13 @@
     const list = getFilteredCues();
     const session = M.dailySession(pack, outbox, reviewLimit);
     const reviewed = session.completed;
-    document.getElementById('reviewSessionMeta').textContent = '今日已复习 ' + reviewed + ' 张 · ' + (cueMode === 'due' ? '实际尚待 ' + session.totalDue : '浏览 ' + list.length + ' 张');
+    const skippedCount = readSkippedCues().length;
+    document.getElementById('restoreSkippedCue').hidden = !skippedCount;
+    document.getElementById('reviewSessionMeta').textContent = '今日已复习 ' + reviewed + ' 张 · ' + (cueMode === 'due' ? '实际尚待 ' + session.totalDue : '浏览 ' + list.length + ' 张') + (skippedCount ? ' · 本机暂缓 '+skippedCount+' 张' : '');
     document.getElementById('cueProgress').style.width = (reviewed + list.length ? 100 * reviewed / (reviewed + list.length) : 0) + '%';
     const deck = document.getElementById('cueDeckEl');
     if (list.length === 0) {
-      deck.textContent = cueMode === 'due' && session.totalDue && session.cards.length === 0 ? '已达到今日随身复习上限。可主动提高上限；未完成的卡仍保留在 Mac 的复习计划中。' : pack.cues.length ? '当前范围已完成或没有匹配项，可切换学科或浏览全部 CUE。' : '尚无缓存 CUE，请连接 Mac 同步题库。';
+      deck.textContent = skippedCount && session.totalDue ? '暂无可显示的卡片。本机暂缓的卡仍未复习，可恢复后继续。' : cueMode === 'due' && session.totalDue && session.cards.length === 0 ? '已达到今日随身复习上限。可主动提高上限；未完成的卡仍保留在 Mac 的复习计划中。' : pack.cues.length ? '当前范围已完成或没有匹配项，可切换学科或浏览全部 CUE。' : '尚无缓存 CUE，请连接 Mac 同步题库。';
 
       return;
     }
@@ -684,6 +695,7 @@
           <button class="btn btn-sm" onclick="speakCue()">🔊 朗读</button>
           <button class="btn btn-sm" onclick="prevCue()">‹ 上一题</button>
           <button class="btn btn-sm" onclick="nextCue()">下一题 ›</button>
+          <button class="btn btn-sm" onclick="skipCueToday()">今日暂缓</button>
           <button class="btn btn-sm" onclick="handoffCue()">接力到 Mac</button>
         </div>
         ${cueAnswerVisible ? `
@@ -702,6 +714,22 @@
     `;
   }
 
+  function skippedCueKey() { return 'jy-cue-deferred:' + (pack.hostId || 'unpaired') + ':' + M.localDate(); }
+  function readSkippedCues() {
+    try { const ids = JSON.parse(localStorage.getItem(skippedCueKey()) || '[]'); return Array.isArray(ids) ? ids.filter(id=>typeof id==='string') : []; } catch (_) { return []; }
+  }
+  function skipCueToday() {
+    const card = getFilteredCues()[cueIndex]; if (!card) return;
+    try { localStorage.setItem(skippedCueKey(), JSON.stringify([...new Set([...readSkippedCues(),card.id])])); }
+    catch (_) { showToast('本机无法保存暂缓状态'); return; }
+    cueIndex = 0; cueAnswerVisible = false; renderCueView(); showToast('本机今日暂缓，不计评分 · 暂不同步至 Mac');
+  }
+  function restoreLastSkippedCue() {
+    const ids = readSkippedCues(); if (!ids.length) return;
+    const id = ids.pop();
+    try { localStorage.setItem(skippedCueKey(), JSON.stringify(ids)); } catch (_) { showToast('恢复失败'); return; }
+    cueIndex = Math.max(0, getFilteredCues().findIndex(c=>c.id===id)); cueAnswerVisible = false; renderCueView(); showToast('已恢复本机待复习');
+  }
   function cursorKey() { return 'jy-cue-cursor:' + (pack.hostId || 'unpaired') + ':' + M.localDate(); }
   function persistCueCursor(id) {
     try { localStorage.setItem(cursorKey(), JSON.stringify({id, mode:cueMode,subject:activeSubject,limit:reviewLimit})); } catch (_) {}
@@ -1135,6 +1163,15 @@
     enterLiveAfterSync = false;
   };
 
+  window.__JACKYUN_LIVE_FAILURE__ = function(message) {
+    document.getElementById('liveFailureDetail').textContent = message;
+    document.getElementById('liveFailureNotice').hidden = false;
+    updateHeaderStats();
+  };
+  window.__JACKYUN_PREPARE_LIVE__ = function() {
+    window.__JACKYUN_PAUSE_SYNC__ = true;
+  };
+
   function renderConnectionDiagnostics() {
     try {
       const d = JSON.parse(bridge?.getConnectionDiagnostics?.() || '{}');
@@ -1151,7 +1188,7 @@
   }
   function retryConnection() { try { bridge?.requestConnectionRetry?.(); } catch (_) {} renderConnectionDiagnostics(); }
   function shareDiagnostics() { if (bridge?.shareConnectionDiagnostics) bridge.shareConnectionDiagnostics(); else showToast('当前版本不支持诊断分享'); }
-  setInterval(renderConnectionDiagnostics, 3000);
+  setInterval(() => { renderConnectionDiagnostics(); updateHeaderStats(); }, 3000);
   function openNativeMacHub() {
     if (bridge && bridge.openMacConnectHub) bridge.openMacConnectHub();
   }
@@ -1176,7 +1213,7 @@
   });
   let lastAutoSync = 0;
   function autoSync() {
-    if (storageReadError || syncing || Date.now()<nextAutoSyncAt || activeTab==='cue' || activeTab==='notes' || document.hidden || cueAnswerVisible || ['INPUT','TEXTAREA'].includes(document.activeElement?.tagName) || noteDraftDirty || Date.now() - lastAutoSync < 45000 || !bridge?.syncRememberedMac) return;
+    if (window.__JACKYUN_PAUSE_SYNC__ || storageReadError || syncing || Date.now()<nextAutoSyncAt || activeTab==='cue' || activeTab==='notes' || document.hidden || cueAnswerVisible || ['INPUT','TEXTAREA'].includes(document.activeElement?.tagName) || noteDraftDirty || Date.now() - lastAutoSync < 45000 || !bridge?.syncRememberedMac) return;
     if (!document.getElementById('macIpInput').value.trim() || document.getElementById('macPinInput').value.trim()) return;
     // Don't re-download a fresh cache every minute when there are no pending edits.
     if (!pendingCount() && pack.exportedAt && Date.now()-Date.parse(pack.exportedAt) < 5*60*1000) return;
@@ -1204,6 +1241,7 @@
   const initialTab = typeof location !== 'undefined' ? location.hash.slice(1) : '';
   if (['cue','notes','schedule','focus','mac'].includes(initialTab)) switchTab(initialTab);
   else if (initialTab === 'tasks') switchTab('today');
+  window.__JACKYUN_OFFLINE_READY__ = true;
   setTimeout(autoSync, 2000);
 </script>
 </body>

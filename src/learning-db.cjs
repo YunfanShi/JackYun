@@ -1093,9 +1093,18 @@ function openLearningDb(dataDir) {
       ...(typeof patch.subjectName === 'string' ? { subjectName: patch.subjectName.trim() } : {}),
       ...(typeof patch.unit === 'string' ? { unit: patch.unit.trim() } : {}),
       ...(typeof patch.prompt === 'string' && patch.prompt.trim() ? { prompt: patch.prompt.trim() } : {}),
+      ...(typeof patch.subtitle === 'string' ? { subtitle: patch.subtitle.trim() } : {}),
       ...(typeof patch.answer === 'string' ? { answer: patch.answer } : {}),
       ...(typeof patch.status === 'string' && ALLOWED_STATUSES.has(patch.status) ? { status: patch.status } : {}),
       ...(Array.isArray(patch.markingPoints) ? { markingPoints: patch.markingPoints } : {}),
+      ...(Array.isArray(patch.weakPoints) ? { weakPoints: patch.weakPoints } : {}),
+      ...(patch.reviewSkippedOn === null || typeof patch.reviewSkippedOn === 'string'
+        ? { reviewSkippedOn: patch.reviewSkippedOn || null }
+        : {}),
+      ...(patch.snoozeUntil === null || typeof patch.snoozeUntil === 'string'
+        ? { snoozeUntil: patch.snoozeUntil || null }
+        : {}),
+      ...(typeof patch.reviewSuspended === 'boolean' ? { reviewSuspended: patch.reviewSuspended } : {}),
       id: current.id,
       version: Math.max(1, Number(current.version || 1)) + 1,
       updatedAt: now,
@@ -1141,6 +1150,8 @@ function openLearningDb(dataDir) {
     const row = db.prepare('SELECT payload_json FROM cues WHERE id = ?').get(cueId);
     if (!row) throw new Error(`未找到对应的 CUE (${cueId})`);
     const cue = JSON.parse(row.payload_json);
+    const pointRecall=require('./cue-point-recall.cjs').normalizePointRecall(reviewInput.pointRecall || reviewInput.evidence?.pointRecall,cue.markingPoints?.length);
+    const evidence={...(reviewInput.evidence||{}),...(pointRecall?{pointRecall}:{})};
     const now = typeof reviewInput.reviewedAt === 'string' && reviewInput.reviewedAt ? reviewInput.reviewedAt : new Date().toISOString();
     if (!Number.isFinite(Date.parse(now))) throw new Error('复习时间无效');
     const reviewId = typeof reviewInput.id === 'string' && reviewInput.id.trim() ? reviewInput.id.trim() : `${cueId}:${now}`;
@@ -1155,7 +1166,7 @@ function openLearningDb(dataDir) {
     const keepCurrent = reviewInput.preserveNewer === true && Date.parse(cue.lastReviewedAt) > Date.parse(now);
     const explicitInterval = reviewInput.intervalDays != null && Number.isFinite(Number(reviewInput.intervalDays));
     const plan = grade && !explicitInterval && !keepCurrent
-      ? require('./cue-fsrs-runtime.cjs').scheduleFsrsReview(cue, listCueReviews(cueId, 200), grade, new Date(now), undefined, reviewInput.evidence)
+      ? require('./cue-fsrs-runtime.cjs').scheduleFsrsReview(cue, listCueReviews(cueId, 200), grade, new Date(now), undefined, evidence)
       : null;
     const intervalDays = plan ? plan.intervalDays :
       Number.isFinite(Number(reviewInput.intervalDays))
@@ -1178,13 +1189,26 @@ function openLearningDb(dataDir) {
       nextReviewDate: typeof reviewInput.nextReviewDate === 'string' && reviewInput.nextReviewDate ? reviewInput.nextReviewDate : (plan?.nextReviewDate || nextDate),
       ...(grade ? { fsrsGrade: grade } : {}),
       ...(plan?.scheduleReason ? { scheduleReason: plan.scheduleReason } : {}),
-      ...(reviewInput.evidence && typeof reviewInput.evidence === 'object' ? { evidence: reviewInput.evidence } : {}),
+      ...(pointRecall ? {pointRecall,...(pointRecall.hinted.length?{recallMode:'hinted'}:pointRecall.independent.length===pointRecall.total?{recallMode:'independent'}:{})} : {}),
+      ...(Object.keys(evidence).length ? { evidence } : {}),
       intervalDays,
       easeFactor: Number.isFinite(Number(reviewInput.easeFactor)) ? Number(reviewInput.easeFactor) : (Number(cue.easeFactor) || 2.5),
     };
+    // Companion notes are review metadata, not an edit to the learning content.
+    // Merge in the same transaction so writing a weak point cannot make a just-reviewed card due again.
+    let weakPointPatch = {};
+    if (reviewInput.weakPointSource === 'chatgpt' && reviewObj.note && (status === 'unclear' || status === 'partial')) {
+      const note = reviewObj.note.slice(0, 180);
+      const previous = Array.isArray(cue.weakPoints) ? cue.weakPoints : [];
+      const index = previous.findIndex(w => w && String(w.text || '').trim().toLowerCase() === note.toLowerCase());
+      weakPointPatch = { weakPoints: index >= 0
+        ? previous.map((w,i) => i === index ? { ...w, updatedAt: now, missCount: (Number(w.missCount) || 1) + 1 } : w)
+        : [...previous.slice(-7), { text: note, source:'chatgpt', updatedAt:now, missCount:1 }] };
+    }
     // Backfilled offline history must not rewind a newer review already on Mac.
     const updatedCue = keepCurrent ? cue : {
       ...cue,
+      ...weakPointPatch,
       ...(plan ? { fsrsStability: plan.stability, fsrsDifficulty: plan.difficulty, fsrsLapses: plan.lapses, fsrsReps: plan.reps, fsrsTodayAnchor: plan.todayAnchor } : {}),
       status,
       intervalDays: reviewObj.intervalDays,
@@ -1231,6 +1255,33 @@ function openLearningDb(dataDir) {
       throw error;
     }
     return { review: reviewObj, cue: updatedCue };
+  }
+
+  function correctLatestCueReview(cueId, grade, expectedGrade, rawPointRecall) {
+    if (![1,2,3,4].includes(grade)) throw new Error('无效更正评分');
+    const cue = getCue(cueId);
+    const history = listCueReviews(cueId, 200);
+    const prior = history.find(r=>!r.practiceOnly);
+    if (!cue || !prior || localDateKey(prior.reviewedAt)!==localDateKey() || cue.lastReviewedAt!==prior.reviewedAt) throw new Error('未找到当前最新复习记录');
+    const pointRecall=require('./cue-point-recall.cjs').normalizePointRecall(rawPointRecall,cue.markingPoints?.length);
+    if (prior.fsrsGrade === grade && (!pointRecall || JSON.stringify(pointRecall)===JSON.stringify(prior.pointRecall))) return {review:prior,cue};
+    if (expectedGrade && prior.fsrsGrade!==expectedGrade) throw new Error('原评分已变化，请刷新');
+    if (history.filter(r=>!r.practiceOnly && localDateKey(r.reviewedAt)===localDateKey()).length!==1) throw new Error('当天存在多次复习，不能自动确定更正对象');
+    const status = grade===1?'unclear':grade===2?'partial':'stable';
+    const plan = require('./cue-fsrs-runtime.cjs').scheduleFsrsReview(cue,history,grade,new Date(prior.reviewedAt),undefined,pointRecall?{pointRecall}:undefined);
+    const review = {...prior, pointRecall, evidence:pointRecall?{...(prior.evidence||{}),pointRecall}:undefined, recallMode:pointRecall?.hinted.length?'hinted':pointRecall?.independent.length===pointRecall?.total && pointRecall?'independent':undefined, status,fsrsGrade:grade, sameDayWeak:false, weakestStatus:undefined, note:undefined,
+      intervalDays:plan.intervalDays,nextReviewDate:plan.nextReviewDate,scheduleReason:plan.scheduleReason,
+      scoreCorrection:{previousGrade:prior.fsrsGrade,correctedAt:new Date().toISOString()}};
+    let streak=0;for(const r of history.filter(r=>r.id!==prior.id&&!r.practiceOnly)){if(r.status!=='stable'||r.sameDayWeak)break;streak++;}
+    const updated={...cue,status,intervalDays:plan.intervalDays,nextReviewDate:plan.nextReviewDate,streak:status==='stable'?streak+1:0,
+      fsrsStability:plan.stability,fsrsDifficulty:plan.difficulty,fsrsLapses:plan.lapses,fsrsReps:plan.reps,fsrsTodayAnchor:plan.todayAnchor};
+    db.exec('BEGIN');
+    try {
+      upsertReviewStmt.run(review.id,review.cueId,review.taskKey||'',review.subjectId||'',review.subjectName||'',status,'',review.reviewedAt,review.nextReviewDate,0,review.intervalDays,review.easeFactor||2.5,JSON.stringify(review));
+      upsertCueStmt.run(updated.id,updated.subjectName||'',updated.unit||'',updated.prompt||'',updated.answer||'',status,JSON.stringify(updated),updated.updatedAt);
+      rebuildRawStateFromSql();recordAudit('cue_review_correction','Corrected original rating for '+cueId);db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');throw error;}
+    return {review,cue:updated};
   }
 
   function hasCueReview(id) {
@@ -3632,6 +3683,75 @@ function openLearningDb(dataDir) {
     };
   }
 
+  // Canonical progress snapshot. Count cards, not rating events; repeat reviews never
+  // inflate today's completion or overwrite the first independent grade distribution.
+  function getCueProgress(options = {}) {
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(options.today || '') ? options.today : localDateKey();
+    const week = Array.from({ length: 7 }, (_, i) => addCalendarDaysYmd(today, i - 6));
+    const daily = new Map(week.map(date => [date, new Set()]));
+    const blank = () => ({ total: 0, due: 0, overdue: 0, deferred: 0, snoozed: 0, suspended: 0, unreviewed: 0, reviewedToday: 0, firstGrades: { A: 0, B: 0, C: 0, D: 0, unknown: 0 } });
+    const overall = blank();
+    const subjects = new Map(), cards = new Map(), seenToday = new Set();
+    for (const row of db.prepare('SELECT id, subject_name, payload_json FROM cues').all()) {
+      let cue;
+      try { cue = JSON.parse(row.payload_json); } catch { continue; }
+      if (!cue || typeof cue !== 'object') continue;
+      const subject = String(row.subject_name || '').trim() || '未分类';
+      if (!subjects.has(subject)) subjects.set(subject, { subject, ...blank() });
+      const bucket = subjects.get(subject);
+      cards.set(row.id, bucket);
+      for (const summary of [overall, bucket]) {
+        summary.total++;
+        if (cue.reviewSuspended) { summary.suspended++; continue; }
+        if (!cue.lastReviewedAt) summary.unreviewed++;
+        if (cue.reviewSkippedOn === today) summary.deferred++;
+        else if (cue.snoozeUntil > today) summary.snoozed++;
+        else if (isCueDueOnDate(cue, today)) {
+          summary.due++;
+          if (cue.nextReviewDate && cue.nextReviewDate < today) summary.overdue++;
+        }
+      }
+    }
+    // Canonical rows normally use ISO timestamps; julianday also handles explicit offsets.
+    const start = new Date(week[0] + 'T00:00:00').toISOString();
+    const end = new Date(addCalendarDaysYmd(today, 1) + 'T00:00:00').toISOString();
+    const rows = db.prepare(`SELECT cue_id, reviewed_at, payload_json FROM cue_reviews
+      WHERE practice_only = 0 AND julianday(reviewed_at) >= julianday(?) AND julianday(reviewed_at) < julianday(?)
+      ORDER BY julianday(reviewed_at), id`).all(start, end);
+    let repeatReviewsToday = 0;
+    for (const row of rows) {
+      const bucket = cards.get(row.cue_id);
+      if (!bucket) continue;
+      let review;
+      try { review = JSON.parse(row.payload_json); } catch { continue; }
+      if (review?.practiceOnly) continue;
+      const date = localDateKey(row.reviewed_at);
+      daily.get(date)?.add(row.cue_id);
+      if (date !== today) continue;
+      if (seenToday.has(row.cue_id)) { repeatReviewsToday++; continue; }
+      seenToday.add(row.cue_id);
+      const label = ({ 4: 'A', 3: 'B', 2: 'C', 1: 'D' })[review.fsrsGrade] || 'unknown';
+      for (const summary of [overall, bucket]) {
+        summary.reviewedToday++;
+        summary.firstGrades[label]++;
+      }
+    }
+    return {
+      date: today, ...overall, repeatReviewsToday,
+      subjects: [...subjects.values()].sort((a,b) => b.due - a.due || a.subject.localeCompare(b.subject)),
+      history: week.map(date => ({ date, reviewed: daily.get(date).size })),
+    };
+  }
+
+  function getCueLearningAnalytics(options = {}) {
+    const { buildCueLearningAnalytics } = require('./cue-learning-analytics.cjs');
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(options.today || '') ? options.today : localDateKey();
+    const parse = rows => rows.flatMap(row=>{try {return [JSON.parse(row.payload_json)];}catch{return [];}});
+    const cues = parse(db.prepare('SELECT payload_json FROM cues').all());
+    const reviews = db.prepare('SELECT r.payload_json, r.practice_only FROM cue_reviews r JOIN cues c ON c.id = r.cue_id').all().flatMap(row=>{try {const review=JSON.parse(row.payload_json);return [{...review,practiceOnly:Boolean(row.practice_only)||review.practiceOnly}];}catch{return [];}});
+    return buildCueLearningAnalytics({cues,reviews,exams:listExamTracks(),today,isDue:isCueDueOnDate,localDateKey,addDays:addCalendarDaysYmd,options});
+  }
+
   function getStudyInsights(options = {}) {
     const todayYmd = typeof options.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.today)
       ? options.today
@@ -3736,6 +3856,7 @@ function openLearningDb(dataDir) {
     getCue,
     updateCue,
     recordCueReview,
+    correctLatestCueReview,
     listCueReviews,
     hasCueReview,
     listSyncBackups,
@@ -3764,6 +3885,8 @@ function openLearningDb(dataDir) {
     deleteExamTrack,
     getStats,
     getStudyInsights,
+    getCueProgress,
+    getCueLearningAnalytics,
     listTrash,
     restoreTrashItem,
     emptyTrash,

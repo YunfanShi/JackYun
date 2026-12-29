@@ -25,6 +25,7 @@ const {
   autoStartLocalAiServer,
 } = require('./desktop-ai-local.cjs');
 const { handleLocalAiParseFileRoute } = require('./file-parser.cjs');
+const { handleDeepSeekToolsRoute } = require('./deepseek-tools.cjs');
 const { handleWindowsApi, focusMainWindow, openPresetWindow } = require('./window-api.cjs');
 const { handleTimetableApi, handleFocusApi } = require('./focus-api.cjs');
 const { openFocusDb } = require('./focus-db.cjs');
@@ -32,6 +33,8 @@ const { openLearningDb } = require('./learning-db.cjs');
 const { defaultFocusEngine } = require('./focus-engine.cjs');
 const { syncBundledPlugins } = require('./plugin-platform.cjs');
 const { handleHarnessApi, defaultHarness } = require('./agent-harness.cjs');
+const { handleGoalsJobsApi } = require('./agent-goals-jobs.cjs');
+const { getActiveReleaseChannel, seedChannelFromStableReadOnly } = require('./release-channel.cjs');
 const { handleMcpApi } = defaultHarness.mcpManager;
 const { handleSkillsApi } = require('./skills-store.cjs');
 const { handleAiChatsApi } = require('./ai-chat-db.cjs');
@@ -58,6 +61,17 @@ const sdkSource = readFileSync(join(__dirname, 'module-sdk.js'), 'utf8');
 
 if (!globalThis.__jackyunProcessGuardsInstalled) {
   globalThis.__jackyunProcessGuardsInstalled = true;
+  // Auto-seed Dev/Beta with a safe read-only snapshot of Stable on first launch
+  try {
+    const ch = getActiveReleaseChannel();
+    const targetDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
+    if (ch.id !== 'stable' && targetDir && process.env.JACKYUN_DISABLE_STABLE_SEED !== '1') {
+      const seedRes = seedChannelFromStableReadOnly({ channelId: ch.id, targetDataDir: targetDir, force: false });
+      if (seedRes.seeded) {
+        console.log(`[jackyun-channel] Seeded ${ch.id.toUpperCase()} from Stable read-only snapshot (${seedRes.filesCopied.length} DBs, ${seedRes.notesCopied} notes)`);
+      }
+    }
+  } catch {}
   const FATAL_STARTUP_CODES = new Set(['EADDRINUSE', 'EACCES']);
   const formatGuardError = (err) => {
     if (!err) return 'Unknown error';
@@ -590,6 +604,17 @@ http.Server.prototype.emit = function (event, ...args) {
         try {
           const ldb = openLearningDb(dataDir);
           const insights = ldb.getStudyInsights();
+          const cueProgress = ldb.getCueProgress();
+          const dueSubject = String(url.searchParams.get('subject') || '').trim().slice(0, 120);
+          const dueUnit = String(url.searchParams.get('unit') || '').trim().slice(0,120);
+          const requestedMode = url.searchParams.get('mode');
+          let planIds;
+          try {
+            const raw = url.searchParams.get('planIds');
+            if (raw && raw.length <= 24000) { const parsed=JSON.parse(raw); if(Array.isArray(parsed)) planIds=parsed.filter(x=>typeof x==='string').slice(0,120); }
+          } catch {}
+          const cueAnalytics = ldb.getCueLearningAnalytics({subject:dueSubject,unit:dueUnit,mode:requestedMode,budget:url.searchParams.get('budget'),planIds});
+          let dueCount = dueSubject ? (cueProgress.subjects.find(s => s.subject === dueSubject)?.due || 0) : cueProgress.due;
           const allExams = Array.isArray(ldb.listExamTracks?.()) ? ldb.listExamTracks() : [];
           const nowMs = Date.now();
           const exams = allExams
@@ -601,7 +626,7 @@ http.Server.prototype.emit = function (event, ...args) {
               return {
                 id: e.id,
                 title: e.title || e.subjectName || '考试',
-                subjectName: e.subjectName || '',
+                subjectName: e.subjectName || e.subject || '',
                 examDate: e.examDate || '',
                 daysLeft,
                 papersLeft,
@@ -632,11 +657,11 @@ http.Server.prototype.emit = function (event, ...args) {
           } catch {}
           let dueCues = [];
           try {
-            const qRes = ldb.queryCues({ dueOnly: true, limit: 24 });
-            const dueIds = new Set((qRes?.items || []).map((c) => c.id));
+            const qRes = requestedMode ? null : ldb.queryCues({ dueOnly: true, limit: 24, ...(dueSubject ? { subject: dueSubject } : {}) });
+            dueCount = requestedMode ? cueAnalytics.plan.eligibleCount : qRes.total;
+            const dueIds = new Set(requestedMode ? cueAnalytics.plan.selectedIds.slice(0,16) : (qRes?.items || []).map(c=>c.id));
             if (dueIds.size > 0) {
-              const snap = ldb.exportWorkspaceSnapshot?.();
-              const allCues = Array.isArray(snap?.cues) ? snap.cues : [];
+              const allCues = [...dueIds].map(id => ldb.getCue(id)).filter(Boolean);
               dueCues = allCues
                 .filter((c) => c && dueIds.has(c.id) && !c.reviewSuspended)
                 .slice(0, 16)
@@ -659,6 +684,11 @@ http.Server.prototype.emit = function (event, ...args) {
             ok: true,
             checkedAt: nowMs,
             insights,
+            cueProgress,
+            cueAnalytics,
+            dueCount,
+            dueSubject,
+            dueUnit,
             exams,
             tasks,
             dueCues,
@@ -737,40 +767,61 @@ http.Server.prototype.emit = function (event, ...args) {
           }
 
           if (url.pathname === '/__desktop/v1/companion/cue-direct-rate') {
-            const ratings = Array.isArray(body.ratings) ? body.ratings.slice(0, 15) : [];
+            const ratings = Array.isArray(body.ratings)
+              ? body.ratings.slice(0, 15)
+              : (body && typeof body.cueId === 'string' && body.cueId.trim() ? [body] : []);
             if (!ratings.length) {
               response.writeHead(400, corsHeaders);
               response.end(JSON.stringify({ ok: false, error: '缺少评分记录' }));
               return;
             }
+            const { localDateKey } = require('./learning-db.cjs');
             const ldb = openLearningDb(dataDir);
-            const snap = ldb.exportWorkspaceSnapshot?.();
-            const cueMap = new Map((Array.isArray(snap?.cues) ? snap.cues : []).map((c) => [c.id, c]));
             const nowIso = new Date().toISOString();
+            const todayYmd = typeof localDateKey === 'function' ? localDateKey() : nowIso.slice(0, 10);
+            const plusDaysYmd = (days) => {
+              const d = new Date();
+              d.setDate(d.getDate() + days);
+              return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            };
             let saved = 0;
+            const acknowledged = [];
             for (const r of ratings) {
               if (!r || typeof r.cueId !== 'string' || !r.cueId.trim()) continue;
-              const g = Number(r.grade);
-              const status = r.status === 'unclear' || r.status === 'partial' || r.status === 'stable'
-                ? r.status
-                : g === 1 ? 'unclear' : g === 2 ? 'partial' : 'stable';
+              const cid = r.cueId.trim();
+              let g = Number(r.grade);
+              if (r.unskip === true) {
+                try {
+                  ldb.updateCue(cid, { reviewSkippedOn: null });
+                  saved += 1; acknowledged.push(cid);
+                } catch { /* skip missing cue */ }
+                continue;
+              }
+              if (r.skipped === true) {
+                const days = Math.max(1, Math.min(90, Number(r.snoozeDays) || 1));
+                try {
+                  ldb.updateCue(cid, { reviewSkippedOn: todayYmd, ...(days > 1 ? { snoozeUntil: plusDaysYmd(days) } : {}) });
+                  saved += 1; acknowledged.push(cid);
+                } catch { /* skip missing cue */ }
+                continue;
+              }
+              const existingCue = ldb.getCue(cid);
+              if (!existingCue || existingCue.reviewSkippedOn === todayYmd || !Number.isInteger(g) || g < 1 || g > 4) continue;
+              const pointRecall=require('./cue-point-recall.cjs').normalizePointRecall(r.pointRecall,existingCue.markingPoints?.length);
+              g=require('./cue-point-recall.cjs').pointRecallGrade(g,pointRecall);
+              const status = g === 1 ? 'unclear' : g === 2 ? 'partial' : 'stable';
               const note = typeof r.note === 'string' ? r.note.trim().slice(0, 180) : '';
               try {
-                ldb.recordCueReview({ cueId: r.cueId.trim(), status, note });
-                if (note && (status === 'unclear' || status === 'partial')) {
-                  const existingCue = cueMap.get(r.cueId.trim());
-                  const prevWp = Array.isArray(existingCue?.weakPoints) ? existingCue.weakPoints : [];
-                  const matchIdx = prevWp.findIndex((w) => w && String(w.text || '').trim().toLowerCase() === note.toLowerCase());
-                  const nextWp = matchIdx >= 0
-                    ? prevWp.map((w, idx) => idx === matchIdx ? { ...w, updatedAt: nowIso, missCount: (Number(w.missCount) || 1) + 1 } : w)
-                    : [...prevWp.slice(-7), { text: note, source: 'chatgpt', updatedAt: nowIso, missCount: 1 }];
-                  ldb.updateCue(r.cueId.trim(), { weakPoints: nextWp });
-                }
-                saved += 1;
+                const id = typeof r.reviewId === 'string' && /^companion:[a-zA-Z0-9_-]{8,150}$/.test(r.reviewId) ? r.reviewId : undefined;
+                const reviewedAt = typeof r.reviewedAt === 'string' && Number.isFinite(Date.parse(r.reviewedAt)) ? new Date(r.reviewedAt).toISOString() : undefined;
+                if (r.correction === true) ldb.correctLatestCueReview(cid,g,r.expectedGrade,pointRecall);
+                else ldb.recordCueReview({ cueId: cid, grade: g, status, note, pointRecall, weakPointSource:'chatgpt',
+                  ...(id ? { id } : {}), ...(reviewedAt ? { reviewedAt } : {}), preserveNewer:true });
+                saved += 1; acknowledged.push(cid);
               } catch { /* skip missing cue */ }
             }
             response.writeHead(200, corsHeaders);
-            response.end(JSON.stringify({ ok: true, saved }));
+            response.end(JSON.stringify({ ok: true, saved, acknowledged }));
             return;
           }
 
@@ -1404,6 +1455,10 @@ http.Server.prototype.emit = function (event, ...args) {
     handleLocalAiParseFileRoute(request, response);
     return true;
   }
+  if (url.pathname === '/__desktop/v1/deepseek/tools') {
+    handleDeepSeekToolsRoute(request, response, process.env.JACKYUN_DATA_DIR || '');
+    return true;
+  }
   if (url.pathname.startsWith('/__desktop/v1/stt/')) {
     return handleSttApi(request, response, url);
   }
@@ -1415,6 +1470,17 @@ http.Server.prototype.emit = function (event, ...args) {
   }
   if (url.pathname === '/__desktop/v1/harness') {
     handleHarnessApi(request, response);
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/agent/goals-jobs') {
+    handleGoalsJobsApi(request, response, getDataDir());
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/channel/sync-from-stable' && request.method === 'POST') {
+    const ch = getActiveReleaseChannel();
+    const res = seedChannelFromStableReadOnly({ channelId: ch.id, targetDataDir: getDataDir(), force: true });
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify({ ok: true, result: res }));
     return true;
   }
   if (url.pathname === '/__desktop/v1/mcp') {

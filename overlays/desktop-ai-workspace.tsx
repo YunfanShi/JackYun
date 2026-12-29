@@ -13,7 +13,7 @@ import { memo, useReducer, useCallback, useEffect, useMemo, useRef, useState } f
 import Link from 'next/link';
 import { workspaceStorage } from '@/lib/sync/repository';
 import { readAiStream } from './desktop-ai-stream';
-import { formatToolFeedback } from './desktop-tool-feedback';
+import { formatToolFeedback, humanizeToolName } from './desktop-tool-feedback';
 import { hasRunawayRepetition } from './desktop-repetition-guard';
 import DesktopMarkdownRenderer from './desktop-markdown-renderer';
 import {
@@ -36,6 +36,7 @@ import {
   type SelectedStudyItem,
 } from './desktop-ai-study-tools';
 import DesktopMcpHub from './desktop-mcp-hub';
+import DesktopAiGoalsPanel from './desktop-ai-goals-panel';
 import { AiMemoryModal, MultiModelArenaModal, type AiMemoryItem } from './desktop-ai-power-tools';
 import {
   PersonaMarketModal,
@@ -72,6 +73,7 @@ import {
   LEGACY_DRAFTS_STORAGE_KEY,
   MAX_ATTACHMENTS,
   MAX_IMAGE_BYTES,
+  readImageAsOptimizedDataUrl,
   MAX_RICH_DOC_BYTES,
   MAX_TEXT_CHARS,
   MAX_TEXT_FILE_BYTES,
@@ -81,6 +83,7 @@ import {
   ROLE_PRESETS,
   STORAGE_KEY,
   ThinkingStreamBox,
+  WebSourcesBar,
   buildUserPayloadText,
   createConversation,
   downloadTextFile,
@@ -164,11 +167,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
       if (!data || !data.ok) return;
-      setCompanionWebAi({
+      const nextState = {
         online: Boolean(data.companionOnline),
         openProviders: Array.isArray(data.openProviders) ? data.openProviders.map((item: unknown) => String(item || '').toLowerCase()) : [],
         providerModels: data.providerModels && typeof data.providerModels === 'object' ? data.providerModels : {},
-      });
+      };
+      setCompanionWebAi((prev) => (JSON.stringify(prev) === JSON.stringify(nextState) ? prev : nextState));
     } catch {
       // ignore transient network errors
     }
@@ -193,7 +197,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   useEffect(() => {
     void refreshCompanionWebAiStatus();
     const timer = window.setInterval(() => {
-      void refreshCompanionWebAiStatus();
+      if (!document.hidden) void refreshCompanionWebAiStatus();
     }, 8000);
     return () => window.clearInterval(timer);
   }, [refreshCompanionWebAiStatus]);
@@ -241,6 +245,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
     workspaces?: Array<{ id: string; label: string; path: string }>;
   } | null>(null);
   const [mcpHubOpen, setMcpHubOpen] = useState(false);
+  const [goalsPanelOpen, setGoalsPanelOpen] = useState(false);
   const [memoryModalOpen, setMemoryModalOpen] = useState(false);
   const [arenaModalOpen, setArenaModalOpen] = useState(false);
   const [ragModalOpen, setRagModalOpen] = useState(false);
@@ -1568,6 +1573,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       { cmd: '/voice', desc: isEn ? 'Launch ChatGPT-style Real-Time Voice Live' : '启动沉浸式语音实时对话（Voice Live）', badge: '语音', run: () => { setInput(''); toggleVoiceCallMode(); } },
       { cmd: '/temp', desc: isEn ? 'Toggle Temporary Incognito Chat' : '切换无痕临时对话（不入库、不记记忆）', badge: '无痕', run: () => { setInput(''); toggleTemporaryChat(); } },
       { cmd: '/mcp', desc: isEn ? 'Open MCP & Local Workspaces Hub' : '打开 MCP 与本地工作区能力中心', badge: 'MCP', run: () => { setInput(''); setMcpHubOpen(true); } },
+      { cmd: '/goals', desc: isEn ? 'Open Learning Goals & Background Agent Jobs' : '打开长期学习目标与后台 Agent 任务队列', badge: '目标', run: () => { setInput(''); setGoalsPanelOpen(true); } },
       { cmd: '/memory', desc: isEn ? 'Manage persistent cross-chat AI memories' : '管理跨对话长期记忆库', badge: '记忆', run: () => { setInput(''); setMemoryModalOpen(true); } },
       { cmd: '/arena', desc: isEn ? 'Compare 2–3 models side-by-side' : '多模型同台并发对比（Arena）', badge: '对比', run: () => { setInput(''); setArenaModalOpen(true); } },
       { cmd: '/compact', desc: isEn ? 'Compress older chat context to save tokens' : '智能压缩当前长对话历史上下文', badge: '压缩', run: () => { setInput(''); void compactCurrentConversation(); } },
@@ -1812,7 +1818,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
         });
         continue;
       }
-      if (file.type.startsWith('image/')) {
+      if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif|svg)$/i.test(file.name || '')) {
         if (visionCap === 'no') {
           report.push({
             name: file.name,
@@ -1828,12 +1834,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             name: file.name,
             status: 'skipped',
             reason: isEn
-              ? `Too large (${formatBytesMB(file.size)} > 4 MB limit).`
-              : `超过单图上限（${formatBytesMB(file.size)} > 4 MB）。`,
+              ? `Too large (${formatBytesMB(file.size)} > ${formatBytesMB(MAX_IMAGE_BYTES)} limit).`
+              : `超过单图上限（${formatBytesMB(file.size)} > ${formatBytesMB(MAX_IMAGE_BYTES)}）。`,
           });
           continue;
         }
-        const dataUrl = await readFileAsDataUrl(file);
+        const dataUrl = await readImageAsOptimizedDataUrl(file);
         if (!dataUrl) {
           report.push({ name: file.name, status: 'skipped', reason: isEn ? 'Read failed.' : '图片读取失败。' });
           continue;
@@ -1844,8 +1850,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             name: file.name,
             status: 'skipped',
             reason: isEn
-              ? `Total payload would exceed 18 MB limit (${formatBytesMB(currentPayloadBytes + encodedBytes)}).`
-              : `已跳过：编码后总请求体将超过 18 MB 上限（预计 ${formatBytesMB(currentPayloadBytes + encodedBytes)}）。`,
+              ? `Total payload would exceed ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)} limit (${formatBytesMB(currentPayloadBytes + encodedBytes)}).`
+              : `已跳过：编码后总请求体将超过 ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)} 上限（预计 ${formatBytesMB(currentPayloadBytes + encodedBytes)}）。`,
           });
           continue;
         }
@@ -1869,8 +1875,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             name: file.name,
             status: 'skipped',
             reason: isEn
-              ? `Too large (${formatBytesMB(file.size)} > 16 MB parser limit).`
-              : `超过 16 MB 文档解析上限（当前 ${formatBytesMB(file.size)}）。`,
+              ? `Too large (${formatBytesMB(file.size)} > ${formatBytesMB(MAX_RICH_DOC_BYTES)} parser limit).`
+              : `超过 ${formatBytesMB(MAX_RICH_DOC_BYTES)} 文档解析上限（当前 ${formatBytesMB(file.size)}）。`,
           });
           continue;
         }
@@ -1908,7 +1914,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             report.push({
               name: file.name,
               status: 'skipped',
-              reason: isEn ? 'Total payload would exceed 18 MB limit.' : '已跳过：总附件体积超过 18 MB 上限。',
+              reason: isEn ? `Total payload would exceed ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)} limit.` : `已跳过：总附件体积超过 ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)} 上限。`,
             });
             continue;
           }
@@ -1949,8 +1955,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           name: file.name,
           status: 'skipped',
           reason: isEn
-            ? `Too large (${formatBytesMB(file.size)} > 300 KB). Import into Knowledge Base for full retrieval.`
-            : `超过 300 KB 限制（${formatBytesMB(file.size)}）；建议导入「知识库 / PDF」进行完整检索。`,
+            ? `Too large (${formatBytesMB(file.size)} > ${formatBytesMB(MAX_TEXT_FILE_BYTES)}). Import into Knowledge Base for full retrieval.`
+            : `超过 ${formatBytesMB(MAX_TEXT_FILE_BYTES)} 限制（${formatBytesMB(file.size)}）；建议导入「知识库 / PDF」进行完整检索。`,
         });
         continue;
       }
@@ -2260,8 +2266,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 controller.abort();
                 throw new Error('检测到模型持续重复内容，已停止生成；已保留现有内容，可以调整问题或切换模型后重试。');
               }
+            } else if (ev.type === 'context_compacted') {
+              const removed = Number(ev.removedCount || 0);
+              setStatus(isEn ? `${selectedModel.displayName} · Compacted ${removed} older turns…` : `${selectedModel.displayName} · 已自动压缩 ${removed} 条早期上下文…`);
             } else if (ev.type === 'tool_start') {
-              setStatus(`${selectedModel.displayName} · 正在调用工具 ${String(ev.name || '')}…`);
+              const { label } = humanizeToolName(String(ev.name || ''), isEn ? 'en' : 'zh');
+              setStatus(isEn ? `${selectedModel.displayName} · Running ${label}…` : `${selectedModel.displayName} · 正在执行「${label}」…`);
             } else if (ev.type === 'tool_result' && ev.traceItem) {
               liveTrace = [...liveTrace, ev.traceItem as ToolTraceItem];
               syncLiveAgentMsg(true);
@@ -2721,8 +2731,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
       if (queued) dispatchSendQueue({ type: 'pause', conversationId: active.id });
       setVisionNotice(
         isEn
-          ? `Attachments total ${formatBytesMB(payloadBytes)}, exceeding the 18 MB request limit. Remove one or more files before sending.`
-          : `当前附件编码总大小 ${formatBytesMB(payloadBytes)}，已超过 18 MB 请求上限，请先移除部分附件后再发送。`,
+          ? `Attachments total ${formatBytesMB(payloadBytes)}, exceeding the ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)} request limit. Remove one or more files before sending.`
+          : `当前附件编码总大小 ${formatBytesMB(payloadBytes)}，已超过 ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)} 请求上限，请先移除部分附件后再发送。`,
       );
       return;
     }
@@ -3596,6 +3606,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   {m.elapsedMs ? <span>· {(m.elapsedMs / 1000).toFixed(1)}s</span> : null}
                   {m.charsPerSec ? <span>· {m.charsPerSec} tok/s</span> : null}
                 </div>
+                <WebSourcesBar toolTrace={m.toolTrace} isEn={isEn} />
                 {m.toolTrace && m.toolTrace.length > 0 && (
                   <div className="mb-2.5 space-y-2">
                     {m.toolTrace.map((t, idx) => {
@@ -3760,6 +3771,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                           </div>
                         );
                       }
+                      const toolMeta = humanizeToolName(t.call.name, isEn ? 'en' : 'zh');
                       return (
                         <details
                           key={idx}
@@ -3771,12 +3783,15 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                                 : 'bg-emerald-500/[0.08]'
                           }`}
                         >
-                          <summary className={`cursor-pointer font-medium ${isRejected ? 'text-[var(--muted-foreground)]' : isError ? 'text-rose-400' : 'text-emerald-400'}`}>
-                            {isRejected
-                              ? (isEn ? `Cancelled · ${t.call.name}` : `已取消操作 · ${t.call.name}`)
-                              : isError
-                                ? (isEn ? `Failed · ${t.call.name}` : `工具执行失败 · ${t.call.name}`)
-                                : (isEn ? `Tool · ${t.call.name} ${t.output?.durationMs !== undefined ? `(${t.output.durationMs}ms)` : ''}` : `已调用工具 · ${t.call.name} ${t.output?.durationMs !== undefined ? `(${t.output.durationMs}ms)` : ''}`)}
+                          <summary className={`flex cursor-pointer items-center gap-1.5 font-medium ${isRejected ? 'text-[var(--muted-foreground)]' : isError ? 'text-rose-400' : 'text-emerald-400'}`}>
+                            <span aria-hidden="true" className="material-icons-round text-[14px]">{toolMeta.icon}</span>
+                            <span>
+                              {isRejected
+                                ? (isEn ? `Cancelled · ${toolMeta.label}` : `已取消 · ${toolMeta.label}`)
+                                : isError
+                                  ? (isEn ? `Failed · ${toolMeta.label}` : `执行失败 · ${toolMeta.label}`)
+                                  : (isEn ? `${toolMeta.label}${t.output?.durationMs !== undefined ? ` · ${t.output.durationMs}ms` : ''}` : `已完成 · ${toolMeta.label}${t.output?.durationMs !== undefined ? ` · ${t.output.durationMs}ms` : ''}`)}
+                            </span>
                           </summary>
                           <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap rounded-lg bg-black/20 p-2 font-mono text-[11px] text-[var(--muted-foreground)]">
                             {JSON.stringify({ args: t.call.args, result: t.output?.result ?? t.output?.error ?? (isRejected ? 'cancelled_by_user' : null) }, null, 2)}
@@ -5170,6 +5185,16 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
                 <button
                   type="button"
+                  onClick={() => setGoalsPanelOpen(true)}
+                  className="flex items-center justify-between gap-1 rounded-xl bg-white/[0.05] px-2.5 py-2 text-[11.5px] font-medium text-white/75 ring-1 ring-white/[0.07] transition-all hover:bg-white/[0.11] hover:text-white"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <span className="material-icons-round text-[14px] opacity-80">flag</span>
+                    <span className="truncate">{isEn ? 'Goals & Jobs' : '目标与后台任务'}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setMcpHubOpen(true)}
                   className="flex items-center justify-between gap-1 rounded-xl bg-white/[0.05] px-2.5 py-2 text-[11.5px] font-medium text-white/75 ring-1 ring-white/[0.07] transition-all hover:bg-white/[0.11] hover:text-white"
                 >
@@ -5710,8 +5735,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     <div className="flex items-center justify-between text-[10px] text-[var(--muted-foreground)]">
                       <span>
                         {isEn
-                          ? `Attachments: ${attachments.length}/${MAX_ATTACHMENTS} · Encoded payload: ${formatBytesMB(totalAttachmentPayloadBytes)} / 18 MB`
-                          : `已附加 ${attachments.length}/${MAX_ATTACHMENTS} 个文件 · 编码后总请求体：${formatBytesMB(totalAttachmentPayloadBytes)} / 18 MB`}
+                          ? `Attachments: ${attachments.length}/${MAX_ATTACHMENTS} · Encoded payload: ${formatBytesMB(totalAttachmentPayloadBytes)} / ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)}`
+                          : `已附加 ${attachments.length}/${MAX_ATTACHMENTS} 个文件 · 编码后总请求体：${formatBytesMB(totalAttachmentPayloadBytes)} / ${formatBytesMB(MAX_TOTAL_PAYLOAD_BYTES)}`}
                       </span>
                       <button type="button" onClick={() => { setAttachments([]); setAttachmentReport([]); }} className="text-rose-400 hover:underline">
                         {isEn ? 'Clear all' : '清空附件'}
@@ -6461,7 +6486,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       ref={fileInputRef}
                       type="file"
                       multiple
-                      accept=".pdf,.docx,.pptx,.xlsx,.rtf,.doc,.html,.htm,.txt,.md,.json,.csv,.py,.ts,.tsx,.js,.jsx,.java,.cpp,.c,.rs,.go,.sql,.css,.tex,.yml,.yaml,.png,.jpg,.jpeg,.webp"
+                      accept="image/*,.pdf,.docx,.pptx,.xlsx,.xls,.rtf,.doc,.odt,.ods,.odp,.epub,.ipynb,.html,.htm,.xml,.txt,.md,.json,.csv,.tsv,.log,.py,.ts,.tsx,.js,.jsx,.java,.cpp,.c,.h,.rs,.go,.swift,.kt,.sql,.css,.scss,.tex,.yml,.yaml,.toml,.ini,.sh,.zsh,.heic,.heif,.avif,.gif,.bmp,.tiff,.tif,.svg,.png,.jpg,.jpeg,.webp"
                       className="hidden"
                       onChange={(e) => {
                         void handleFilesSelected(e.target.files);
@@ -7381,6 +7406,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
             .catch(() => {});
         }}
       />
+      <DesktopAiGoalsPanel open={goalsPanelOpen} onClose={() => setGoalsPanelOpen(false)} />
       <DesktopMcpHub
         variant="modal"
         open={mcpHubOpen}

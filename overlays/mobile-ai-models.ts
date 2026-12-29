@@ -14,9 +14,9 @@ export type MobileHistoryMessage = { role: string; content:string; failed?:boole
   attachments?:MobileTextAttachment[]; images?:MobileImageAttachment[] };
 export type MobileWireMessage = {role:string;content:string|Array<{type:'text';text:string}|{type:'image_url';image_url:{url:string}} >};
 
-export const MOBILE_AI_LIMITS = { attachments: 4, imageBytes: 4*1024*1024, fileBytes: 8*1024*1024,
-  imageEncodedBytes: 9*1024*1024, historyEncodedBytes: 13*1024*1024, textChars: 22000, perFileTextChars: 12000,
-  textFileBytes: 512*1024 } as const;
+export const MOBILE_AI_LIMITS = { attachments: 12, imageBytes: 100*1024*1024, fileBytes: 100*1024*1024,
+  imageEncodedBytes: 120*1024*1024, historyEncodedBytes: 150*1024*1024, textChars: 48000, perFileTextChars: 24000,
+  textFileBytes: 20*1024*1024 } as const;
 
 interface ModelRecord { id?: string; name?:string; kind?:string; supportsVision?:boolean; visionCapability?:string; loaded?:boolean; state?:string }
 
@@ -62,13 +62,17 @@ export function mobileMessageText(message: MobileHistoryMessage): string {
   return text;
 }
 
-export function mobileStudyMessages(history: MobileHistoryMessage[], allowVision = false): MobileWireMessage[] {
+export function mobileStudyMessages(
+  history: MobileHistoryMessage[],
+  allowVision = false,
+  maxImageBudget: number = MOBILE_AI_LIMITS.historyEncodedBytes,
+): MobileWireMessage[] {
   let from = 0;
   history.forEach((m, index) => { if (m.isContextDivider) from = index + 1; });
   const selected=history.slice(from).filter(m => !m.failed && !m.isContextDivider &&
     ['user','assistant'].includes(m.role) && (m.content?.trim() || m.attachments?.length || m.images?.length) &&
     !['error','streaming','interrupted'].includes(m.status || '')).slice(-16);
-  let imageBudget:number = MOBILE_AI_LIMITS.historyEncodedBytes;
+  let imageBudget:number = maxImageBudget;
   let textBudget = 44000;
   const rows:MobileWireMessage[] = [];
   // Newest question is always retained first. Older images and text must not expand

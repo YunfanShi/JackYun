@@ -524,7 +524,10 @@ export function evaluateCueMemory(
   };
 }
 
+export interface CuePointRecall { total:number; independent:number[]; hinted:number[]; missed:number[] }
 export interface FsrsReviewEvidence {
+  /** Explicit per-mark recall evidence; absent for legacy ambiguous scores. */
+  pointRecall?: CuePointRecall;
   /** Marking-point coverage ratio in [0, 1] from Answer Card. */
   markingCoverage?: number;
   /** Active recall focus duration in seconds on this card. */
@@ -798,6 +801,19 @@ export function scheduleFsrsReview(
     }
   }
 
+  const pointRecall = evidence?.pointRecall;
+  if (pointRecall && pointRecall.total > 0) {
+    if (pointRecall.missed.length > 0) {
+      intervalDays = 1;
+      calibrationNotes.push('仍未答出采分点：明日闭卷验证');
+    } else if (pointRecall.hinted.length > 0) {
+      const complete = pointRecall.independent.length + pointRecall.hinted.length === pointRecall.total;
+      const cap = Math.min(3,config.maxIntervalDays,maxExamInterval,examDaysRemaining!==null&&examDaysRemaining<=2?1:Infinity);
+      const floor = complete && grade===2 && cap>=2 && (examDaysRemaining===null || examDaysRemaining>2) ? 2 : 1;
+      intervalDays = Math.min(cap,Math.max(floor,intervalDays));
+      calibrationNotes.push('提示后答出：短间隔独立回忆（不计独立掌握）');
+    }
+  }
   const nextReviewDate = addDaysYmd(reviewedDate, intervalDays);
   const gradeLabel = grade === 1 ? '○ 忘了' : grade === 2 ? '△ 模糊' : grade === 3 ? '√ 想起' : '⚡ 秒过';
   const rText = retrievabilityBefore !== null ? `，当前保持率 ${Math.round(retrievabilityBefore * 100)}%` : '，首次建立记忆';

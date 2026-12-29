@@ -712,7 +712,7 @@ export default function DesktopCueBatchImages({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/*,.png,.jpg,.jpeg,.webp,.heic,.heif,.gif,.bmp,.tiff,.tif,.avif,.svg"
                 multiple
                 className="hidden"
                 onChange={(e) => {

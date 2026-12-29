@@ -727,6 +727,8 @@
           cardPrompt: job.cardPrompt || '',
           sessionMode: job.sessionMode === 'ai-batch' ? 'ai-batch' : 'single',
           aiStyle: job.aiStyle || 'batch-qa',
+          learningMode:job.learningMode || 'feynman',
+          learningPlan:job.learningPlan,
           batchItems: Array.isArray(job.batchItems) ? job.batchItems : [],
           remainingCount: Number(job.remainingCount) || 0,
           updatedAt: Date.now(),
@@ -1503,22 +1505,106 @@
     renderBatchHud();
   }
 
+  const pendingCueSkips = new Set();
+  const handledSkipTags = new Set();
+  const skipTagKey = item => 'jy-skip-tag:' + item.code + ':' + item.cueId;
+  const cueLearningModePrompts = {
+    quick: '【快速回忆】一次 3–5 张简短知识卡，先独立回忆；只检查必要定义、公式和适用条件。错了先锁首次评分，只给最小提示，不要求长讲解或新增变式。',
+    feynman: '【深度费曼】每波 1–3 张，先让我用自己的话解释原理和适用条件，只追问必要遗漏，不提前剧透。根据独立表现评分。',
+    weak: '【薄弱点专项】只复习本批已有薄弱卡。定位第一个概念或关系错误；提示救回不能改写首次档位，不自动出变式或新增卡。',
+    exam: '【考前冲刺】知识点复习而非限时模考。保留英文考纲术语，聚焦必要定义、公式条件与易混点，先独立作答再反馈，不扩大考纲或新增题。',
+  };
+  const cueLearningModeRule = mode => cueLearningModePrompts[mode] || cueLearningModePrompts.feynman;
+  const skipInstruction = '【暂缓规则】我明确说整张卡没学过、不重要或跳过时，输出 [[JY: 实际编号=SKIP]]，不评分、不讲解、不再提问此卡，继续其余题；部分未学先询问是否暂缓，不自动给通过。';
+  async function changeBatchSkip(cueId, skip, notifyAi = false) {
+    const item = cueHudState?.batchItems?.find(b => b.cueId === cueId);
+    if (!item || item.ratedGrade || standaloneRatingInFlight || pendingCueSkips.has(cueId) || Boolean(item.skipped) === skip) return;
+    pendingCueSkips.add(cueId);
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'CUE_QUIZ_COMMAND', payload: { type: skip ? 'batch-skip' : 'batch-unskip', cueId, code: item.code } });
+      if (!resp?.ok || !resp.result?.sessionMeta) throw new Error(resp?.error || 'Mac 未确认');
+      if (cueHudState?.batchItems?.some(b => b.cueId === cueId && b.code === item.code)) {
+        cueHudState = { ...cueHudState, batchItems: cueHudState.batchItems.map(b => b.cueId === cueId ? { ...b, skipped: skip } : b) };
+        if (cueHudBatchDraft) cueHudBatchDraft.items = cueHudBatchDraft.items.filter(b => b.cueId !== cueId);
+        renderBatchHud();
+        broadcastCueStateToWorkspace();
+      }
+      if (!skip) { try { sessionStorage.setItem(skipTagKey(item), '1'); } catch {} }
+      setCueHudToast(skip ? '已暂缓今日复习，不计评分' : '已恢复为待复习');
+      if (notifyAi && skip) void quickSendInChatGpt('请将 ' + item.code + ' 今日暂缓，不评分、不讲解、不再提问；继续其余未评卡。');
+      return true;
+    } catch (e) { setCueHudToast('暂缓操作未确认：' + e.message); return false; }
+    finally { pendingCueSkips.delete(cueId); }
+  }
+  function parseBatchSkipCodes(text, items) {
+    const codes = new Set();
+    for (const tag of String(text || '').matchAll(/\[\[JY:\s*([^\]]+)\]\]/gi)) {
+      for (const m of tag[1].matchAll(/(?:^|[,，;；]\s*)([BS]\d+-\d+)\s*=\s*SKIP(?=\s*(?:[,，;；]|$))/gi)) codes.add(m[1].toUpperCase());
+    }
+    return items.filter(b => codes.has(String(b.code).toUpperCase()));
+  }
+
+  let standaloneRatingInFlight = false;
+  const standaloneRatingReceipts = new Map();
+  function directRatingReceipt(item) {
+    const key = String(item.code || '') + ':' + item.cueId + ':' + item.grade + ':' + JSON.stringify(item.pointRecall||null) + ':' + (item.manualNonce || '');
+    if (!standaloneRatingReceipts.has(key)) {
+      if (standaloneRatingReceipts.size > 250) standaloneRatingReceipts.delete(standaloneRatingReceipts.keys().next().value);
+      standaloneRatingReceipts.set(key, {reviewId:'companion:'+crypto.randomUUID(), reviewedAt:new Date().toISOString()});
+    }
+    return standaloneRatingReceipts.get(key);
+  }
+  async function commitStandaloneRatings(draftItems, valid, sig) {
+    if (standaloneRatingInFlight) return;
+    standaloneRatingInFlight = true;
+    const batch = cueHudState?.batchItems?.map(b => b.code + ':' + b.cueId).join(',');
+    try {
+      const ratings = valid.map(r => ({ ...r, ...directRatingReceipt(draftItems.find(it=>it.cueId===r.cueId) || r) }));
+      const resp = await chrome.runtime.sendMessage({ type:'CUE_DIRECT_RATE', payload:{ ratings } });
+      if (!resp?.ok) throw new Error(resp?.error || 'Mac 未确认');
+      const ack = new Set(resp.result?.acknowledged || []);
+      const confirmed = valid.filter(r => ack.has(r.cueId));
+      if (cueHudState?.batchItems?.map(b=>b.code+':'+b.cueId).join(',') !== batch) return;
+      const rm = new Map(confirmed.map(r=>[r.cueId,r]));
+      cueHudState = { ...cueHudState, batchItems: cueHudState.batchItems.map(b => {
+        const r=rm.get(b.cueId);
+        return r ? {...b,ratedGrade:r.grade,hitPoints:r.hitPoints || [],missedPoints:r.missedPoints || [],pointRecall:r.pointRecall} : b;
+      }) };
+      if (cueHudBatchDraft) {
+        cueHudBatchDraft.items = cueHudBatchDraft.items.filter(it => rm.get(it.cueId)?.grade !== it.grade);
+        if (!cueHudBatchDraft.items.length) clearBatchSyncDraft();
+      }
+      if (confirmed.length) {
+        cueHudLastSyncedSummary = {count:confirmed.length,syncedAt:Date.now(),items:draftItems.filter(it=>ack.has(it.cueId)).map(it=>({code:it.code,grade:it.grade,label:({1:'忘了',2:'模糊',3:'想起',4:'秒过'})[it.grade]}))};
+        void chrome.runtime.sendMessage({ type:'CUE_QUIZ_SYNC_STATE', payload:{batchItems:cueHudState.batchItems} }).catch(()=>{});
+      }
+      if (confirmed.length === valid.length) {
+        cueHudLastSyncedBatchSig = sig;
+        setCueHudToast('已确认写入 '+confirmed.length+' 张评分');
+      } else setCueHudToast('部分评分未确认，请点击同步重试；未确认卡不计完成');
+    } catch(e) { setCueHudToast('评分尚未写入：'+e.message+'。已保留待同步记录'); }
+    finally { standaloneRatingInFlight = false; renderBatchHud(); broadcastCueStateToWorkspace(); }
+  }
+
   function commitBatchSyncDraft() {
     if (!cueHudBatchDraft) return;
     const draftItems = Array.isArray(cueHudBatchDraft.items) ? [...cueHudBatchDraft.items] : [];
     const valid = draftItems
-      .filter((it) => it.grade >= 1 && it.grade <= 4)
+      .filter((it) => it.grade >= 1 && it.grade <= 4 && !pendingCueSkips.has(it.cueId) && !cueHudState?.batchItems?.find(b => b.cueId === it.cueId)?.skipped)
       .map((it) => ({
         cueId: it.cueId,
         grade: it.grade,
         status: it.grade === 1 ? 'unclear' : it.grade === 2 ? 'partial' : 'stable',
         ...(it.note ? { note: it.note } : {}),
-        ...(Array.isArray(it.hitPoints) && it.hitPoints.length ? { hitPoints: it.hitPoints } : {}),
-        ...(Array.isArray(it.missedPoints) && it.missedPoints.length ? { missedPoints: it.missedPoints } : {}),
+        ...(it.correction ? { correction: true, expectedGrade: cueHudState?.batchItems?.find(b=>b.cueId===it.cueId)?.ratedGrade } : {}),
+        ...(it.pointRecall ? {pointRecall:it.pointRecall} : {}),
+        hitPoints: Array.isArray(it.hitPoints) ? it.hitPoints : [],
+        missedPoints: Array.isArray(it.missedPoints) ? it.missedPoints : [],
       }));
     const sig = cueHudBatchDraft.sig;
-    cueHudLastSyncedBatchSig = sig;
     const isStandalone = Boolean(cueHudState?.isStandalone);
+    if (isStandalone && valid.length) { void commitStandaloneRatings(draftItems, valid, sig); return; }
+    cueHudLastSyncedBatchSig = sig;
     clearBatchSyncDraft();
     if (!valid.length) return;
     // Optimistically update local batchItems so pills & marking-point checklist reflect synced grades immediately
@@ -1530,14 +1616,15 @@
           const matched = rm.get(it.cueId);
           if (!matched) return it;
           const totalPts = Array.isArray(it.markingPoints) ? it.markingPoints.length : 0;
-          const defaultAllHit = totalPts > 0 && matched.grade === 4 && !matched.hitPoints && !matched.missedPoints
+          const defaultAllHit = totalPts > 0 && matched.grade === 4 && !matched.hitPoints?.length && !matched.missedPoints?.length
             ? Array.from({ length: totalPts }, (_, idx) => idx + 1)
             : undefined;
           return {
             ...it,
             ratedGrade: matched.grade,
-            ...(matched.hitPoints ? { hitPoints: matched.hitPoints } : defaultAllHit ? { hitPoints: defaultAllHit } : {}),
-            ...(matched.missedPoints ? { missedPoints: matched.missedPoints } : defaultAllHit ? { missedPoints: [] } : {}),
+            hitPoints: matched.hitPoints?.length ? matched.hitPoints : defaultAllHit || [],
+            missedPoints: matched.missedPoints || [],
+            pointRecall:matched.pointRecall,
           };
         }),
       };
@@ -1553,15 +1640,6 @@
       })),
       syncedAt: Date.now(),
     };
-    if (isStandalone) {
-      chrome.runtime.sendMessage({ type: 'CUE_DIRECT_RATE', payload: { ratings: valid } })
-        .then(() => {
-          setCueHudToast(`✓ 已直接写入 ${valid.length} 题评分与错因到 JackYun SQLite`);
-          broadcastCueStateToWorkspace();
-        })
-        .catch(() => setCueHudToast('写入失败，请确认 JackYun Desktop 正在运行'));
-      return;
-    }
     sendCueHudCommand(
       { type: 'batch-rate', ratings: valid },
       `✓ 已同步 ${valid.length} 题评分到 JackYun`,
@@ -1608,6 +1686,8 @@
     window.addEventListener('jy-cue-action', (ev) => {
       const d = ev?.detail || {};
       if (d.action === 'commit') commitBatchSyncDraft();
+      else if (d.action === 'skip-slot' && d.cueId) void changeBatchSkip(d.cueId, true, true);
+      else if (d.action === 'restore-slot' && d.cueId) void changeBatchSkip(d.cueId, false);
       else if (d.action === 'cancel') { clearBatchSyncDraft(); setCueHudToast('已取消本轮自动同步'); }
       else if (d.action === 'confirm-edit-proposal' && d.sig) {
         const prop = cueHudEditProposals.find((p) => p.sig === d.sig);
@@ -1677,6 +1757,7 @@
                 delete copy.ratedGrade;
                 delete copy.hitPoints;
                 delete copy.missedPoints;
+                delete copy.pointRecall;
                 return copy;
               }),
             };
@@ -1690,11 +1771,19 @@
         // Allow user to edit/override ANY card's grade even AFTER it was auto-confirmed!
         if (cueHudState && Array.isArray(cueHudState.batchItems)) {
           const item = cueHudState.batchItems.find((b) => b.cueId === d.cueId);
-          if (item) {
+          if (item && !item.skipped && !pendingCueSkips.has(item.cueId)) {
             const order = [4, 3, 2, 1];
             const cur = Number(item.ratedGrade) || 0;
             const nextGrade = cur ? order[(order.indexOf(cur) + 1) % order.length] : 3;
             const nextStatus = nextGrade === 1 ? 'unclear' : nextGrade === 2 ? 'partial' : 'stable';
+            if (cueHudState.isStandalone) {
+              if (standaloneRatingInFlight) { setCueHudToast('正在确认评分，请稍候'); return; }
+              const updated = {...item,grade:nextGrade,hitPoints:nextGrade===4?(item.markingPoints||[]).map((_,i)=>i+1):[],missedPoints:[],pointRecall:undefined,manual:true,correction:Boolean(cur),manualNonce:String(Date.now())};
+              const remaining = (cueHudBatchDraft?.items || []).filter(b=>b.cueId!==item.cueId);
+              cueHudBatchDraft = {sig:'manual:'+Date.now(),items:[...remaining,updated],countdown:0,paused:true};
+              commitBatchSyncDraft();
+              return;
+            }
             cueHudState = {
               ...cueHudState,
               batchItems: cueHudState.batchItems.map((b) => (b.cueId === d.cueId ? { ...b, ratedGrade: nextGrade } : b)),
@@ -1704,12 +1793,8 @@
               cueHudBatchDraft.items = cueHudBatchDraft.items.map((it) => (it.cueId === d.cueId ? { ...it, grade: nextGrade } : it));
             }
             renderBatchHud();
-            const ratingPayload = [{ cueId: d.cueId, grade: nextGrade, status: nextStatus }];
-            if (cueHudState.isStandalone) {
-              chrome.runtime.sendMessage({ type: 'CUE_DIRECT_RATE', payload: { ratings: ratingPayload } }).catch(() => {});
-            } else {
-              sendCueHudCommand({ type: 'batch-rate', ratings: ratingPayload }, `✓ 已改档：${item.code || `#${item.slot}`} → ${GRADE_LABELS[nextGrade]}`, false);
-            }
+            const ratingPayload = [{ cueId: d.cueId, grade: nextGrade, status: nextStatus, correction: Boolean(cur), hitPoints: nextGrade === 4 ? (item.markingPoints || []).map((_,i)=>i+1) : [], missedPoints: [] }];
+            sendCueHudCommand({ type: 'batch-rate', ratings: ratingPayload }, `正在同步改档：${item.code || `#${item.slot}`} → ${GRADE_LABELS[nextGrade]}`, false);
           }
         }
       } else if (d.action === 'cycle-tag' && cueHudBatchDraft) {
@@ -1734,7 +1819,7 @@
       } else if (d.action === 'continue') {
         if (cueHudBatchDraft && cueHudBatchDraft.items?.length) commitBatchSyncDraft();
         const unrated = Array.isArray(cueHudState?.batchItems)
-          ? cueHudState.batchItems.filter((b) => !(b.ratedGrade >= 1 && b.ratedGrade <= 4))
+          ? cueHudState.batchItems.filter((b) => !b.skipped && !pendingCueSkips.has(b.cueId) && !(b.ratedGrade >= 1 && b.ratedGrade <= 4))
           : [];
         if (unrated.length > 0) {
           const lines = unrated.map((item) => {
@@ -1749,10 +1834,14 @@
           const msg = [
             `【JackYun AI 主导复习 · 继续本批剩余 ${unrated.length} 题】`,
             '请继续按我们的费曼引导规则向我提问以下尚未定分的题目（不要剧透答案）：',
+            '三色采分点必须逐点区分：M+ 独立答出（含无信息的中立澄清），M~ 给出实际提示后自己答出/不熟练，M- 经尝试和提示仍不能答出或只重复你给出的答案。三类互斥，未核实不标红；输出全部三类，空类用 0（如 [[JY: 实际编号=C|M+1|M~2|M-3]]，无红点写 M-0）。提示后答出不算首次独立成功，但不得标红；若先发过评分，核对原话及后续提示完成情况，用 JY_CORRECT 更新采分点且不虚增独立档位。',
+          skipInstruction,
+            '如果我指出首次评分有误，核对首次原话后用 [[JY_CORRECT: 实际编号=A|M+1,2]] 更正原评分；教学后复测只在正文说明，不再次输出 JY 或 JY_CORRECT。',
+            cueLearningModeRule(cueHudState?.learningMode),
             '1. **英文学科必须保留英文提问 & 讲错必给英文考场表达**：凡是英文原题/A-Level 学科，发问必须保留英文题干或核心英文术语（可附简短中文辅助，严禁纯中文发问）；讲解错题/定义时必须给「中文原理解释 + 英文考场标准定义/答案 + 核心英文关键词」。',
-            '2. **逐句核对原话 + OWTE 意译得分 + 区分未学内容**：严禁把我说对的观点反诬为“误区”；除严格定义题外，只要大白话逻辑等价即算 `M+`；若我明确说某点「老师没教/没学过」，属于未学内容不扣分，按已学范围评定。',
+            '2. **逐句核对原话 + OWTE 意译得分 + 区分未学内容**：严禁把我说对的观点反诬为“误区”；除严格定义题外，只要大白话逻辑等价即算 `M+`；若我明确说某点「老师没教/没学过」，属于未学内容，询问是否暂缓而非自动定分。',
             '3. **多轮苏格拉底追问（不急着判死刑）**：我用语音转文字作答，若疑似识别错字、没说全、或只差半步，可无剧透连续追问 1–3 轮帮我自己想出，未定分前不输出 `[[JY: ...]]`。',
-            '4. **严格明确的 A/B/C/D 评分标准（提示救回不算对 + 用户指定档位绝对优先）**：A=首次独立全对无提示无概念错；B=无概念错且未靠你给公式/思路提示，仅漏说1个次要细节经中立追问自己补全；C=概念混淆/选错方向，或**经你给公式/原理提示才改对**（提示救回的得分点必须记入 `M-`，绝不算 `M+`、绝不给 B/满分！）；D=不会/方向全错。**只要我明确说「这题给我评 A/B/C/D」，无条件以我为准**！',
+            '4. **严格明确的 A/B/C/D 评分标准（提示救回不算对 + 用户指定档位绝对优先）**：A=首次独立全对无提示无概念错；B=无概念错且未靠你给公式/思路提示，仅漏说1个次要细节经中立追问自己补全；C=概念混淆/选错方向，或**经你给公式/原理提示才改对**（提示救回的得分点必须记入 `M~`，绝不算 `M+`、绝不给 B/满分！）；D=不会/方向全错。**只要我明确说「这题给我评 A/B/C/D」，无条件以我为准**！',
             '5. **讲透再刹车 & CUE 修改提案**：有错漏时先按讲解前表现锁分并写 `[[JY: ' + sampleCode + '=C(错因)|M+1|M-2]]`，对照原话讲透（含英文考场标准表达与关键词）后停住等我确认再进下一题。若发现 CUE 题目/答案/采分点本身有误、太死板或含未学超纲点，先说明原因再附 `[[JY_EDIT: ' + sampleCode + ' | prompt=新题干 | answer=新答案 | points=点1; 点2 | reason=原因]]`（需我二次确认才入库）。',
             '',
             '--- 本批剩余未评 CUE 题库（参考答案先保密）---',
@@ -1760,7 +1849,7 @@
           ].join('\n');
           void quickSendInChatGpt(msg);
         } else {
-          void quickSendInChatGpt('本批所有题目都已经评完啦！请告诉我本批已结束，我准备进入下一批。');
+          void quickSendInChatGpt('本批卡片均已评分或暂缓，请结束本批，不要再次提问暂缓卡。');
         }
       } else if (d.action === 'ask-slot' && (d.code || d.slot)) {
         const label = d.code || `#${d.slot}`;
@@ -1787,14 +1876,19 @@
         // Auto-commit any pending unclicked ratings BEFORE finishing & saving the session!
         if (cueHudBatchDraft && cueHudBatchDraft.items?.length) commitBatchSyncDraft();
         if (cueHudState?.isStandalone) {
-          cueHudState = null;
-          broadcastCueStateToWorkspace();
+          if (standaloneRatingInFlight || cueHudBatchDraft?.items?.length) { setCueHudToast('还有待确认评分，请同步后再结束'); return; }
+          chrome.runtime.sendMessage({ type:'CUE_QUIZ_SYNC_STATE', payload:{active:false} }).then(resp=>{
+            if (!resp?.ok) throw new Error(resp?.error || 'Mac 未确认');
+            cueHudState=null; cueHudLastSyncedSummary=null;
+            broadcastCueStateToWorkspace(); setCueHudToast('本批已结束，进度已保存');
+          }).catch(e=>setCueHudToast('结束未确认：'+e.message));
         } else {
           sendCueHudCommand({ type: 'finish-session' }, '正在通知桌面端打卡保存本轮记录…', false);
           cueHudState = null;
           broadcastCueStateToWorkspace();
         }
       } else if (d.action === 'start-standalone-batch' && Array.isArray(d.cues) && d.cues.length > 0) {
+        if (standaloneRatingInFlight || cueHudBatchDraft?.items?.length) { setCueHudToast('还有待确认评分，请先同步'); return; }
         const picked = d.cues.slice(0, 10);
         const batchNum = (Number(localStorage.getItem('jackyun_standalone_batch_seq') || '0') || 0) + 1;
         try { localStorage.setItem('jackyun_standalone_batch_seq', String(batchNum)); } catch { /* ignore */ }
@@ -1831,7 +1925,7 @@
           '【2. 认真核对原话 · OWTE 意译得分 · 区分「老师没教/超纲」与「遗忘」】：',
           '- **严禁曲解或反诬我原话**：评分和讲解前必须逐字核对我刚才说的内容，我已经答对的观点（例如我已明确说出「减少冗余不一定查询更快」）绝不能反过来写成“你的误区”！',
           '- **真实考场 OWTE 原则**：除明确要求 `Define / 严格定义` 的题需要关键术语准确外，其余解释/原理题**只要我用大白话说出等价核心逻辑即算命中 `M+`**，次要半句只做考场加分提醒不死板判 `✗`。',
-          '- **未学/超纲内容不扣分**：如果我明确说某个知识点或符号「老师没教 / 我们没学过」（如 `ON UPDATE CASCADE`、扩展符号），这属于尚未教授的内容而非遗忘，按我已学范围评定通过，并可顺手用下方 `[[JY_EDIT: ...]]` 提议把超纲点移出或标为选学。',
+          '- **未学/超纲内容不扣分**：如果我明确说某个知识点或符号「老师没教 / 我们没学过」（如 `ON UPDATE CASCADE`、扩展符号），这属于尚未教授的内容而非遗忘，先确认是否暂缓，不自动给通过；也可用下方 `[[JY_EDIT: ...]]` 提议把超纲点移出或标为选学。',
           '- 我用语音转文字作答，若方向对、只差半步或疑似识别错字，**可无剧透连续追问/引导 1–3 轮**帮我自己悟出，未定分前不输出 `[[JY: ...]]`。',
           '',
           '【3. 讲透再刹车（英文题必须同时给英文考场标准表达 + 关键词）】：',
@@ -1842,28 +1936,36 @@
           '  ④ **【硬性刹车】凡本轮有需讲解的错漏，本条回复必须在此停住**，问我「明白了吗？」等我确认后再抛下一组新题。',
           '',
           '【4. 严格明确的 A / B / C / D 四档评分标准（绝不与题面得分混用 · 提示救回不算对）】：',
-          '- **【铁律 · 提示救回 ≠ 独立掌握】**：凡是我**先选错/答错概念、靠你给出公式/原理/思路提示后才改对的得分点**，一律算独立作答失败，**必须记入 `M-` 纳入后续间隔复习，严禁标为 `M+` 或给满分**！只要核心点是靠提示改对的，最高只能评 **C（模糊）**，**严禁评 B 或 A**！',
+          '- **【铁律 · 提示救回 ≠ 独立掌握】**：凡是我**先选错/答错概念、靠你给出公式/原理/思路提示后才改对的得分点**，一律算独立作答失败，**必须记入 `M~` 纳入后续间隔复习，严禁标为 `M+` 或给满分**！只要核心点是靠提示改对的，最高只能评 **C（模糊）**，**严禁评 B 或 A**！',
           '- **A（秒过）**：首次独立回答即命中全部核心得分点（100% 或仅极微小表述差异），无须追问、无提示、无概念错误；',
           '- **B（想起）**：**没有任何概念错误、也未靠你给公式/思路提示**，仅首次表达漏说 1 个次要细节，经一句中立追问（如“还有补充吗？”）自己补全，或首次独立命中 ≥ 75% 核心得分点；',
-          '- **C（模糊）**：首次独立只答对部分（约 30%–70%）、存在概念混淆/选错方向，或**先答错后经你给出提示才改对**（改对的点记 `M-`）；',
+          '- **C（模糊）**：首次独立只答对部分（约 30%–70%）、存在概念混淆/选错方向，或**先答错后经你给出提示才改对**（改对的点记 `M~`）；',
           '- **D（忘了）**：完全答不上来 / 方向全错 / 直接说“不会”，需你完整从零讲解。',
           '- **【最高铁律 · 用户指定档位绝对优先】**：只要我明确说「这题给我评 A / B / C / D」或「我觉得这题算秒过/想起/模糊/忘了」，**无条件以我指定的档位为准**，立刻按我要求的档位输出 `[[JY: ...]]`！',
           `每轮只要有**刚刚最终定分**的题，就在回复最后一行用本批唯一编号（S${batchNum}-1..S${batchNum}-${picked.length}）写入同步标签（仍在追问未定分则不写）：`,
-          `[[JY: S${batchNum}-1=A|M+1,2,3, S${batchNum}-2=C(混淆实际与最大静摩擦)|M+1|M-2,3]]`,
+          `[[JY: S${batchNum}-1=A|M+1,2,3|M~0|M-0, S${batchNum}-2=C(混淆实际与最大静摩擦)|M+1|M~2|M-3]]`,
           '',
           '【5. 发现 CUE 题目/答案/采分点本身有误或过于死板时（提议修改 · 需我二次确认）】：',
           '- 如果讨论中发现某张 CUE 题干有歧义、参考答案有误/过时、或采分点不合理，先在正文跟我聊清楚问题与修改建议；',
           '- 并在回复末尾附上修改提案标签（只写需要改的字段，采分点用英文分号 `;` 隔开），右侧工作台会弹出**二次确认对比卡片**，等我点同意后才会写入题库：',
           `[[JY_EDIT: S${batchNum}-1 | prompt=改进后的题干 | answer=改进后的参考答案 | points=采分点1; 采分点2; 采分点3 | reason=修改原因]]`,
           '',
+          '三色采分点必须逐点区分：M+ 独立答出（含无信息的中立澄清），M~ 给出实际提示后自己答出/不熟练，M- 经尝试和提示仍不能答出或只重复你给出的答案。三类互斥，未核实不标红；输出全部三类，空类用 0（如 [[JY: 实际编号=C|M+1|M~2|M-3]]，无红点写 M-0）。提示后答出不算首次独立成功，但不得标红；若先发过评分，核对原话及后续提示完成情况，用 JY_CORRECT 更新采分点且不虚增独立档位。',
+          skipInstruction,
+          '如果首次评分有误，核对首次原话后用 [[JY_CORRECT: 实际编号=A|M+1,2]] 更正；教学后复测只在正文说明，不再次输出评分标签。',
+          cueLearningModeRule(d.learningMode),
+          '以上模式只改变提问节奏与选卡范围；与长讲解规则冲突时，以先独立尝试、最小必要提示、明确请求才完整讲解为准；同一张卡首次评分不得因提示后成功而提高。',
           '--- 本批 CUE 题库（参考答案先保密）---',
           cardsBlock,
           '',
           '请按上面规范，清晰地向我发起第一波提问！',
         ].join('\n');
+        const previousState = cueHudState;
         cueHudState = {
           active: true,
           isStandalone: true,
+          learningMode: Object.hasOwn(cueLearningModePrompts,d.learningMode) ? d.learningMode : 'feynman',
+          learningPlan:d.learningPlan,
           sessionMode: 'ai-batch',
           aiStyle: 'feynman',
           cueId: picked[0].id,
@@ -1885,15 +1987,22 @@
               active: true,
               sessionMode: 'ai-batch',
               batchNumber: batchNum,
+              learningMode:cueHudState.learningMode,
+              learningPlan:cueHudState.learningPlan || null,
               subjectName: cueHudState.subjectName,
               unit: cueHudState.unit,
               batchItems,
               activeCodes: batchItems.slice(0, 2).map((b) => b.code),
               remainingCount: cueHudState.remainingCount,
             },
-          })?.catch?.(() => {});
-        } catch {}
-        void quickSendInChatGpt(promptText);
+          }).then(resp => {
+            if (!resp?.ok || !resp.result?.sessionMeta?.active) throw new Error(resp?.error || 'Mac 未确认批次');
+            void quickSendInChatGpt(promptText);
+          }).catch(e => {
+            cueHudState = previousState; renderBatchHud(); broadcastCueStateToWorkspace();
+            setCueHudToast('未能开始复习：'+e.message);
+          });
+        } catch(e) { cueHudState=previousState; renderBatchHud(); setCueHudToast('未能开始复习'); }
       } else if (d.action === 'pull-state') {
         broadcastCueStateToWorkspace();
       }
@@ -1910,6 +2019,7 @@
 
     const items = cueHudState.batchItems;
     const ratedCount = items.filter((it) => it.ratedGrade >= 1 && it.ratedGrade <= 4).length;
+    const skippedCount = items.filter(it => it.skipped).length;
     const badge = cueHudShadow.querySelector('.badge');
     if (badge) badge.textContent = `${ratedCount}/${items.length}`;
     const titleEl = cueHudShadow.querySelector('.title');
@@ -1936,7 +2046,7 @@
     const nextBtn = cueHudShadow.querySelector('.next-batch-btn');
     if (nextBtn) {
       const rem = Number(cueHudState.remainingCount) || 0;
-      const allDone = ratedCount >= items.length;
+      const allDone = ratedCount + skippedCount >= items.length;
       nextBtn.classList.toggle('ready', allDone);
       nextBtn.textContent = allDone
         ? (rem > 0 ? `推送下一批（剩 ${rem} 题）` : '推送下一批')
@@ -2011,20 +2121,31 @@
         .map((n) => Number(n.replace(/^M/i, '')))
         .filter((n) => Number.isInteger(n) && n >= 1 && n <= 12);
     const pushItem = (matchedItem, grade, note = '', mpTail = '', isExplicitLetter = false) => {
-      if (!matchedItem || !matchedItem.cueId || seenCueIds.has(matchedItem.cueId) || !(grade >= 1 && grade <= 4)) return;
+      if (!matchedItem || !matchedItem.cueId || matchedItem.skipped || pendingCueSkips.has(matchedItem.cueId) || seenCueIds.has(matchedItem.cueId) || !(grade >= 1 && grade <= 4)) return;
       seenCueIds.add(matchedItem.cueId);
       const cleanNote = String(note || '').trim().slice(0, 80);
       const hitMatch = String(mpTail || '').match(/\|\s*M\+([0-9,，、M\s]+)/i);
       const missMatch = String(mpTail || '').match(/\|\s*M-([0-9,，、M\s]+)/i);
+      const hintMatch = String(mpTail || '').match(/\|\s*M[~～]([0-9,，、M\s]+)/i);
       let hitPoints = hitMatch ? parseNums(hitMatch[1]) : [];
-      const missedPoints = missMatch ? parseNums(missMatch[1]) : [];
+      let missedPoints = missMatch ? parseNums(missMatch[1]) : [];
       const totalPts = Array.isArray(matchedItem.markingPoints) ? matchedItem.markingPoints.length : 0;
       let normalizedGrade = grade;
+      let pointRecall;
+      if (hintMatch && totalPts > 0) {
+        const valid=ns=>[...new Set(ns.filter(n=>n<=totalPts))].sort((a,b)=>a-b);
+        missedPoints=valid(missedPoints);
+        const hinted=valid(parseNums(hintMatch[1])).filter(n=>!missedPoints.includes(n));
+        hitPoints=valid(hitPoints).filter(n=>!missedPoints.includes(n)&&!hinted.includes(n));
+        pointRecall={total:totalPts,independent:hitPoints,hinted,missed:missedPoints};
+        if(missedPoints.length===totalPts) normalizedGrade=1;
+        else if(hinted.length||missedPoints.length) normalizedGrade=hitPoints.length||hinted.length?2:Math.min(2,grade);
+      }
       if (totalPts > 0) {
         // Only apply raw-mark confusion guards for LEGACY numeric ratings (1-4).
         // When ChatGPT outputs an explicit letter grade (A/B/C/D) — e.g. user override or out-of-syllabus pass —
         // ALWAYS respect the letter grade verbatim without downgrading!
-        if (!isExplicitLetter) {
+        if (!isExplicitLetter && !pointRecall) {
           // Guard 1: If 100% of marking points were hit with 0 missed (e.g. 2/2 or 1/1),
           // ChatGPT often wrote the raw mark count (=2 or =1) instead of FSRS grade 4.
           if (missedPoints.length === 0 && hitPoints.length >= totalPts && normalizedGrade < 3) {
@@ -2037,7 +2158,7 @@
             normalizedGrade = ratio >= 0.65 ? 3 : hitPoints.length > 0 ? 2 : 1;
           }
         }
-        if (normalizedGrade === 4 && !hitPoints.length && !missedPoints.length) {
+        if (normalizedGrade === 4 && !pointRecall && !hitPoints.length && !missedPoints.length) {
           hitPoints = Array.from({ length: totalPts }, (_, idx) => idx + 1);
         }
       }
@@ -2047,6 +2168,7 @@
         cueId: matchedItem.cueId,
         grade: normalizedGrade,
         ...(cleanNote ? { note: cleanNote } : {}),
+        ...(pointRecall ? {pointRecall} : {}),
         ...(hitPoints.length ? { hitPoints } : {}),
         ...(missedPoints.length ? { missedPoints } : {}),
       });
@@ -2064,16 +2186,15 @@
       .replace(/【【/g, '[[')
       .replace(/】】/g, ']]')
       .replace(/[–—−]/g, '-');
-    const jyMatches = [...normalizedText.matchAll(/\[\[\s*JY\s*[:：]([^\]]+)\]\]/gi)];
-    const lastJy = jyMatches.at(-1);
-    if (lastJy && lastJy[1]) {
+    const jyMatches = [...normalizedText.matchAll(/\[\[\s*JY(_CORRECT)?\s*[:：]([^\]]+)\]\]/gi)];
+    for (const lastJy of jyMatches.reverse()) {
       // Collapse line-breaks inside [[JY: ...]] (e.g. "B3-\n12=A" -> "B3-12=A") so wrapped codes never fail to match
-      const seg = lastJy[1]
+      const seg = lastJy[2]
         .replace(/[*`]/g, '')
         .replace(/\r?\n/g, ' ')
         .replace(/([BS]\d+)\s*-\s*(\d+)/gi, '$1-$2');
       // 1a. Match unique batch codes like B5-1=A|M+1,2,3 or S2-3=C(错因)|M+1|M-2
-      for (const m of seg.matchAll(/([BS]\d+-\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
+      for (const m of seg.matchAll(/([BS]\d+-\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+~～-][0-9,，、M\s]+)*)/gi)) {
         const token = m[1].toUpperCase();
         const matched = batchItems.find((b) => String(b.code || '').toUpperCase() === token);
         const isLetter = !/^[1-4]$/.test(String(m[2] || '').trim());
@@ -2081,21 +2202,26 @@
       }
       // 1b. If no unique batch code matched, allow legacy #1=A|M+1|M-2 format
       if (parsed.length === 0) {
-        for (const m of seg.matchAll(/#(\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+-][0-9,，、M\s]+)*)/gi)) {
+        for (const m of seg.matchAll(/#(\d+)\s*[=:：]\s*(A|B|C|D|1|2|3|4|忘了|模糊|想起|秒过|AGAIN|HARD|GOOD|EASY)(?:\s*[（(]([^)）]{1,60})[)）])?((?:\s*\|\s*M[+~～-][0-9,，、M\s]+)*)/gi)) {
           const slot = Number(m[1]);
           const matched = batchItems.find((b) => Number(b.slot) === slot);
           const isLetter = !/^[1-4]$/.test(String(m[2] || '').trim());
           if (matched) pushItem(matched, toGrade(m[2]), m[3] || '', m[4] || '', isLetter);
         }
       }
-      if (parsed.length > 0) {
-        const changed = parsed.filter((p) => {
-          const existing = batchItems.find((b) => b.cueId === p.cueId);
-          return !existing || Number(existing.ratedGrade || 0) !== p.grade || Boolean(p.missedPoints?.length || p.hitPoints?.length);
-        });
-        changed._hadExplicitJy = true;
-        return changed;
+          }
+    if (jyMatches.length) {
+      parsed._hadExplicitJy = true;
+      const prose = normalizedText.replace(/\[\[\s*JY(?:_CORRECT)?\s*[:：][^\]]+\]\]/gi,'');
+      for (const entry of parsed) {
+        const direct = jyMatches.some(m => m[1] && m[2].toUpperCase().replace(/\s+/g,'').includes(entry.code.toUpperCase()+'='));
+        const correction = /(?:已修正|更正|纠正|改判|修正本次|重新评定|误判|评分有误|误评|改为|改成|correct(?:ed|ion)|misgrad)/i.test(prose);
+        const retest = /(?:复测|重测|复练|回炉|教学后重答|retest|after teaching)/i.test(prose);
+        const targeted = parsed.length === 1 || prose.toUpperCase().includes(entry.code.toUpperCase());
+        entry.correction = direct || (correction && targeted && !retest);
+        entry.retest = !entry.correction && retest && targeted;
       }
+      return parsed;
     }
 
     // Tier 2: fallback for ChatGPT headings / tables like "B5-2 — 4/4" or "#2 — 4/4"
@@ -2300,16 +2426,24 @@
     const texts = latestChatGptAssistantTexts();
     if (!texts.length) return false;
     // Prefer the most recent assistant message that actually contains [[JY: ...]], otherwise the very latest message
-    const textWithJy = [...texts].reverse().find((t) => /\[\[\s*JY\s*[:：][^\]]+\]\]/i.test(t));
+    const textWithJy = [...texts].reverse().find((t) => /\[\[\s*JY(?:_CORRECT)?\s*[:：][^\]]+\]\]/i.test(t));
     const text = textWithJy || texts.at(-1) || '';
     if (!text) return false;
-    prettifySyncTagsInChatGpt();
+    // Do not rewrite streaming assistant DOM or claim that an unconfirmed tag is synced.
     syncActiveWaveCodesToDesktop(texts.at(-1) || text);
-    if (!force && text === cueHudLastScannedReply) return false;
-    cueHudLastScannedReply = text;
+    const scanKey = text + '\n' + (cueHudState.batchItems||[]).map(b=>b.code+':'+b.cueId+':'+(b.ratedGrade||0)).join(',');
+    if (!force && scanKey === cueHudLastScannedReply) return false;
+    cueHudLastScannedReply = scanKey;
 
     // 0. AI-Batch Mode: parse [[JY_EDIT: ...]] CUE patch proposals (2-step confirmation) AND [[JY: ...]] ratings
     if (cueHudState.sessionMode === 'ai-batch' && Array.isArray(cueHudState.batchItems) && cueHudState.batchItems.length > 0) {
+      for (const item of parseBatchSkipCodes(texts.at(-1) || text, cueHudState.batchItems)) {
+        const key = item.code + ':' + item.cueId;
+        if (!handledSkipTags.has(key) && !sessionStorage.getItem(skipTagKey(item))) {
+          handledSkipTags.add(key);
+          if (!item.skipped && !item.ratedGrade) void changeBatchSkip(item.cueId, true).then(ok => { if (!ok) handledSkipTags.delete(key); });
+        }
+      }
       const combinedForEdits = texts.join('\n');
       const foundEdits = parseCueEditProposalsFromText(combinedForEdits, cueHudState.batchItems);
       if (foundEdits.length > 0) {
@@ -2340,19 +2474,24 @@
       // Also preserve any unclicked pending draft items that are not overwritten by newer grades
       if (cueHudBatchDraft && Array.isArray(cueHudBatchDraft.items)) {
         for (const oldEntry of cueHudBatchDraft.items) {
-          if (!mergedMap.has(oldEntry.cueId)) {
+          if (oldEntry.manual || !mergedMap.has(oldEntry.cueId)) {
             const existing = cueHudState.batchItems.find((b) => b.cueId === oldEntry.cueId);
-            if (!existing || Number(existing.ratedGrade || 0) !== oldEntry.grade) {
+            if (existing && !existing.skipped && !pendingCueSkips.has(existing.cueId) && Number(existing.ratedGrade || 0) !== oldEntry.grade) {
               mergedMap.set(oldEntry.cueId, oldEntry);
             }
           }
         }
       }
-      const parsed = Array.from(mergedMap.values()).sort((a, b) => Number(a.slot) - Number(b.slot));
+      const parsed = Array.from(mergedMap.values()).filter(p => {
+        const current = cueHudState.batchItems.find(b=>b.cueId===p.cueId);
+        // An explicit correction of the original assessment is not another practice attempt.
+        // Ignore ordinary recaps/retakes; never let old tags replay over a confirmed correction.
+        return current && !current.skipped && !p.retest && (!current.ratedGrade || p.manual || (p.correction && (Number(current.ratedGrade) !== p.grade || (p.pointRecall && JSON.stringify(p.pointRecall)!==JSON.stringify(current.pointRecall))))) && !pendingCueSkips.has(p.cueId);
+      }).sort((a,b)=>Number(a.slot)-Number(b.slot));
       if (parsed.length > 0) {
         // Dedupe strictly by actual grade/marking-point content (NEVER by text.length, which changes every second while streaming!)
         const sig = parsed
-          .map((p) => `${p.cueId}=${p.grade}:${(p.hitPoints || []).join('.')}:${(p.missedPoints || []).join('.')}`)
+          .map((p) => `${p.cueId}=${p.grade}:${(p.hitPoints || []).join('.')}:${(p.missedPoints || []).join('.')}:${p.pointRecall?JSON.stringify(p.pointRecall):'legacy'}`)
           .sort()
           .join(',');
         if (force || (sig !== cueHudLastSyncedBatchSig && (!cueHudBatchDraft || cueHudBatchDraft.sig !== sig))) {
@@ -2414,15 +2553,16 @@
       && prevState?.sessionMode === 'ai-batch'
       && Array.isArray(prevState.batchItems)
       && prevState.batchItems.length === meta.batchItems.length
-      && prevState.batchItems.every((it, idx) => it.cueId === meta.batchItems[idx]?.cueId),
+      && prevState.batchItems.every((it, idx) => it.cueId === meta.batchItems[idx]?.cueId && it.code === meta.batchItems[idx]?.code),
     );
     // CRITICAL: In ai-batch mode, MERGE local ratedGrade/hitPoints/missedPoints instead of letting
     // Desktop poll responses wipe out local grades or destroy an active pending score draft!
-    let nextState = meta;
+    let nextState = { ...meta, isStandalone: /^S\d/.test(meta.batchItems?.[0]?.code || '') };
     if (isSameBatch) {
       const prevMap = new Map(prevState.batchItems.map((b) => [b.cueId, b]));
       nextState = {
         ...meta,
+        isStandalone: prevState.isStandalone || /^S\d/.test(meta.batchItems[0]?.code || ''),
         batchItems: meta.batchItems.map((incoming) => {
           const prev = prevMap.get(incoming.cueId);
           if (!prev) return incoming;
@@ -2430,9 +2570,10 @@
           const hasPrevGrade = prev.ratedGrade >= 1 && prev.ratedGrade <= 4;
           return {
             ...incoming,
-            ratedGrade: hasIncomingGrade ? incoming.ratedGrade : (hasPrevGrade ? prev.ratedGrade : incoming.ratedGrade),
-            hitPoints: Array.isArray(incoming.hitPoints) && incoming.hitPoints.length ? incoming.hitPoints : prev.hitPoints,
-            missedPoints: Array.isArray(incoming.missedPoints) && incoming.missedPoints.length ? incoming.missedPoints : prev.missedPoints,
+            ratedGrade: incoming.skipped ? undefined : (hasIncomingGrade ? incoming.ratedGrade : (hasPrevGrade ? prev.ratedGrade : incoming.ratedGrade)),
+            pointRecall: incoming.pointRecall || (hasIncomingGrade && incoming.ratedGrade!==prev.ratedGrade ? undefined : prev.pointRecall),
+            hitPoints: Array.isArray(incoming.hitPoints) ? incoming.hitPoints : (hasIncomingGrade && incoming.ratedGrade !== prev.ratedGrade ? [] : prev.hitPoints),
+            missedPoints: Array.isArray(incoming.missedPoints) ? incoming.missedPoints : (hasIncomingGrade && incoming.ratedGrade !== prev.ratedGrade ? [] : prev.missedPoints),
           };
         }),
       };

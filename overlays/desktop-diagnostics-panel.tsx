@@ -168,28 +168,32 @@ export default function DesktopDiagnosticsPanel() {
   const [notice, setNotice] = useState('');
   const [logFilter, setLogFilter] = useState('');
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const response = await fetch('/__desktop/v1/diagnostics', { cache: 'no-store' });
       const data = (await response.json()) as { result?: Diagnostics; error?: string };
       if (!response.ok || !data.result) throw new Error(data.error || (isEn ? 'Failed to load diagnostics' : '读取诊断信息失败'));
-      setInfo(data.result);
+      setInfo((prev) => (JSON.stringify(prev) === JSON.stringify(data.result) ? prev : data.result!));
     } catch (err) {
-      setError(err instanceof Error ? err.message : (isEn ? 'Failed to load diagnostics' : '读取诊断信息失败'));
+      if (!silent) {
+        setError(err instanceof Error ? err.message : (isEn ? 'Failed to load diagnostics' : '读取诊断信息失败'));
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [isEn]);
 
   useEffect(() => {
-    void load();
+    void load(false);
     const onVisible = () => {
-      if (!document.hidden) void load();
+      if (!document.hidden) void load(true);
     };
     const timer = setInterval(() => {
-      if (!document.hidden) void load();
+      if (!document.hidden) void load(true);
     }, 10000);
     document.addEventListener('visibilitychange', onVisible);
     return () => {

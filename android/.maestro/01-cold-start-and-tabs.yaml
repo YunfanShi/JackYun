@@ -1,0 +1,12 @@
+appId: top.jackyun.android
+---
+# L4 Android Acceptance Flow 01: Cold Start -> Local-First Offline Workbench -> 5-Tab Navigation
+- launchApp:
+    clearState: false
+- assertVisible: "JackYun"
+- tapOn: "今天"
+- tapOn: "复习"
+- tapOn: "课表"
+- tapOn: "专注"
+- tapOn: "笔记"
+- tapOn: "今天"

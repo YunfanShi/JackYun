@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import MarkdownRenderer from '@/components/modules/markdown-renderer';
 import { useLanguage } from '@/components/language-provider';
 import DesktopDataTransfer from '@/components/desktop-data-transfer';
+import NotesKnowledgeGraph from '@/components/notes/notes-knowledge-graph';
 import { clearDesktopAiContext, dispatchDesktopAiContext } from '@/lib/desktop-ai-context';
 
 interface NoteSummary {
@@ -80,6 +81,8 @@ export default function NotesVaultPage() {
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [showOutline, setShowOutline] = useState(false);
+  const [showBacklinks, setShowBacklinks] = useState(false);
+  const [showGraph, setShowGraph] = useState(false);
   const [showMathMenu, setShowMathMenu] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
   const [transferInput, setTransferInput] = useState('');
@@ -105,7 +108,7 @@ export default function NotesVaultPage() {
       const j = await res.json();
       const list = Array.isArray(j?.result?.notes) ? (j.result.notes as NoteSummary[]) : [];
       setNotes(list);
-      if (list.length > 0 && !activeFile) {
+      if (list.length > 0 && !latestRef.current.file) {
         const requested = !openedHandoffRef.current ? new URLSearchParams(window.location.search).get('note') : null;
         openedHandoffRef.current = true;
         setActiveFile(list.find((note) => note.filename === requested)?.filename || list[0].filename);
@@ -113,7 +116,27 @@ export default function NotesVaultPage() {
     } catch {
       // Quiet
     }
-  }, [activeFile]);
+  }, []);
+
+  const outgoingLinks = useMemo(() => {
+    const matches = [...content.matchAll(/\[\[([^\]]+)\]\]/g)];
+    return [...new Set(matches.map((m) => m[1].split('|')[0].trim()).filter(Boolean))];
+  }, [content]);
+
+  const insertWikiLink = useCallback((target: string) => {
+    const snippet = `[[${target}]]`;
+    const ta = textareaRef.current;
+    if (ta) {
+      const start = ta.selectionStart ?? content.length;
+      const end = ta.selectionEnd ?? content.length;
+      const next = content.slice(0, start) + snippet + content.slice(end);
+      setContent(next);
+      setDirty(true);
+    } else {
+      setContent((prev) => `${prev}\n${snippet}`);
+      setDirty(true);
+    }
+  }, [content]);
 
   useEffect(() => {
     void loadList();
@@ -741,6 +764,25 @@ export default function NotesVaultPage() {
             >
               {isEn ? `Outline (${outline.length})` : `大纲 (${outline.length})`}
             </button>
+            <button
+              type="button"
+              onClick={() => setShowBacklinks((v) => !v)}
+              disabled={!activeFile}
+              className={`rounded-lg border px-2 py-1 text-[11px] ${
+                showBacklinks
+                  ? 'border-[var(--foreground)]/30 bg-[var(--foreground)] text-[var(--background)]'
+                  : 'border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              {isEn ? `Links (${backlinks.length})` : `双链 (${backlinks.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGraph(true)}
+              className="rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              {isEn ? 'Graph' : '图谱'}
+            </button>
             <div className="inline-flex rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-0.5 text-[11px]">
               {(['edit', 'split', 'preview'] as const).map((m) => (
                 <button
@@ -999,6 +1041,74 @@ export default function NotesVaultPage() {
               </div>
             )}
 
+            {/* Collapsible Backlinks & Wiki-Links Drawer */}
+            {showBacklinks && (
+              <aside className="w-60 shrink-0 overflow-y-auto border-l border-[var(--card-border)] bg-[var(--card)] p-3">
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                  {isEn ? `Backlinks (${backlinks.length})` : `反向链接 (${backlinks.length})`}
+                </div>
+                {backlinks.length === 0 ? (
+                  <p className="mb-3 text-[11px] text-[var(--muted-foreground)]">
+                    {isEn ? 'No other notes link here yet.' : '暂无其他笔记通过 [[...]] 引用本篇。'}
+                  </p>
+                ) : (
+                  <div className="mb-3 space-y-1">
+                    {backlinks.map((b) => (
+                      <button
+                        key={b.filename}
+                        type="button"
+                        onClick={() => setActiveFile(b.filename)}
+                        className="block w-full truncate rounded-lg border border-[var(--card-border)] bg-[var(--background)] px-2 py-1.5 text-left text-xs text-[var(--foreground)] hover:border-[var(--brand)]"
+                      >
+                        {b.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                  {isEn ? `Outgoing [[Links]] (${outgoingLinks.length})` : `本文出链 (${outgoingLinks.length})`}
+                </div>
+                <div className="mb-3 flex flex-wrap gap-1">
+                  {outgoingLinks.length === 0 ? (
+                    <span className="text-[11px] text-[var(--muted-foreground)]">{isEn ? 'None' : '无'}</span>
+                  ) : outgoingLinks.map((lnk) => {
+                    const isCue = /^CUE:/i.test(lnk);
+                    const matched = !isCue ? notes.find((n) => n.title.toLowerCase() === lnk.toLowerCase() || n.filename.replace(/\.md$/i, '').toLowerCase() === lnk.toLowerCase()) : null;
+                    return (
+                      <button
+                        key={lnk}
+                        type="button"
+                        onClick={() => {
+                          if (isCue) window.location.assign('/schedule');
+                          else if (matched) setActiveFile(matched.filename);
+                        }}
+                        className="rounded-md bg-[var(--brand)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand)]/20"
+                      >
+                        [[{lnk}]]
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                  {isEn ? 'Quick Insert [[Link]]' : '快捷插入双链'}
+                </div>
+                <div className="space-y-1">
+                  {notes.filter((n) => n.filename !== activeFile).slice(0, 6).map((n) => (
+                    <button
+                      key={n.filename}
+                      type="button"
+                      onClick={() => insertWikiLink(n.title)}
+                      className="block w-full truncate rounded-md px-2 py-1 text-left text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"
+                    >
+                      + [[{n.title}]]
+                    </button>
+                  ))}
+                </div>
+              </aside>
+            )}
+
             {/* Collapsible Outline Drawer */}
             {showOutline && (
               <aside className="w-56 shrink-0 overflow-y-auto border-l border-[var(--card-border)] bg-[var(--card)] p-3">
@@ -1029,6 +1139,15 @@ export default function NotesVaultPage() {
           </div>
         )}
       </section>
+      {showGraph && (
+        <NotesKnowledgeGraph
+          notes={notes}
+          activeFile={activeFile}
+          onSelectNote={(fn) => setActiveFile(fn)}
+          onClose={() => setShowGraph(false)}
+          isEn={isEn}
+        />
+      )}
     </div>
   );
 }

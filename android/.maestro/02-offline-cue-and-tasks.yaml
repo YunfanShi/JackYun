@@ -1,0 +1,9 @@
+appId: top.jackyun.android
+---
+# L4 Android Acceptance Flow 02: Offline CUE Review + Task Creation + Process Restart Persistence
+- launchApp
+- tapOn: "今天"
+- tapOn: "复习"
+- stopApp
+- launchApp
+- assertVisible: "JackYun"

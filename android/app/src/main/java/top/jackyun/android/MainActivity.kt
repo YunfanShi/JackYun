@@ -42,6 +42,7 @@ import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -110,6 +111,21 @@ class MainActivity : AppCompatActivity() {
     private var offlineWebViewMode = false
     private lateinit var progressBar: ProgressBar
     private lateinit var splashOverlay: FrameLayout
+    private lateinit var routeGuardPanel: FrameLayout
+    private lateinit var routeGuardMessage: TextView
+    private lateinit var routeGuardRetry: Button
+    private var routeGuardToken = 0L
+    private var routeGuardPending = false
+    private var routeGuardTarget = ""
+    private var useCompatibilityRendering = false
+    private lateinit var routeGuardCompatibility: Button
+    private var routeGuardCommitted = false
+    private var routeGuardStarted = false
+    private var departingOfflineView: WebView? = null
+    private lateinit var routeGuardTitle: TextView
+    private lateinit var routeGuardSpinner: ProgressBar
+    private var liveFailureNotice = ""
+    private var routeGuardStage = "idle"
 
     private var customVideoView: View? = null
     private var customVideoCallback: WebChromeClient.CustomViewCallback? = null
@@ -390,6 +406,10 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        routeGuardPanel = buildRouteGuard()
+        rootContainer.addView(routeGuardPanel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
             val sysBars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -430,8 +450,7 @@ class MainActivity : AppCompatActivity() {
 
         val initialUrl = resolveLaunchUrl(intent)
         val initialUri = Uri.parse(initialUrl)
-        val cachedLanLanding = initialUri.port == 45820 && initialUri.path in listOf("", "/", "/m", "/dashboard") &&
-            readOfflineFile("offline_pack.json").isNotEmpty()
+        val cachedLanLanding = initialUri.port == 45820 && initialUri.path in listOf("", "/", "/m", "/dashboard")
         // Show the cached workspace immediately; entering live mode is deliberate.
         val shortcut = offlineShortcutUrl(intent)
         if (shortcut != null) loadPortalUrl(shortcut)
@@ -511,7 +530,7 @@ class MainActivity : AppCompatActivity() {
             if (conn.responseCode == 200) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
-                if (json.optBoolean("ok", false) && json.optString("product") == "JackYun Desktop") json else null
+                if (json.optBoolean("ok", false) && json.optString("product").startsWith("JackYun")) json else null
             } else {
                 null
             }
@@ -673,6 +692,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {}
         }
         ioExecutor.shutdownNow()
+        if (::rootContainer.isInitialized) disposeDepartingOfflineView()
         if (::webView.isInitialized) {
             webView.removeJavascriptInterface("JackYunAndroid")
             (webView.parent as? ViewGroup)?.removeView(webView)
@@ -719,7 +739,7 @@ class MainActivity : AppCompatActivity() {
     private fun setConnectionState(state: String, code: String) {
         synchronized(connectionLock) {
             connectionCheckedAt = System.currentTimeMillis()
-            if (connectionState != state || connectionEvents.isEmpty()) {
+            if (connectionState != state || connectionEvents.isEmpty() || connectionEvents.last().optString("code") != code) {
                 connectionState = state
                 connectionEvents.addLast(JSONObject().put("at", connectionCheckedAt).put("state", state).put("code", code))
                 while (connectionEvents.size > 40) connectionEvents.removeFirst()
@@ -740,6 +760,7 @@ class MainActivity : AppCompatActivity() {
             .put("attempts", connectionAttempts)
             .put("nextRetrySec", ((nextRetryAt - System.currentTimeMillis()).coerceAtLeast(0L) + 999) / 1000)
             .put("checkedAt", connectionCheckedAt).put("route", connectionRoute)
+            .put("webStage", routeGuardStage)
             .put("events", JSONArray(connectionEvents.toList()))
             .toString()
     }
@@ -886,6 +907,198 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // A compact, native JackYun connection surface. The workspace remains visible
+    // underneath; unlike the old opaque full-screen guard this cannot hide a painted page.
+    private fun buildRouteGuard(): FrameLayout = FrameLayout(this).apply {
+        visibility = View.GONE
+        isClickable = false
+        val card = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(18), dpToPx(16), dpToPx(18), dpToPx(14))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#24263D"), Color.parseColor("#161824"))).apply {
+                cornerRadius = dpToPx(22).toFloat()
+                setStroke(dpToPx(1), Color.parseColor("#424761"))
+            }
+            elevation = dpToPx(8).toFloat()
+        }
+        val header = LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        routeGuardSpinner = ProgressBar(this@MainActivity).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#9CA8FF"))
+        }
+        header.addView(routeGuardSpinner, LinearLayout.LayoutParams(dpToPx(22), dpToPx(22)).apply {
+            marginEnd = dpToPx(12)
+        })
+        routeGuardTitle = TextView(this@MainActivity).apply {
+            text = "连接工作台"
+            textSize = 17f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F5F5F7"))
+        }
+        header.addView(routeGuardTitle, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(header)
+        routeGuardMessage = TextView(this@MainActivity).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#B0B8D2"))
+            setPadding(0, dpToPx(10), 0, dpToPx(10))
+        }
+        card.addView(routeGuardMessage)
+        fun action(label: String, primary: Boolean = false, onClick: () -> Unit): Button =
+            Button(this@MainActivity).apply {
+                text = label
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(Color.parseColor(if (primary) "#151827" else "#E5E9FA"))
+                backgroundTintList = null
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (primary) "#A0ACFF" else "#30344A"))
+                    cornerRadius = dpToPx(12).toFloat()
+                    if (!primary) setStroke(dpToPx(1), Color.parseColor("#454C66"))
+                }
+                minHeight = dpToPx(44)
+                minimumHeight = dpToPx(44)
+                setPadding(dpToPx(10), 0, dpToPx(10), 0)
+                setOnClickListener { onClick() }
+            }
+        val actions = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addAction(button: Button) {
+            actions.addView(button, LinearLayout.LayoutParams(0, dpToPx(44), 1f).apply {
+                marginEnd = dpToPx(4)
+                marginStart = dpToPx(4)
+            })
+        }
+        addAction(action("返回离线", true) { openWebLocation(offlineFallbackUrl) })
+        addAction(action("连接诊断") { showMacConnectHubDialog() })
+        card.addView(actions)
+        routeGuardRetry = action("重新加载", true) { openWebLocation(routeGuardTarget.ifBlank { offlineFallbackUrl }) }
+        routeGuardRetry.visibility = View.GONE
+        card.addView(routeGuardRetry, LinearLayout.LayoutParams(-1, dpToPx(44)).apply { topMargin = dpToPx(8) })
+        routeGuardCompatibility = action("使用兼容渲染") {
+            useCompatibilityRendering = true
+            webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            openWebLocation(routeGuardTarget.ifBlank { offlineFallbackUrl })
+        }
+        routeGuardCompatibility.visibility = View.GONE
+        card.addView(routeGuardCompatibility, LinearLayout.LayoutParams(-1, dpToPx(44)).apply { topMargin = dpToPx(8) })
+        val width = minOf(dpToPx(420), resources.displayMetrics.widthPixels - dpToPx(32)).coerceAtLeast(dpToPx(200))
+        addView(card, FrameLayout.LayoutParams(width, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dpToPx(16)
+        })
+    }
+
+    private fun disposeDepartingOfflineView() {
+        val previous = departingOfflineView ?: return
+        departingOfflineView = null
+        previous.stopLoading()
+        previous.removeJavascriptInterface("JackYunAndroid")
+        rootContainer.removeView(previous)
+        previous.destroy()
+    }
+
+    private fun startRouteGuard(view: WebView, target: String, offline: Boolean) {
+        if (!::routeGuardPanel.isInitialized || view !== webView) return
+        val token = ++routeGuardToken
+        routeGuardTarget = target
+        routeGuardPending = true
+        routeGuardCommitted = false
+        routeGuardStarted = false
+        routeGuardStage = "navigation"
+        routeGuardTitle.text = if (offline) "打开学习工作台" else "连接 Mac 工作台"
+        routeGuardMessage.text = if (offline) "正在读取本地缓存" else "配对完成，正在打开实时工作区"
+        routeGuardSpinner.visibility = View.VISIBLE
+        routeGuardRetry.visibility = View.GONE
+        routeGuardCompatibility.visibility = View.GONE
+        routeGuardPanel.isClickable = departingOfflineView != null
+        routeGuardPanel.visibility = View.VISIBLE
+        routeGuardPanel.bringToFront()
+        fun active() = !isDestroyed && view === webView && routeGuardToken == token && routeGuardPending
+        val limit = if (offline) 8000L else 15000L
+        rootContainer.postDelayed({
+            if (active()) failRouteGuard(view,
+                if (offline) "本地工作台未能启动，请重试。" else "Mac 页面未完成加载（$routeGuardStage），已保留本地学习记录。",
+                "render-timeout-$routeGuardStage")
+        }, limit)
+        val readiness = """(function(){try{
+            if(document.readyState==='loading')return false;
+            if(window.location.hostname==='appassets.androidplatform.net')return window.__JACKYUN_OFFLINE_READY__===true;
+            var m=document.querySelector('[data-jy-mobile-workbench]');
+            if(m){var r=m.getAttribute('data-jy-mobile-ready');return r==='ready'||r===null;}
+            if(location.pathname==='/m')return !!document.querySelector('main h1,main button') && (document.body.innerText||'').trim().length>15;
+            return !!document.body && (document.body.innerText||'').trim().length>15 &&
+              !document.querySelector('main[aria-busy="true"]:empty');
+            }catch(e){return false;}})()""".trimIndent()
+        fun finish() {
+            if (!active()) return
+            routeGuardPending = false
+            routeGuardStage = "ready"
+            disposeDepartingOfflineView()
+            routeGuardPanel.visibility = View.GONE
+            routeGuardPanel.isClickable = false
+            progressBar.visibility = View.GONE
+            dismissSplashOverlay()
+            if (offline && liveFailureNotice.isNotEmpty()) {
+                val notice = liveFailureNotice
+                liveFailureNotice = ""
+                view.evaluateJavascript("window.__JACKYUN_LIVE_FAILURE__ && window.__JACKYUN_LIVE_FAILURE__(${JSONObject.quote(notice)})", null)
+            }
+            android.util.Log.i("JackYunWebView", if (offline) "offline-ready" else "remote-ready")
+        }
+        fun poll() {
+            if (!active()) return
+            // Visual-state callbacks can be withheld when a WebView surface is
+            // occluded or the emulator compositor is stalled. A committed document
+            // or a started navigation with the correct origin and hydrated DOM is
+            // enough to reveal it; do not wait indefinitely for compositor callbacks.
+            val current = view.url.orEmpty()
+            val currentUri = Uri.parse(current)
+            val targetUri = Uri.parse(target)
+            val matching = if (offline) canonicalOfflineLocation(current) != null
+                else currentUri.scheme == targetUri.scheme && currentUri.host == targetUri.host && currentUri.port == targetUri.port
+            if ((!routeGuardStarted && !routeGuardCommitted) || !matching) {
+                rootContainer.postDelayed({ poll() }, 350L)
+                return
+            }
+            try {
+                view.evaluateJavascript(readiness) { result ->
+                    if (!active()) return@evaluateJavascript
+                    if (result == "true") finish()
+                    else rootContainer.postDelayed({ poll() }, 350L)
+                }
+            } catch (_: Exception) { rootContainer.postDelayed({ poll() }, 350L) }
+        }
+        rootContainer.postDelayed({ poll() }, 350L)
+    }
+
+    private fun failRouteGuard(view: WebView, message: String, code: String) {
+        if (isDestroyed || view !== webView || !::routeGuardPanel.isInitialized) return
+        ++routeGuardToken
+        routeGuardPending = false
+        progressBar.visibility = View.GONE
+        dismissSplashOverlay()
+        setConnectionState("sync-error", code)
+        android.util.Log.w("JackYunWebView", code)
+        // A failed Mac launch must never strand the user behind a loading screen.
+        if (!offlineWebViewMode && normalizeLanHostBaseUrl(routeGuardTarget).isNotEmpty()) {
+            liveFailureNotice = "$message ($code)"
+            disposeDepartingOfflineView()
+            openWebLocation(offlineFallbackUrl)
+            return
+        }
+        disposeDepartingOfflineView()
+        routeGuardTitle.text = "暂时无法加载"
+        routeGuardMessage.text = message
+        routeGuardSpinner.visibility = View.GONE
+        routeGuardRetry.visibility = View.VISIBLE
+        routeGuardCompatibility.visibility = if (useCompatibilityRendering) View.GONE else View.VISIBLE
+        routeGuardPanel.isClickable = false
+        routeGuardPanel.visibility = View.VISIBLE
+        routeGuardPanel.bringToFront()
+    }
+
     private fun applySystemBarTheme(themeName: String) {
         runOnUiThread {
             val normalized = themeName.lowercase().trim()
@@ -970,7 +1183,9 @@ class MainActivity : AppCompatActivity() {
             "gray" -> GRAY_BG
             else -> OBSIDIAN_BG
         }))
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Let WebView choose its compositor. Forcing a hardware layer can leave
+        // a black surface on virtual Android GPUs (including emulators).
+        if (useCompatibilityRendering) setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -1008,11 +1223,20 @@ class MainActivity : AppCompatActivity() {
             filePathCallback?.onReceiveValue(null)
             filePathCallback = null
             pendingCameraUri = null
+            disposeDepartingOfflineView()
             val previous = webView
             previous.stopLoading()
-            previous.removeJavascriptInterface("JackYunAndroid")
-            rootContainer.removeView(previous)
-            previous.destroy()
+            if (!offline && offlineWebViewMode) {
+                // Keep the actual local workspace on screen until the remote
+                // document commits. The two origins still have separate bridges.
+                previous.evaluateJavascript("window.__JACKYUN_PREPARE_LIVE__ && window.__JACKYUN_PREPARE_LIVE__()", null)
+                previous.onPause()
+                departingOfflineView = previous
+            } else {
+                previous.removeJavascriptInterface("JackYunAndroid")
+                rootContainer.removeView(previous)
+                previous.destroy()
+            }
             offlineWebViewMode = offline
             webView = createWorkspaceWebView()
             rootContainer.addView(webView, 0, FrameLayout.LayoutParams(
@@ -1021,7 +1245,10 @@ class MainActivity : AppCompatActivity() {
             configureWebView(assetLoader, offlineOnly = offline)
             configureDownloads()
         }
-        webView.loadUrl(bundledUrl ?: url)
+        val target = bundledUrl ?: url
+        startRouteGuard(webView, target, offline)
+        webView.settings.cacheMode = if (offline) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+        webView.loadUrl(target)
     }
 
     private fun configureCookies() {
@@ -1106,15 +1333,34 @@ class MainActivity : AppCompatActivity() {
                 return openExternalIntent(uri)
             }
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (view !== webView || url.isNullOrBlank()) return
+                if (!routeGuardPending && routeGuardPanel.visibility != View.VISIBLE) startRouteGuard(view, url, offlineOnly)
+                routeGuardCommitted = false
+                routeGuardStarted = true
+                routeGuardStage = "document-requested"
+                android.util.Log.i("JackYunWebView", "document-started")
+            }
+
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 super.onPageCommitVisible(view, url)
                 if (view !== webView) return
+                routeGuardCommitted = true
+                routeGuardStage = "document-committed"
+                if (routeGuardPending) {
+                    disposeDepartingOfflineView()
+                    routeGuardPanel.isClickable = false
+                    routeGuardMessage.text = if (offlineOnly) "本地数据正在初始化" else "页面已加载，正在初始化功能"
+                }
                 dismissSplashOverlay()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 if (view !== webView) return
+                routeGuardCommitted = true
+                if (routeGuardPending) routeGuardStage = "document-finished"
                 progressBar.visibility = View.GONE
                 dismissSplashOverlay()
                 CookieManager.getInstance().flush()
@@ -1130,19 +1376,67 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError
             ) {
                 super.onReceivedError(view, request, error)
-                if (view !== webView || !request.isForMainFrame || offlineOnly) return
-                val failingUrl = request.url?.toString().orEmpty()
-                if (failingUrl.startsWith(offlineFallbackUrl)) return
-                runOnUiThread {
-                    if (view !== webView) return@runOnUiThread
-                    progressBar.visibility = View.GONE
-                    dismissSplashOverlay()
-                    openWebLocation(offlineFallbackUrl)
+                if (view !== webView) return
+                if (!request.isForMainFrame) {
+                    if (routeGuardPending && request.url.path.orEmpty().startsWith("/_next/static/")) routeGuardStage = "asset-network-${error.errorCode}"
+                    return
                 }
+                failRouteGuard(view, if (offlineOnly) "无法加载本地工作台。请重新加载。" else "Mac 网页加载失败（网络错误 ${error.errorCode}）。可重试或返回离线。", "main-frame-error-${error.errorCode}")
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (view !== webView) return
+                if (request.isForMainFrame) failRouteGuard(view,
+                    "页面返回 HTTP ${errorResponse.statusCode}。可重试或返回离线。", "http-${errorResponse.statusCode}")
+                else if (routeGuardPending && request.url.path.orEmpty().startsWith("/_next/static/")) {
+                    routeGuardStage = "asset-http-${errorResponse.statusCode}"
+                    android.util.Log.w("JackYunWebView", routeGuardStage)
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view !== webView) {
+                    if (view === departingOfflineView) {
+                        departingOfflineView = null
+                        rootContainer.removeView(view)
+                        view.destroy()
+                    }
+                    return true
+                }
+                ++routeGuardToken
+                routeGuardPending = false
+                disposeDepartingOfflineView()
+                rootContainer.removeView(view)
+                view.removeJavascriptInterface("JackYunAndroid")
+                view.destroy()
+                offlineWebViewMode = true
+                webView = createWorkspaceWebView()
+                rootContainer.addView(webView, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                configureCookies()
+                configureWebView(assetLoader, offlineOnly = true)
+                configureDownloads()
+                openWebLocation(offlineFallbackUrl)
+                Toast.makeText(this@MainActivity, "网页渲染进程已退出，已尝试恢复离线工作台。", Toast.LENGTH_LONG).show()
+                return true
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                    val category = when {
+                        message.message().contains("ChunkLoadError", true) -> "chunk-load-error"
+                        message.message().contains("SyntaxError", true) -> "syntax-error"
+                        message.message().contains("ReferenceError", true) -> "reference-error"
+                        message.message().contains("TypeError", true) -> "type-error"
+                        else -> "javascript-error"
+                    }
+                    if (routeGuardPending) routeGuardStage = category
+                    android.util.Log.w("JackYunWebView", "$category at line ${message.lineNumber()}")
+                }
+                return super.onConsoleMessage(message)
+            }
+
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 super.onProgressChanged(view, newProgress)
                 if (view !== webView) return
@@ -1280,7 +1574,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun injectMacOsParityAndBridges(view: WebView) {
         pushDeviceLayoutToWeb()
-        val encodedCss = encodedDesignCss
+        val encodedCss = if (Uri.parse(view.url.orEmpty()).path == "/m") "" else encodedDesignCss
         val js = """
             (function() {
               try {
@@ -1383,17 +1677,31 @@ class MainActivity : AppCompatActivity() {
                     exitCustomVideoFullscreen()
                     return
                 }
+                if (::routeGuardPanel.isInitialized && routeGuardPanel.visibility == View.VISIBLE) {
+                    openWebLocation(offlineFallbackUrl)
+                    return
+                }
                 if (webView.canGoBack()) {
                     performHaptic("light")
                     webView.goBack()
                     return
                 }
-                val now = System.currentTimeMillis()
-                if (now - lastBackPressedMs < 2000L) {
-                    finish()
-                } else {
-                    lastBackPressedMs = now
-                    Toast.makeText(this@MainActivity, "再按一次退出 JackYun", Toast.LENGTH_SHORT).show()
+                if (!offlineWebViewMode) {
+                    openWebLocation(offlineFallbackUrl)
+                    return
+                }
+                // Let in-page offline modals close cleanly on Back before prompting to exit
+                offlineWebView.evaluateJavascript(
+                    "(function(){var m=document.querySelector('.modal.open,[role=\"dialog\"]:not([hidden])');if(m){var btn=m.querySelector('[data-close],.close-btn,button[aria-label*=\"关闭\"]');if(btn){btn.click();return 'closed';}m.classList.remove('open');return 'closed';}return 'none';})()",
+                ) { res ->
+                    if (res?.contains("closed") == true) return@evaluateJavascript
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressedMs < 2000L) {
+                        finish()
+                    } else {
+                        lastBackPressedMs = now
+                        Toast.makeText(this@MainActivity, "再按一次退出 JackYun", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         })
@@ -1535,18 +1843,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openPreferredWorkspace() {
-        val generation = routeGeneration.incrementAndGet()
-        // Local-first: never force-load remote jackyun.top on startup.
-        // Open the built-in offline study workbench immediately, or reconnect to a paired Mac on LAN.
-        if (readOfflineFile("offline_pack.json").isNotEmpty()) {
-            loadPortalUrl(offlineFallbackUrl)
-            return
-        }
+        // Make the offline workbench immediately available, even before discovery.
+        loadPortalUrl(offlineFallbackUrl)
+        if (readOfflineFile("offline_pack.json").isNotEmpty()) return
+        val generation = routeGeneration.get()
         ioExecutor.execute {
-            val remembered = findRememberedMac()
+            val remembered = try { findRememberedMac() } catch (_: Exception) { "" }
+            val synced = if (remembered.isNotEmpty()) try { syncOfflinePackWithMac(remembered).optBoolean("ok") } catch (_: Exception) { false } else false
             runOnUiThread {
-                if (!isDestroyed && routeGeneration.get() == generation)
-                    loadPortalUrl(if (remembered.isNotEmpty()) "$remembered/m" else offlineFallbackUrl)
+                if (synced && !isDestroyed && generation == routeGeneration.get() && offlineWebViewMode)
+                    openWebLocation(adaptLandingUrl("$remembered/m"))
             }
         }
     }
@@ -1554,8 +1860,9 @@ class MainActivity : AppCompatActivity() {
     private fun adaptLandingUrl(raw: String): String {
         val uri = Uri.parse(raw)
         if (uri.path !in listOf("", "/", "/m", "/dashboard") || uri.port != 45820) return raw
-        val path = if (resources.configuration.screenWidthDp >= 600) "/dashboard" else "/m"
-        return uri.buildUpon().path(path).build().toString()
+        // /m is now responsive for phones, tablets and foldables; the desktop
+        // dashboard is a heavier, separate route and should only be explicit.
+        return uri.buildUpon().path("/m").build().toString()
     }
 
     private fun loadPortalUrl(url: String) {
@@ -2426,6 +2733,15 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "正在后台检查连接", Toast.LENGTH_SHORT).show()
             })
             container.addView(makeActionButton("分享连接诊断") { shareConnectionDiagnostics() })
+            container.addView(Switch(this).apply {
+                text = "兼容渲染模式（模拟器黑屏时开启）"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                isChecked = useCompatibilityRendering
+                setOnCheckedChangeListener { _, enabled ->
+                    useCompatibilityRendering = enabled
+                    webView.setLayerType(if (enabled) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE, null)
+                }
+            })
             val autoRoute = Switch(this).apply {
                 text = "启动时优先离线缓存 / Mac / 在线云端"
                 setTextColor(Color.parseColor("#F5F5F7"))
@@ -2943,7 +3259,20 @@ class MainActivity : AppCompatActivity() {
             val base = normalizeLanHostBaseUrl(clean)
             val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
             if (base.isNotEmpty() && base == saved) {
-                runOnUiThread { loadPortalUrl(adaptLandingUrl(clean)) }
+                runOnUiThread {
+                    if (isDestroyed || !offlineWebViewMode) return@runOnUiThread
+                    val source = webView
+                    val generation = routeGeneration.get()
+                    ioExecutor.execute {
+                        // Verify the paired host again, but do not repeat the completed pack sync.
+                        val verified = try { findRememberedMac() } catch (_: Exception) { "" }
+                        runOnUiThread {
+                            if (isDestroyed || source !== webView || generation != routeGeneration.get() || !offlineWebViewMode) return@runOnUiThread
+                            if (verified.isNotEmpty()) openWebLocation(adaptLandingUrl("$verified/m"))
+                            else Toast.makeText(this@MainActivity, "Mac 连接已失效，离线数据已保留。", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
             }
         }
     }

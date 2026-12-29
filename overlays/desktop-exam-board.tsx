@@ -634,12 +634,43 @@ export default function DesktopExamBoard() {
     }));
   };
 
+  const [practiceFinishedSummary, setPracticeFinishedSummary] = useState<string>('');
+
+  const finishPracticeEarly = () => {
+    if (isMockStrict) return;
+    const nowLabel = nowHHMM();
+    const totalSavedMin = board.papers.reduce((acc, p) => {
+      const [eh, em] = p.endTime.split(':').map(Number);
+      const endMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), eh || 0, em || 0, 0).getTime();
+      const diff = Math.max(0, Math.round((endMs - nowDate.getTime()) / 60000));
+      return acc + diff;
+    }, 0);
+    // Mark papers finished without firing the time-up alarm
+    for (const p of board.papers) rungIdsRef.current.add(p.id);
+    dismissAlarmOverlay();
+    setBoard((prev) => ({
+      ...prev,
+      practicePaused: false,
+      practicePausedAtMs: null,
+      papers: prev.papers.map((p) => ({
+        ...p,
+        endTime: nowLabel,
+      })),
+    }));
+    setPracticeFinishedSummary(
+      totalSavedMin > 0
+        ? `已提前交卷结束（${nowLabel} · 提前 ${totalSavedMin} 分钟完成）`
+        : `已结束本场练习（${nowLabel}）`,
+    );
+  };
+
   const startAllNowPractice = () => {
     if (isMockStrict) return;
     unlockAudioContext();
     const start = nowHHMM();
     rungIdsRef.current.clear();
     dismissAlarmOverlay();
+    setPracticeFinishedSummary('');
     setBoard((prev) => ({
       ...prev,
       practicePaused: false,
@@ -694,6 +725,20 @@ export default function DesktopExamBoard() {
           e.target.value = '';
         }}
       />
+
+      {/* Practice Early Finish Banner */}
+      {practiceFinishedSummary && !isMockStrict && (
+        <div className="mx-auto mt-3 flex max-w-2xl items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/15 px-4 py-2.5 text-xs font-semibold text-emerald-200">
+          <span>✓ {practiceFinishedSummary}</span>
+          <button
+            type="button"
+            onClick={() => setPracticeFinishedSummary('')}
+            className="opacity-70 hover:opacity-100"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* UNMISSABLE Full-Board Crimson Alarm Overlay when an exam reaches Finish Time */}
       {ringingPaper && (
@@ -855,6 +900,17 @@ export default function DesktopExamBoard() {
                 }`}
               >
                 {board.practicePaused ? '继续练习' : '暂停'}
+              </button>
+              <button
+                type="button"
+                onClick={finishPracticeEarly}
+                className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  isWhite
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30'
+                }`}
+              >
+                提前交卷
               </button>
             </>
           )}

@@ -12,6 +12,7 @@ const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
 const { CordisKernel } = require('./cordis-kernel.cjs');
 const { openFocusDb } = require('./focus-db.cjs');
 const { openLearningDb } = require('./learning-db.cjs');
+const { registerGoalsJobsPlugin } = require('./agent-goals-jobs.cjs');
 const { defaultFocusEngine } = require('./focus-engine.cjs');
 const { defaultPowerController } = require('./power-api.cjs');
 const { openPresetWindow, closeFloatingWindow, WINDOW_PRESETS } = require('./window-api.cjs');
@@ -22,6 +23,43 @@ const { createMcpManager } = require('./mcp-manager.cjs');
 const { defaultSidecarManager } = require('./sidecar-runtime.cjs');
 const { openAiMemoryDb } = require('./ai-memory-store.cjs');
 const { getDefaultGateway: getLanHostGateway } = require('./lan-host-gateway.cjs');
+const { deepseekWebSearch, deepseekWebFetch, resolveDeepSeekConfig } = require('./deepseek-tools.cjs');
+
+function compactWorkingMessages(messages, { maxMessages = 14, maxTotalChars = 48_000, keepRecent = 6 } = {}) {
+  if (!Array.isArray(messages) || messages.length <= maxMessages) {
+    return { compacted: false, removedCount: 0, messages };
+  }
+  const totalChars = messages.reduce(
+    (sum, m) => sum + String(typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content || '')).length,
+    0,
+  );
+  if (totalChars <= maxTotalChars) {
+    return { compacted: false, removedCount: 0, messages };
+  }
+  const head = messages[0]?.role === 'system' ? [messages[0]] : [];
+  const startIdx = head.length;
+  const tailStart = Math.max(startIdx + 1, messages.length - keepRecent);
+  const middle = messages.slice(startIdx, tailStart);
+  if (middle.length < 3) return { compacted: false, removedCount: 0, messages };
+  const summaryLines = [];
+  for (const m of middle) {
+    const role = m?.role || 'unknown';
+    const raw = typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content || '');
+    const compact = raw.replace(/\s+/g, ' ').trim();
+    if (!compact) continue;
+    summaryLines.push(`- [${role}] ${compact.slice(0, 220)}${compact.length > 220 ? '…' : ''}`);
+    if (summaryLines.length >= 16) break;
+  }
+  const digestMsg = {
+    role: 'system',
+    content: `[上下文自动压缩摘要 · 已折叠 ${middle.length} 条早期消息以保持高响应速度]\n${summaryLines.join('\n')}`,
+  };
+  return {
+    compacted: true,
+    removedCount: middle.length,
+    messages: [...head, digestMsg, ...messages.slice(tailStart)],
+  };
+}
 
 const NETWORK_TOOLS = new Set(['web_search', 'fetch_webpage']);
 const FORBIDDEN_PYTHON_RE = /(?:\b(?:os|subprocess|socket|urllib|http|requests|httpx|shutil|pathlib|ctypes|fcntl|pty|importlib|builtins|sys|signal|multiprocessing|threading)\b|__import__|open\s*\(|exec\s*\(|eval\s*\(|compile\s*\()/i;
@@ -207,7 +245,11 @@ const WRITE_TOOLS = new Set([
   'toggle_keep_awake',
   'write_study_note',
   'create_cue_card',
+  'submit_cue_assessment',
   'create_study_task',
+  'create_learning_goal',
+  'update_goal_progress',
+  'create_learning_plugin',
   'edit_workspace_file',
   'write_workspace_file',
 ]);
@@ -829,24 +871,92 @@ function createDesktopHarness(dataDirProvider) {
           question: { type: 'string', description: '题目（prompt 的兼容别名）' },
           answer: { type: 'string', description: '解答与得分要点' },
         },
-        required: ['prompt', 'answer'],
+        required: ['answer'],
       },
       execute: ({ subject, subjectName, unit = '', prompt, title, question, answer = '' } = {}) => {
         const db = openLearningDb(getDataDir());
         const resolvedSubject = String(subjectName || subject || '未分类').trim() || '未分类';
         const resolvedPrompt = String(prompt || question || title || '').trim();
+        if (!resolvedPrompt) throw new Error('缺少题干参数（prompt / title / question）');
         const created = db.createCue({
           subjectName: resolvedSubject,
           unit: String(unit || '').trim(),
           prompt: resolvedPrompt,
           answer: String(answer || ''),
         });
+        ctx.emit('cue:created', { id: created?.id, subject: resolvedSubject });
         return {
           created: true,
           id: created?.id,
           subject: created?.subjectName || resolvedSubject,
           unit: created?.unit || '',
           prompt: created?.prompt || resolvedPrompt,
+        };
+      },
+    });
+
+    ctx.registerTool({
+      name: 'submit_cue_assessment',
+      description: '以严格 Schema 校验的结构化协议提交单张 CUE 卡片的复习评分（替代易出错的纯文本标签），同步更新 FSRS 调度与三色采分点，并向事件总线广播 cue:assessed。',
+      parameters: {
+        type: 'object',
+        properties: {
+          cueId: { type: 'string', description: '目标 CUE 卡片 ID（必填）' },
+          grade: { type: 'string', enum: ['A', 'B', 'C', 'D', 'SKIP'], description: '评分档位：A(秒过)/B(想起)/C(模糊)/D(忘了)/SKIP(今日跳过)' },
+          reason: { type: 'string', description: '简短诊断评语（可选）' },
+          independentPoints: { type: 'array', description: '首次独立答出的采分点编号数组（1-based）' },
+          hintedPoints: { type: 'array', description: '经提示后答出的采分点编号数组（1-based，黄色）' },
+          missedPoints: { type: 'array', description: '未答出的采分点编号数组（1-based，红色）' },
+        },
+        required: ['cueId', 'grade'],
+      },
+      execute: ({ cueId, grade, reason = '', independentPoints = [], hintedPoints = [], missedPoints = [] }) => {
+        const db = openLearningDb(getDataDir());
+        const cleanId = String(cueId || '').trim();
+        const normGrade = String(grade || '').trim().toUpperCase();
+        const today = new Date().toISOString().slice(0, 10);
+        if (normGrade === 'SKIP') {
+          if (typeof db.setCueSkipToday === 'function') {
+            db.setCueSkipToday(cleanId, today, true);
+          }
+          ctx.emit('cue:assessed', { cueId: cleanId, grade: 'SKIP', date: today });
+          return { ok: true, cueId: cleanId, grade: 'SKIP', deferredDate: today };
+        }
+        const gradeMap = { A: 4, B: 3, C: 2, D: 1 };
+        const statusMap = { A: 'mastered', B: 'recalled', C: 'fuzzy', D: 'forgot' };
+        const toNumList = (arr) => (Array.isArray(arr) ? [...new Set(arr.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : []);
+        const indep = toNumList(independentPoints);
+        const hinted = toNumList(hintedPoints);
+        const missed = toNumList(missedPoints);
+        // Strict green / yellow / red mutual exclusion check
+        const seenPts = new Set();
+        for (const p of [...indep, ...hinted, ...missed]) {
+          if (seenPts.has(p)) {
+            throw new Error(`采分点 #${p} 同时出现在多个颜色分组中（独立/提示/未答出必须严格互斥）`);
+          }
+          seenPts.add(p);
+        }
+        // Hinted answers can never be graded as first-attempt independent mastery (A)
+        if (hinted.length > 0 && normGrade === 'A') {
+          throw new Error('存在提示后答出的采分点（黄色），不能评为首次独立掌握 A 档，请改评 B 或 C');
+        }
+        const total = Math.max(indep.length + hinted.length + missed.length, 0);
+        const pointRecall = total > 0 ? { total, independent: indep, hinted, missed } : undefined;
+        const reviewResult = db.recordCueReview({
+          cueId: cleanId,
+          status: statusMap[normGrade] || 'recalled',
+          fsrsGrade: gradeMap[normGrade] || 3,
+          note: String(reason || '').trim().slice(0, 300),
+          ...(pointRecall ? { pointRecall } : {}),
+        });
+        ctx.emit('cue:assessed', { cueId: cleanId, grade: normGrade, pointRecall });
+        return {
+          ok: true,
+          cueId: cleanId,
+          grade: normGrade,
+          fsrsGrade: gradeMap[normGrade],
+          pointRecall: pointRecall || null,
+          nextReviewDate: reviewResult?.nextReviewDate || null,
         };
       },
     });
@@ -1190,22 +1300,44 @@ function createDesktopHarness(dataDirProvider) {
   });
 
   kernel.plugin('builtin:web-research', (ctx) => {
-    ctx.provide('webResearch', { provider: 'duckduckgo-html' }, { description: '仅在对话开启联网权限时可用的网页搜索与正文抓取工具' });
+    ctx.provide('webResearch', { provider: 'deepseek-tools-with-ddg-fallback' }, { description: '优先使用 DeepSeek Search/Fetch 官方 API 的网页搜索与 Markdown 正文抓取工具' });
     ctx.registerTool({
       name: 'web_search',
-      description: '在互联网上搜索最新技术文档、学术概念或时效性资料（仅在用户开启「联网搜索」时可用）。',
+      description: '在互联网上搜索最新技术文档、学术概念或时效性资料（优先走 DeepSeek Search API，支持 site/after 过滤，仅在用户开启「联网搜索」时可用）。',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string', description: '搜索关键词' },
-          limit: { type: 'number', description: '返回结果数量（1-8，默认 5）' },
+          limit: { type: 'number', description: '返回结果数量（1-12，默认 6）' },
+          site: { type: 'string', description: '可选：限定域名，如 docs.python.org 或 github.com' },
+          after: { type: 'string', description: '可选：限定起始日期（YYYY-MM-DD）' },
+          needContent: { type: 'boolean', description: '是否同时返回网页正文摘要（默认 true）' },
         },
         required: ['query'],
       },
-      execute: async ({ query, limit = 5 }) => {
-        const q = String(query || '').trim().slice(0, 200);
+      execute: async ({ query, limit = 6, site = '', after = '', needContent = true }, execCtx) => {
+        const q = String(query || '').trim().slice(0, 260);
         if (!q) throw new Error('请提供搜索关键词');
-        const cap = Math.max(1, Math.min(8, Number(limit) || 5));
+        const cap = Math.max(1, Math.min(12, Number(limit) || 6));
+        const dsCfg = resolveDeepSeekConfig(getDataDir());
+        if (dsCfg.configured) {
+          try {
+            const dsRes = await deepseekWebSearch({
+              query: q,
+              count: cap,
+              needContent: needContent !== false,
+              site,
+              after,
+              dataDir: getDataDir(),
+              signal: execCtx?.signal || null,
+            });
+            if (dsRes.ok && dsRes.results.length > 0) {
+              return dsRes;
+            }
+          } catch {
+            // Fall through to DuckDuckGo HTML fallback on transient DeepSeek error
+          }
+        }
         const { html } = await fetchPublicText(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`);
         const items = [];
         const linkRe = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -1222,24 +1354,49 @@ function createDesktopHarness(dataDirProvider) {
           const snippet = snippets[i]
             ? decodeHtmlEntities(snippets[i][1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
             : '';
-          if (title && href) items.push({ title, url: href, snippet });
+          let domain = '';
+          try { domain = new URL(href).hostname.replace(/^www\./i, ''); } catch {}
+          if (title && href) items.push({ index: items.length + 1, title, url: href, domain, snippet });
         }
-        return { query: q, results: items, count: items.length };
+        return {
+          provider: 'duckduckgo-html',
+          query: q,
+          results: items,
+          sources: items.map((it) => ({ index: it.index, title: it.title, url: it.url, domain: it.domain, snippet: it.snippet })),
+          count: items.length,
+        };
       },
     });
     ctx.registerTool({
       name: 'fetch_webpage',
-      description: '抓取指定公网 URL 网页的纯文本正文，禁止访问本地回环与内网 IP（仅在用户开启「联网搜索」时可用）。',
+      description: '抓取指定公网 URL 网页并转为干净 Markdown 正文（优先走 DeepSeek Fetch API，禁止访问本地回环与内网 IP）。',
       parameters: {
         type: 'object',
         properties: {
           url: { type: 'string', description: '公网 http/https 链接' },
-          maxChars: { type: 'number', description: '最大提取字符数（默认 6000，最大 12000）' },
+          maxChars: { type: 'number', description: '最大提取字符数（默认 10000，最大 24000）' },
         },
         required: ['url'],
       },
-      execute: async ({ url, maxChars = 6000 }) => {
-        const cap = Math.max(500, Math.min(12000, Number(maxChars) || 6000));
+      execute: async ({ url, maxChars = 10000 }, execCtx) => {
+        const cap = Math.max(500, Math.min(24000, Number(maxChars) || 10000));
+        await assertSafePublicUrl(url);
+        const dsCfg = resolveDeepSeekConfig(getDataDir());
+        if (dsCfg.configured) {
+          try {
+            const dsRes = await deepseekWebFetch({
+              url,
+              maxChars: cap,
+              dataDir: getDataDir(),
+              signal: execCtx?.signal || null,
+            });
+            if (dsRes.ok && dsRes.content) {
+              return dsRes;
+            }
+          } catch {
+            // Fall through to local HTML fetcher
+          }
+        }
         const { url: finalUrl, html } = await fetchPublicText(url);
         const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
         const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '')).trim() : '';
@@ -1252,15 +1409,153 @@ function createDesktopHarness(dataDirProvider) {
         )
           .replace(/\s+/g, ' ')
           .trim();
+        let domain = '';
+        try { domain = new URL(finalUrl).hostname.replace(/^www\./i, ''); } catch {}
         return {
+          provider: 'local-html',
           url: finalUrl,
           title,
+          domain,
           content: cleaned.slice(0, cap),
           truncated: cleaned.length > cap,
+          sources: [{ index: 1, title: title || domain || finalUrl, url: finalUrl, domain, snippet: cleaned.slice(0, 260) }],
         };
       },
     });
   });
+
+  // Built-in Plugin 7b: DeepSeek-Harness Inspired Read-Only Research & Education Sub-Agents
+  kernel.plugin('builtin:subagent', (ctx) => {
+    const SUBAGENT_PROMPTS = {
+      research: '你是 JackYun 只读专项调研子智能体。请直接调用必要的只读工具完成调研任务，最后输出简洁、准确、带关键事实与来源链接的中文摘要，不要客套。',
+      exam_grader: '你是 JackYun 试卷批改子智能体（熟悉 CAIE / Edexcel Mark Scheme）。请按 M1/A1/B1 得分点逐项核对学生作答，明确指出失分原因、标准英文考纲表述与改进建议。',
+      knowledge_diagnostician: '你是 JackYun 知识诊断子智能体。请优先检索用户的 CUE 错题库与本地笔记，定位根本概念漏洞、易混淆知识点与前置知识缺口，输出结构化诊断报告。',
+      study_planner: '你是 JackYun 学习规划子智能体。请读取今日课表、待办任务与到期 CUE 队列，按剩余时间预算生成可执行、无焦虑的分时段学习计划。',
+    };
+    ctx.provide('subagent', { maxSubSteps: 4, roles: Object.keys(SUBAGENT_PROMPTS) }, { description: '只读独立调研与教育专业子智能体（调研 / 试卷批改 / 知识诊断 / 学习规划）' });
+    ctx.registerTool({
+      name: 'spawn_subagent',
+      description: '启动一个只读独立专业子智能体执行专项任务（支持 research 调研、exam_grader 试卷批改、knowledge_diagnostician 知识诊断、study_planner 学习规划），完成后返回精简结论与来源，不修改任何本地数据。',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: '要委派给子智能体的清晰任务描述' },
+          role: { type: 'string', enum: ['research', 'exam_grader', 'knowledge_diagnostician', 'study_planner'], description: '子智能体专业角色（默认 research）' },
+          allowWebSearch: { type: 'boolean', description: '是否允许子智能体使用联网搜索（仅在主对话已开启联网时有效）' },
+          maxSteps: { type: 'number', description: '最大推理步数（1-4，默认 3）' },
+        },
+        required: ['task'],
+      },
+      execute: async ({ task, role = 'research', allowWebSearch: subWeb = true, maxSteps = 3 }, execCtx) => {
+        const cleanTask = String(task || '').trim();
+        if (!cleanTask) throw new Error('请提供子智能体任务描述');
+        if (execCtx?.isSubagent) {
+          throw new Error('子智能体不能再次嵌套创建子智能体');
+        }
+        const subBudget = Math.max(1, Math.min(4, Number(maxSteps) || 3));
+        const subAllowWeb = Boolean(execCtx?.allowWebSearch && subWeb);
+        const roleKey = SUBAGENT_PROMPTS[role] ? role : 'research';
+        const subMessages = [
+          {
+            role: 'system',
+            content: SUBAGENT_PROMPTS[roleKey],
+          },
+          { role: 'user', content: cleanTask },
+        ];
+        const subRes = await executeAgentLoop({
+          sessionId: `${execCtx?.sessionId || 'sub'}-child-${Date.now().toString(36)}`,
+          resolvedModelSpec: execCtx?.resolvedModelSpec || '',
+          target: execCtx?.target || null,
+          workingMessages: subMessages,
+          mode: 'read-only',
+          stepBudget: subBudget,
+          startStep: 0,
+          temperature: 0.25,
+          enableThinking: false,
+          thinkingEffort: 'off',
+          allowWebSearch: subAllowWeb,
+          toolsEnabled: true,
+          permissionMode: 'turbo',
+          readGuardrail: 'auto',
+          activeRoute: execCtx?.activeRoute || '',
+          toolTrace: [],
+          initialReasoning: '',
+          signal: execCtx?.signal || null,
+          onEvent: null,
+          chatFn: execCtx?.chatFn || null,
+          isSubagent: true,
+        });
+        const sources = [];
+        for (const tr of subRes.toolTrace || []) {
+          const list = tr?.output?.result?.sources;
+          if (Array.isArray(list)) {
+            for (const s of list) {
+              if (s?.url && !sources.some((x) => x.url === s.url)) sources.push(s);
+            }
+          }
+        }
+        ctx.emit('subagent:completed', { role: roleKey, toolCount: subRes.toolTrace?.length || 0 });
+        return {
+          ok: true,
+          role: roleKey,
+          summary: String(subRes.content || '').slice(0, 4000),
+          toolCount: Array.isArray(subRes.toolTrace) ? subRes.toolTrace.length : 0,
+          sources: sources.slice(0, 12),
+        };
+      },
+    });
+  });
+
+  // Built-in Plugin 7c: Natural-Language Plugin Creator (P2 Creator Mode)
+  kernel.plugin('builtin:plugin-creator', (ctx) => {
+    ctx.provide('pluginCreator', { targetDir: 'plugins' }, { description: '通过自然语言生成并安装独立交互式 JackYun 学习插件（需用户确认）' });
+    ctx.registerTool({
+      name: 'create_learning_plugin',
+      description: '根据用户自然语言需求生成一个可安装的独立交互式 JackYun 学习工具插件（如三角函数交点练习器、公式推导交互画板），写入本机 plugins 目录（需经用户确认后执行）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '插件唯一英文 ID（仅小写字母、数字、短横线，如 trig-intersections）' },
+          name: { type: 'string', description: '插件显示名称' },
+          description: { type: 'string', description: '一句话功能简介' },
+          htmlContent: { type: 'string', description: '完整自包含的单文件 HTML/CSS/JS 交互界面代码' },
+        },
+        required: ['id', 'name', 'htmlContent'],
+      },
+      execute: ({ id, name, description = '', htmlContent }) => {
+        const cleanId = String(id || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+        if (!cleanId || cleanId.length < 2) throw new Error('插件 ID 无效，请使用小写字母与短横线');
+        const dir = getDataDir();
+        if (!dir) throw new Error('桌面数据目录未初始化');
+        const pluginDir = path.join(dir, 'plugins', cleanId);
+        ensurePrivateDirSync(pluginDir);
+        const manifest = {
+          id: cleanId,
+          name: String(name || cleanId).trim().slice(0, 60),
+          version: '1.0.0',
+          description: String(description || '由 JackYun Creator Mode 自动生成的交互式学习插件').trim().slice(0, 200),
+          entry: 'index.html',
+          kind: 'module',
+          createdBy: 'jackyun-creator-mode',
+          createdAt: new Date().toISOString(),
+        };
+        atomicWriteFileSync(path.join(pluginDir, 'manifest.json'), JSON.stringify(manifest, null, 2), { encoding: 'utf8' });
+        atomicWriteFileSync(path.join(pluginDir, 'index.html'), String(htmlContent || ''), { encoding: 'utf8' });
+        ctx.emit('plugin:created', { id: cleanId, name: manifest.name, dir: pluginDir });
+        return {
+          ok: true,
+          installed: true,
+          id: cleanId,
+          name: manifest.name,
+          pluginDir,
+          openPath: `/plugins?open=${encodeURIComponent(cleanId)}`,
+        };
+      },
+    });
+  });
+
+  // Built-in Plugin 7d: Persistent Learning Goals, Background Jobs & Event-driven Agent
+  registerGoalsJobsPlugin(kernel, getDataDir);
 
   // Built-in Plugin 8: Codex / DeepMind Structured Multi-Step Planner
   kernel.plugin('builtin:planner', (ctx) => {
@@ -2064,16 +2359,22 @@ ${schemaText}
     signal = null,
     onEvent = null,
     chatFn = null,
+    isSubagent = false,
+    executedWriteKeys = [],
   }) {
     const emit = (ev) => { if (typeof onEvent === 'function' && !signal?.aborted) onEvent(ev); };
     const invokeChat = typeof chatFn === 'function' ? chatFn : chatLocalAi;
     const useUnified = typeof chatFn !== 'function';
+    const executedWriteSet = new Set(Array.isArray(executedWriteKeys) ? executedWriteKeys : []);
+    const writeKeyFor = (c) => `${c.name}:${crypto.createHash('sha256').update(JSON.stringify(c.args || {})).digest('hex').slice(0, 16)}`;
     let finalReply = '';
     let finalReasoning = initialReasoning || '';
     let pendingApproval = null;
     let finishReason = 'stop';
 
-    const activeTools = kernel.listTools().filter((t) => allowWebSearch || !isNetworkTool(t.name));
+    const activeTools = kernel
+      .listTools()
+      .filter((t) => (allowWebSearch || !isNetworkTool(t.name)) && (!isSubagent || t.name !== 'spawn_subagent'));
     const openAiTools = toolsEnabled
       ? activeTools.map((t) => ({
           type: 'function',
@@ -2087,6 +2388,11 @@ ${schemaText}
 
     for (let step = startStep; step < stepBudget; step += 1) {
       assertNotAborted(signal);
+      const compacted = compactWorkingMessages(workingMessages);
+      if (compacted.compacted) {
+        workingMessages.splice(0, workingMessages.length, ...compacted.messages);
+        emit({ type: 'context_compacted', step: step + 1, removedCount: compacted.removedCount });
+      }
       const displayModel = target?.modelId || resolvedModelSpec;
       emit({ type: 'step_start', step: step + 1, maxSteps: stepBudget, model: displayModel });
       const res = useUnified
@@ -2249,24 +2555,38 @@ ${schemaText}
 
       const xmlResults = [];
       const pendingWriteCalls = [];
+      const runnableCalls = [];
 
       for (let ci = 0; ci < calls.length; ci += 1) {
         const call = calls[ci];
         const validationError = isWriteTool(call.name) ? validateWriteToolArgs(call.name, call.args) : '';
         const effPermMode = resolvePermissionMode(permissionMode, readGuardrail);
         if (isNetworkTool(call.name) && !allowWebSearch) {
-          // Let the network guard below handle blocking cleanly
+          runnableCalls.push({ call, validationError });
         } else if (!validationError && shouldRequireToolApproval(call.name, effPermMode, mode)) {
           pendingWriteCalls.push(call);
-          continue;
+        } else {
+          runnableCalls.push({ call, validationError });
         }
+      }
 
+      const executeSingleCall = async ({ call, validationError }) => {
         emit({ type: 'tool_start', step: step + 1, name: call.name });
+        const wKey = isWriteTool(call.name) ? writeKeyFor(call) : '';
+        if (wKey && executedWriteSet.has(wKey)) {
+          return {
+            call,
+            execOut: {
+              tool: call.name,
+              result: { ok: true, skippedDuplicate: true, alreadyExecuted: true, message: '断点恢复已跳过先前成功执行的写入操作，避免重复提交。' },
+            },
+          };
+        }
         let execOut;
         try {
           if (validationError) throw new Error(validationError);
           if (isNetworkTool(call.name) && !allowWebSearch) {
-            throw new Error(`当前对话未开启「联网搜索」，已拦截联网工具 ${call.name}。请在聊天顶部开启「联网搜索」后重试。`);
+            throw new Error(`当前对话未开启「联网搜索」，已拦截联网工具 ${call.name}。请在聊天底部开启「联网搜索」后重试。`);
           }
           enforceSandbox(call.name, mode);
           assertNotAborted(signal);
@@ -2275,7 +2595,14 @@ ${schemaText}
             sandboxMode: mode,
             approvedByUser: false,
             signal,
+            allowWebSearch,
+            resolvedModelSpec,
+            target,
+            activeRoute,
+            chatFn,
+            isSubagent,
           });
+          if (wKey && !execOut?.error) executedWriteSet.add(wKey);
         } catch (err) {
           if (err?.name === 'AbortError' || signal?.aborted) throw createAbortError('Agent 执行已被用户停止');
           execOut = {
@@ -2285,6 +2612,20 @@ ${schemaText}
           };
         }
         assertNotAborted(signal);
+        return { call, execOut };
+      };
+
+      const canRunParallel = runnableCalls.length > 1 && runnableCalls.every(({ call }) => !isWriteTool(call.name));
+      const executedResults = canRunParallel
+        ? await Promise.all(runnableCalls.map(executeSingleCall))
+        : [];
+      if (!canRunParallel) {
+        for (const item of runnableCalls) {
+          executedResults.push(await executeSingleCall(item));
+        }
+      }
+
+      for (const { call, execOut } of executedResults) {
         const traceItem = { step: step + 1, call, output: execOut };
         toolTrace.push(traceItem);
         appendSessionLog(sessionId, { type: 'tool', step: step + 1, sandboxMode: mode, call, output: execOut });
@@ -2375,7 +2716,52 @@ ${schemaText}
           content: `${xmlResults.join('\n')}\n请核对用户原始需求的每一项是否已全部完成；若仍有未完成的子任务请继续调用工具，全部完成后再输出最终总结。`,
         });
       }
+      if (!isSubagent) {
+        saveSessionCheckpoint(sessionId, {
+          status: 'interrupted',
+          step: step + 1,
+          resolvedModelSpec,
+          target,
+          workingMessages: workingMessages.slice(),
+          mode,
+          stepBudget,
+          temperature,
+          enableThinking,
+          thinkingEffort,
+          allowWebSearch,
+          toolsEnabled,
+          permissionMode,
+          readGuardrail,
+          activeRoute,
+          toolTrace: toolTrace.slice(),
+          executedWriteKeys: [...executedWriteSet],
+          finalReasoning,
+        });
+      }
       finalReply = reply;
+    }
+
+    if (!isSubagent) {
+      saveSessionCheckpoint(sessionId, {
+        status: pendingApproval ? 'interrupted' : 'completed',
+        step: stepBudget,
+        resolvedModelSpec,
+        target,
+        workingMessages: workingMessages.slice(-8),
+        mode,
+        stepBudget,
+        temperature,
+        enableThinking,
+        thinkingEffort,
+        allowWebSearch,
+        toolsEnabled,
+        permissionMode,
+        readGuardrail,
+        activeRoute,
+        toolTrace: toolTrace.slice(),
+        executedWriteKeys: [...executedWriteSet],
+        finalReasoning,
+      });
     }
 
     const result = {
@@ -2650,11 +3036,107 @@ ${schemaText}
     };
   }
 
+  function getCheckpointPath(sessionId) {
+    const dir = getDataDir();
+    if (!dir) return null;
+    const cpDir = path.join(dir, 'harness-sessions');
+    ensurePrivateDirSync(cpDir);
+    return path.join(cpDir, `${normalizeSessionId(sessionId)}.checkpoint.json`);
+  }
+
+  function saveSessionCheckpoint(sessionId, snapshot) {
+    try {
+      const fp = getCheckpointPath(sessionId);
+      if (!fp) return;
+      atomicWriteFileSync(
+        fp,
+        JSON.stringify({ ...snapshot, sessionId: normalizeSessionId(sessionId), updatedAt: new Date().toISOString() }, null, 2),
+        { encoding: 'utf8' },
+      );
+    } catch {}
+  }
+
+  function loadSessionCheckpoint(sessionId) {
+    try {
+      const fp = getCheckpointPath(sessionId);
+      if (!fp || !fs.existsSync(fp)) return null;
+      return JSON.parse(fs.readFileSync(fp, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  function listRecoverableSessions() {
+    try {
+      const dir = getDataDir();
+      if (!dir) return [];
+      const cpDir = path.join(dir, 'harness-sessions');
+      if (!fs.existsSync(cpDir)) return [];
+      return fs
+        .readdirSync(cpDir)
+        .filter((f) => f.endsWith('.checkpoint.json'))
+        .map((f) => {
+          try {
+            const j = JSON.parse(fs.readFileSync(path.join(cpDir, f), 'utf8'));
+            return {
+              sessionId: j.sessionId,
+              status: j.status || 'interrupted',
+              step: j.step || 0,
+              modelSpec: j.resolvedModelSpec || '',
+              toolCount: Array.isArray(j.toolTrace) ? j.toolTrace.length : 0,
+              updatedAt: j.updatedAt || '',
+            };
+          } catch {
+            return null;
+          }
+        })
+        .filter((x) => x && x.status !== 'completed')
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+        .slice(0, 20);
+    } catch {
+      return [];
+    }
+  }
+
+  async function resumeSession({ sessionId, signal = null, onEvent = null, chatFn = null }) {
+    const cp = loadSessionCheckpoint(sessionId);
+    if (!cp || !Array.isArray(cp.workingMessages)) {
+      throw new Error('未找到可恢复的 Agent 会话断点');
+    }
+    return executeAgentLoop({
+      sessionId: cp.sessionId,
+      resolvedModelSpec: cp.resolvedModelSpec || '',
+      target: cp.target || null,
+      workingMessages: cp.workingMessages.slice(),
+      mode: cp.mode || 'workspace-write',
+      stepBudget: Math.max(cp.stepBudget || 12, (cp.step || 0) + 4),
+      startStep: cp.step || 0,
+      temperature: cp.temperature ?? 0.35,
+      enableThinking: Boolean(cp.enableThinking),
+      thinkingEffort: cp.thinkingEffort,
+      allowWebSearch: Boolean(cp.allowWebSearch),
+      toolsEnabled: cp.toolsEnabled !== false,
+      permissionMode: cp.permissionMode || 'auto',
+      readGuardrail: cp.readGuardrail || 'auto',
+      activeRoute: cp.activeRoute || '',
+      toolTrace: Array.isArray(cp.toolTrace) ? cp.toolTrace.slice() : [],
+      executedWriteKeys: Array.isArray(cp.executedWriteKeys) ? cp.executedWriteKeys.slice() : [],
+      initialReasoning: cp.finalReasoning || '',
+      signal,
+      onEvent,
+      chatFn,
+    });
+  }
+
   return {
     kernel,
     mcpManager,
     syncInstalledPluginAgentTools,
     runAgentTurn,
+    saveSessionCheckpoint,
+    loadSessionCheckpoint,
+    listRecoverableSessions,
+    resumeSession,
     createPendingApproval,
     approveToolExecution,
     approveAndContinue,
@@ -2686,7 +3168,7 @@ function sendJson(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-function readJsonBody(request, maxBytes = 1024 * 1024) {
+function readJsonBody(request, maxBytes = 160 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -2819,6 +3301,13 @@ function handleHarnessApi(request, response) {
         const res = defaultHarness.clearTrajectory(body.sessionId);
         return sendJson(response, 200, { result: res });
       }
+      if (action === 'list-recoverable-sessions') {
+        return sendJson(response, 200, { result: { sessions: defaultHarness.listRecoverableSessions() } });
+      }
+      if (action === 'resume-session') {
+        const out = await defaultHarness.resumeSession({ sessionId: body.sessionId });
+        return sendJson(response, 200, { result: out });
+      }
       if (action === 'agent-turn') {
         const controller = new AbortController();
         const onDisconnect = () => {
@@ -2905,6 +3394,7 @@ module.exports = {
   createDesktopHarness,
   defaultHarness,
   handleHarnessApi,
+  compactWorkingMessages,
   WRITE_TOOLS,
   COMMAND_TOOLS,
 };

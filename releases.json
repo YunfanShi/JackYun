@@ -1,10 +1,70 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.5.12",
+  "currentVersion": "0.6.0",
   "portalBaseVersion": "3.86.2",
-  "updatedAt": "2026-12-28",
+  "updatedAt": "2026-12-29",
   "releases": [
+    {
+      "version": "0.6.0",
+      "date": "2026-12-29",
+      "channel": "stable",
+      "user": {
+        "title": "Unified AI Workspace 8 大工作空间、Obsidian 双链图谱与分屏、DeepSeek 工具联网、Education Agent Harness 目标/后台任务、三轨发布与全量放宽上传限制",
+        "summary": "JackYun 迈向统一 AI 原生学习工作空间：侧栏收束为 8 大核心工作空间并配备顶部子导航、多标签页与一键右侧分屏；知识库升级反向链接抽屉与交互式知识关联图谱；AI 工作台全面接入 DeepSeek 联网搜索/网页抓取、Education Agent Harness（学习目标追踪、后台诊断任务、事件驱动联动与幂等断点恢复）并彻底解除 4MB 附件限制；落地 Stable/Beta/Dev 三轨物理隔离与自动只读快照；彻底修复 AI 抽搐、悬停抖动并补齐全量防回归单测。",
+        "categories": [
+          "工作空间重构",
+          "AI 与 Agent",
+          "知识库图谱",
+          "稳定性与三轨发布"
+        ],
+        "highlights": [
+          {
+            "label": "8 大核心工作空间 + Obsidian 多标签页 & 一键右侧分屏",
+            "detail": "侧栏精简为首页、AI 工作台、学习中心、计划中心、知识库、专注中心、扩展中心、设置（可随时切换展开全部），顶部增加工作空间二级子导航、多标签页与右侧分屏工作区。"
+          },
+          {
+            "label": "DeepSeek 联网搜索/抓取 + Education Agent Harness 目标与后台任务",
+            "detail": "原生接入 DeepSeek /v1/tools/search 与 fetch，升级深度思考 Markdown/LaTeX 渲染与统一信源栏；新增长期学习目标追踪、后台诊断队列、Cordis 事件驱动联动、结构化 submit_cue_assessment 评分协议与断点幂等恢复。"
+          },
+          {
+            "label": "Obsidian 式知识库双向链接、反向链接抽屉与 SVG 知识关联图谱",
+            "detail": "笔记库支持 [[笔记]] / [[CUE:id]] 双向链接跳转、右侧反向链接抽屉与交互式知识关联图谱（实线双链 + 虚线同标签网络）。"
+          },
+          {
+            "label": "全面解除 4MB 上传限制 + 根治 AI 抽搐 + 三轨物理隔离",
+            "detail": "图片与多格式文档上限提升至 100MB 并支持本地自动压缩；彻底消除 AI 快问反复扫描抽搐与按钮悬停抖动；落地 Stable/Beta/Dev 独立端口与 SQLite 隔离，Dev/Beta 首次启动自动只读克隆 Stable 快照。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "v0.6.0 Unified AI Workspace, DeepSeek Tools, Education Agent Harness, Obsidian Knowledge Graph & Three-Track Isolation",
+        "summary": "Introduces 8 unified workspaces with multi-tabs & right split pane, Obsidian backlinks & SVG knowledge graph, DeepSeek search/fetch tools, persistent agent goals & event-driven background jobs, 100MB attachment limits, anti-twitch regression guards, and Stable/Beta/Dev physical isolation with read-only Stable snapshot seeding.",
+        "categories": [
+          "Workspace",
+          "AI & Harness",
+          "Knowledge Vault",
+          "Reliability"
+        ],
+        "changes": {
+          "added": [
+            "overlays/desktop-workspace-tabs.tsx & navigation.ts: 8 unified workspaces, contextual workspace sub-navigation bar, Obsidian-style multi-tabs, and right split-pane workspace.",
+            "src/agent-goals-jobs.cjs & overlays/desktop-ai-goals-panel.tsx: SQLite persistent learning goals, background diagnosis jobs queue, and Cordis event-driven hooks (cue:assessed, task:completed).",
+            "overlays/notes-knowledge-graph.tsx: interactive SVG knowledge graph and backlinks/wiki-links drawer in Notes Vault.",
+            "src/deepseek-tools.cjs: DeepSeek /v1/tools/search & /v1/tools/fetch with TTL cache, 429 retry, and shared WebSourcesBar.",
+            "src/release-channel.cjs, scripts/build-channel.mjs & scripts/release-gate.mjs: Stable/Beta/Dev port & data isolation, read-only Stable snapshot seeder, pre-update SQLite snapshot rollback, and mandatory L1-L5 release gate."
+          ],
+          "changed": [
+            "Lifted 4MB upload caps to 100MB across AI Quick Ask, AI Workspace, Mobile AI, CUE images, KB store, file-parser, and Next.js serverActions bodySizeLimit.",
+            "Hardened CordisKernel tool argument validation, submit_cue_assessment 3-color mutual exclusion, and idempotent session checkpoint recovery."
+          ],
+          "fixed": [
+            "Eliminated infinite model-scan twitch in DesktopAiEverywhere and hover hit-box displacement flicker in desktop-design-system.css.",
+            "Fixed Android LAN ping prefix matching and modal back-button dismissal in MainActivity.kt."
+          ]
+        }
+      }
+    },
     {
       "version": "0.5.12",
       "date": "2026-12-28",

@@ -7,8 +7,9 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { generateQrSvg } = require('./qr-svg.cjs');
+const { getActiveReleaseChannel } = require('./release-channel.cjs');
 
-const DEFAULT_LAN_HOST_PORT = 45820;
+const DEFAULT_LAN_HOST_PORT = Number(process.env.JACKYUN_LAN_PORT) || getActiveReleaseChannel().lanPort;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const QR_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const SESSION_COOKIE_NAME = 'jackyun_lan_session';
@@ -213,6 +214,10 @@ function renderLanLoginPage({ hostName, errorMsg = '' }) {
 </html>`;
 }
 
+function landingRouteForUserAgent(ua) {
+  return /JackYunAndroid|Android|iPhone|iPad|Mobile/i.test(String(ua || '')) ? '/m' : '/dashboard';
+}
+
 function readSmallBody(request, maxBytes = 64 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -355,7 +360,7 @@ function createLanHostGateway({
   const loginFailures = new Map(); // ip -> { count, lockedUntil }
   const MAX_PIN_FAILURES = 5;
   const PIN_LOCKOUT_MS = 60_000;
-  const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MB streaming upload cap
+  const MAX_UPLOAD_BYTES = 512 * 1024 * 1024; // 512 MB streaming upload cap
 
   function getLanUploadsDir() {
     const pathMod = require('node:path');
@@ -404,6 +409,7 @@ function createLanHostGateway({
     if (m === 'GET') {
       const pageMap = {
         '/dashboard': '查看首页工作台',
+        '/m': '打开移动学习工作台',
         '/study/tasks': '查看任务工作台',
         '/review': '复习 CUE 错题本',
         '/schedule': '查看课程表',
@@ -727,6 +733,11 @@ function createLanHostGateway({
       },
     );
 
+    // Bound document/chunk waits, but leave long-running AI responses and event
+    // streams untouched. A renderer must not wait forever on a dead Mac upstream.
+    if (request.method === 'GET' && (parsedUrl.pathname === '/m' || parsedUrl.pathname.startsWith('/_next/static/'))) {
+      upstreamReq.setTimeout(12000, () => upstreamReq.destroy(new Error('WORKSPACE_UPSTREAM_TIMEOUT')));
+    }
     upstreamReq.on('error', (err) => {
       if (!response.headersSent) {
         response.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -849,7 +860,7 @@ function createLanHostGateway({
           action: '扫码接入 LAN 本地服务器',
           detail: '免密认证成功',
         });
-        const landingRoute = '/dashboard';
+        const landingRoute = landingRouteForUserAgent(request.headers['user-agent']);
         response.writeHead(303, { Location: landingRoute, 'Cache-Control': 'no-store' });
         response.end();
         return;
@@ -902,7 +913,7 @@ function createLanHostGateway({
               action: '配对码接入 LAN 本地服务器',
               detail: '认证成功',
             });
-            const landingRoute = '/dashboard';
+            const landingRoute = landingRouteForUserAgent(request.headers['user-agent']);
             if (ct.includes('application/json')) {
               response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
               response.end(JSON.stringify({ ok: true, redirect: landingRoute }));
@@ -1153,7 +1164,7 @@ function createLanHostGateway({
       const contentLen = Number(request.headers['content-length'] || 0);
       if (Number.isFinite(contentLen) && contentLen > MAX_UPLOAD_BYTES) {
         response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
-        response.end(JSON.stringify({ ok: false, error: '单文件最大支持 64 MB' }));
+        response.end(JSON.stringify({ ok: false, error: '单文件最大支持 512 MB' }));
         return;
       }
       const fs = require('node:fs');
@@ -1185,7 +1196,7 @@ function createLanHostGateway({
           try { fs.unlinkSync(targetPath); } catch {}
           if (!response.headersSent) {
             response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
-            response.end(JSON.stringify({ ok: false, error: '文件超出 64 MB 限制' }));
+            response.end(JSON.stringify({ ok: false, error: '文件超出 512 MB 限制' }));
           }
           request.destroy();
         }
@@ -1519,6 +1530,7 @@ function handleLanHostApi(request, response, options = {}) {
 }
 
 module.exports = {
+  landingRouteForUserAgent,
   DEFAULT_LAN_HOST_PORT,
   REMOTE_BLOCKED_PREFIXES,
   isRemotePathBlocked,

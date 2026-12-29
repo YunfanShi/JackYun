@@ -44,10 +44,11 @@ jobs:
           npm ci
           npm --prefix website/jackyun-portal ci
 
-      - name: Verify version metadata & core tests
+      - name: Verify version metadata & mandatory L1-L5 release quality gate
         run: |
           npm run adapt:portal
           npm run version:check
+          npm run release:gate
           npm run test:ci
           node --test \
             tests/adblock-engine.test.mjs \
@@ -85,17 +86,49 @@ jobs:
           cp "/tmp/node-${NODE_VER}-darwin-arm64/bin/node" /tmp/jackyun-portable-node
           chmod +x /tmp/jackyun-portable-node
 
+      - name: Resolve release track (stable / beta / dev)
+        id: track
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
+            echo "channel=dev" >> "$GITHUB_OUTPUT"
+            echo "app_name=JackYun Dev.app" >> "$GITHUB_OUTPUT"
+            echo "artifact_prefix=JackYun-Dev" >> "$GITHUB_OUTPUT"
+            echo "tauri_config=src-tauri/tauri.dev.conf.json" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            echo "channel=beta" >> "$GITHUB_OUTPUT"
+            echo "app_name=JackYun Beta.app" >> "$GITHUB_OUTPUT"
+            echo "artifact_prefix=JackYun-Beta" >> "$GITHUB_OUTPUT"
+            echo "tauri_config=src-tauri/tauri.beta.conf.json" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "app_name=JackYun Desktop.app" >> "$GITHUB_OUTPUT"
+            echo "artifact_prefix=JackYun-Desktop" >> "$GITHUB_OUTPUT"
+            echo "tauri_config=" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Prepare standalone portal, build Web bundle & Tauri .app
         env:
           JACKYUN_NODE_BINARY: /tmp/jackyun-portable-node
+          JACKYUN_CHANNEL: ${{ steps.track.outputs.channel }}
         run: |
           npm run prepare:portal
           npm run build:web
-          npx tauri build --bundles app
+          if [ -n "${{ steps.track.outputs.tauri_config }}" ]; then
+            npx tauri build --config "${{ steps.track.outputs.tauri_config }}" --bundles app
+          else
+            npx tauri build --bundles app
+          fi
 
       - name: Collect macOS, Web & Plugin release assets
         run: |
           VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
+          CHANNEL="${{ steps.track.outputs.channel }}"
+          APP_NAME="${{ steps.track.outputs.app_name }}"
+          PREFIX="${{ steps.track.outputs.artifact_prefix }}"
           mkdir -p release-assets-macos
           npm run pack:portal
           PORTAL_DIR=$(ls -d dist-packages/jackyun-portal-* | head -n 1)
@@ -105,9 +138,11 @@ jobs:
           cp dist-packages/plugins-release/plugin-*.tar.gz release-assets-macos/
           cp website/jackyun-portal/public/downloads/jackyun-companion-v*.zip release-assets-macos/
           cp website/jackyun-portal/public/downloads/companion-release.json release-assets-macos/
-          codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/JackYun Desktop.app"
-          tar -czf "release-assets-macos/JackYun-Desktop-${VERSION}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "JackYun Desktop.app"
-          JACKYUN_DMG_OUT="release-assets-macos/JackYun-Desktop-${VERSION}-macos-arm64.dmg" npm run pack:dmg
+          codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/${APP_NAME}"
+          tar -czf "release-assets-macos/${PREFIX}-${VERSION}-${CHANNEL}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "${APP_NAME}"
+          if [ "$CHANNEL" = "stable" ]; then
+            JACKYUN_DMG_OUT="release-assets-macos/${PREFIX}-${VERSION}-macos-arm64.dmg" npm run pack:dmg
+          fi
           ls -lh release-assets-macos/
 
       - name: Upload macOS, Web & Plugin artifacts
@@ -203,6 +238,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
+          PRERELEASE_FLAG=""
+          TRACK_LABEL="Stable"
+          if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            TRACK_LABEL="Dev"
+          elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            TRACK_LABEL="Beta"
+          fi
           gh release view "$TAG" >/dev/null 2>&1 \
             && gh release upload "$TAG" release-assets/* --clobber \
-            || gh release create "$TAG" release-assets/* --title "JackYun ${TAG} (macOS · Web · Android)" --notes-file RELEASE_NOTES.md
+            || gh release create "$TAG" release-assets/* $PRERELEASE_FLAG --title "JackYun ${TAG} [${TRACK_LABEL}] (macOS · Web · Android)" --notes-file RELEASE_NOTES.md

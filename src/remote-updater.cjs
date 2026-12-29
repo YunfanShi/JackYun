@@ -2,7 +2,7 @@
 
 const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
-const { accessSync, constants: fsConstants, existsSync, lstatSync, readdirSync, readFileSync } = require('node:fs');
+const { accessSync, constants: fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } = require('node:fs');
 const { chmod, mkdir, rename, rm, writeFile } = require('node:fs/promises');
 const { basename, dirname, join, resolve } = require('node:path');
 const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./package-store.cjs');
@@ -15,7 +15,7 @@ const MAX_ARCHIVE_ENTRIES = 15_000;
 
 function normalizeTagVersion(tag) {
   if (typeof tag !== 'string') return null;
-  const match = tag.trim().match(/^v?(\d+\.\d+\.\d+)$/);
+  const match = tag.trim().match(/^v?(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$/);
   return match ? match[1] : null;
 }
 
@@ -111,15 +111,21 @@ async function fetchGitHubReleaseViaWeb({ repo, desktopVersion, fetchImpl, signa
   };
 }
 
+const { getActiveReleaseChannel, normalizeChannel, selectReleaseForChannel } = require('./release-channel.cjs');
+
 async function checkGitHubRelease(options = {}) {
   const repo = options.repo || process.env.JACKYUN_UPDATE_REPO || DEFAULT_REPO;
   if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repo)) {
     throw new Error('无效的 GitHub 仓库格式');
   }
+  const channel = normalizeChannel(options.channel || getActiveReleaseChannel().id);
   const currentDesktopVersion = options.desktopVersion || DESKTOP_CORE_VERSION;
   const currentPortalVersion = options.portalVersion || '0.0.0';
   const fetchImpl = options.fetchImpl || globalThis.fetch;
-  const url = `https://api.github.com/repos/${repo}/releases/latest`;
+  const url =
+    channel === 'stable'
+      ? `https://api.github.com/repos/${repo}/releases/latest`
+      : `https://api.github.com/repos/${repo}/releases?per_page=15`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
@@ -146,7 +152,24 @@ async function checkGitHubRelease(options = {}) {
       };
     }
     if (res.ok) {
-      data = await res.json();
+      const raw = await res.json();
+      if (Array.isArray(raw)) {
+        data = selectReleaseForChannel(raw, channel);
+        if (!data) {
+          return {
+            ok: true,
+            repo,
+            channel,
+            hasRelease: false,
+            message: `远程仓库尚未发布适配 ${channel} 渠道的 Release。`,
+            coreUpdateAvailable: false,
+            portalAssets: [],
+            moduleAssets: [],
+          };
+        }
+      } else {
+        data = raw;
+      }
     } else if (res.status === 403 || res.status === 429 || res.status >= 500) {
       // Automatic fallback to rate-limit-free GitHub Web Releases when REST API hits 403/429 quota
       const web = await fetchGitHubReleaseViaWeb({
@@ -475,6 +498,24 @@ function shellQuote(val) {
  *    - clears quarantine & launches new .app
  *    - polls /api/health; if new version fails to start, automatically rolls back to .bak
  */
+function snapshotSqliteDatabasesBeforeUpdate(dataDir, updateId) {
+  const rootDir = resolve(dataDir);
+  const snapDir = join(rootDir, '.pre-update-db-snapshots', updateId);
+  try {
+    const entries = readdirSync(rootDir, { withFileTypes: true }).filter(
+      (d) => d.isFile() && /\.sqlite(?:-wal|-shm)?$/i.test(d.name),
+    );
+    if (entries.length === 0) return { snapDir: '', count: 0 };
+    mkdirSync(snapDir, { recursive: true });
+    for (const ent of entries) {
+      copyFileSync(join(rootDir, ent.name), join(snapDir, ent.name));
+    }
+    return { snapDir, count: entries.length };
+  } catch {
+    return { snapDir: '', count: 0 };
+  }
+}
+
 async function stageAndApplyCoreAppUpdate({
   url,
   expectedSha256,
@@ -482,7 +523,7 @@ async function stageAndApplyCoreAppUpdate({
   targetAppPath,
   dataDir,
   appPid = process.ppid || process.pid,
-  healthUrl = 'http://127.0.0.1:45817/api/health',
+  healthUrl = `http://127.0.0.1:${process.env.PORT || getActiveReleaseChannel().localPort}/api/health`,
   fetchImpl = globalThis.fetch,
   timeoutMs = 120_000,
   dryRun = false,
@@ -540,6 +581,8 @@ async function stageAndApplyCoreAppUpdate({
     execFileSync('cp', ['-a', extractedApp, stagedSiblingApp], { timeout: 60_000 });
   }
 
+  const channel = getActiveReleaseChannel();
+  const dbSnapshot = snapshotSqliteDatabasesBeforeUpdate(dataDir, updateId);
   const scriptPath = join(stageRoot, 'apply-core-update.sh');
   const script = `#!/bin/bash
 set -u
@@ -549,6 +592,9 @@ BACKUP_APP=${shellQuote(backupSiblingApp)}
 STAGE_ROOT=${shellQuote(stageRoot)}
 STATUS_FILE=${shellQuote(statusFile)}
 HEALTH_URL=${shellQuote(healthUrl)}
+EXPECTED_BUNDLE_ID=${shellQuote(channel.bundleId)}
+DATA_DIR=${shellQuote(resolve(dataDir))}
+DB_SNAPSHOT_DIR=${shellQuote(dbSnapshot.snapDir || '')}
 APP_PID=${Number(appPid) || 0}
 TARGET_VERSION=${shellQuote(targetVersion || 'latest')}
 
@@ -592,10 +638,11 @@ fi
 xattr -cr "$TARGET_APP" 2>/dev/null || true
 open -n "$TARGET_APP" 2>/dev/null || true
 
-# 4. Health check new version (up to 25s); auto-rollback on failure
+# 4. Health check new version (must match THIS channel's bundleId; up to 25s); auto-rollback on failure
 HEALTHY=0
 for i in $(seq 1 25); do
-  if curl -sf --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then
+  HEALTH_BODY="$(curl -sf --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
+  if printf '%s' "$HEALTH_BODY" | grep -q "\"bundleId\":\"$EXPECTED_BUNDLE_ID\""; then
     HEALTHY=1
     break
   fi
@@ -604,17 +651,21 @@ done
 
 if [ "$HEALTHY" -eq 1 ]; then
   rm -rf "$BACKUP_APP" "$STAGE_ROOT"
-  write_status true "applied" "已原子升级至 v$TARGET_VERSION 并通过启动健康检查"
+  write_status true "applied" "已原子升级至 v$TARGET_VERSION 并通过渠道健康检查（已保留升级前数据库快照）"
   exit 0
 fi
 
-# 5. Automatic rollback to backup .app
+# 5. Automatic rollback to backup .app AND pre-update SQLite database snapshot
 pkill -f "$TARGET_APP/Contents/MacOS" 2>/dev/null || true
 sleep 1
 rm -rf "$TARGET_APP"
 mv "$BACKUP_APP" "$TARGET_APP"
+if [ -n "$DB_SNAPSHOT_DIR" ] && [ -d "$DB_SNAPSHOT_DIR" ]; then
+  rm -f "$DATA_DIR"/*.sqlite-wal "$DATA_DIR"/*.sqlite-shm 2>/dev/null || true
+  cp -f "$DB_SNAPSHOT_DIR"/*.sqlite* "$DATA_DIR"/ 2>/dev/null || true
+fi
 rm -rf "$STAGE_ROOT"
-write_status false "rolled_back" "新版启动健康检查超时，已自动回退至上一可用版本"
+write_status false "rolled_back" "新版启动健康检查超时或渠道不匹配，已自动回退应用及升级前 SQLite 数据库快照"
 open -n "$TARGET_APP" 2>/dev/null || true
 exit 0
 `;
@@ -664,4 +715,5 @@ module.exports = {
   inspectTarArchiveSafety,
   downloadAndInstallRemotePackage,
   stageAndApplyCoreAppUpdate,
+  snapshotSqliteDatabasesBeforeUpdate,
 };

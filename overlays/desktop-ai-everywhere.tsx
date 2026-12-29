@@ -7,6 +7,8 @@ import { useLanguage } from '@/components/language-provider';
 import { workspaceStorage } from '@/lib/sync/repository';
 import { readAiStream } from '@/lib/ai-stream';
 import DesktopMarkdownRenderer from './desktop-markdown-renderer';
+import { humanizeToolName } from './desktop-tool-feedback';
+import { MAX_IMAGE_BYTES, WebSourcesBar, readImageAsOptimizedDataUrl } from './desktop-ai-workspace-utils';
 import { formatCustomInstructionsPrompt, loadCustomInstructions } from './desktop-ai-openai-parity';
 import { useSmoothAiProgress } from '@/components/ui/ai-progress-bar';
 import { useDesktopLiveActivity } from '@/lib/desktop-live-activities';
@@ -81,6 +83,7 @@ interface QuickToolTraceItem {
     error?: string;
     message?: string;
     summary?: string;
+    result?: unknown;
     [key: string]: unknown;
   };
   durationMs?: number;
@@ -221,6 +224,8 @@ export default function DesktopAiEverywhere({
   const [selectedModelKey, setSelectedModelKey] = useState('');
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('off');
   const [loadingModels, setLoadingModels] = useState(false);
+  const [wakingLocalAi, setWakingLocalAi] = useState(false);
+  const [localWakeNotice, setLocalWakeNotice] = useState('');
   const [modelScanFailed, setModelScanFailed] = useState(false);
   const modelScanPending = useRef(false);
   const [vaultNotes, setVaultNotes] = useState<Array<{ filename: string; title: string }>>([]);
@@ -570,10 +575,13 @@ export default function DesktopAiEverywhere({
     } catch {}
   }, []);
 
-  const fetchAllModels = useCallback(async (): Promise<LocalModel[]> => {
-    const signal = AbortSignal.timeout(10_000);
+  const fetchAllModels = useCallback(async (autoStartLocal = false): Promise<LocalModel[]> => {
+    const signal = AbortSignal.timeout(autoStartLocal ? 20_000 : 10_000);
+    const discoverUrl = autoStartLocal
+      ? '/__desktop/v1/local-ai/discover?autoStart=1&probe=1'
+      : '/__desktop/v1/local-ai/discover?probe=1';
     const [discRes, profRes, compRes] = await Promise.all([
-      fetch('/__desktop/v1/local-ai/discover', { cache: 'no-store', signal }).catch(() => null),
+      fetch(discoverUrl, { cache: 'no-store', signal }).catch(() => null),
       fetch('/__desktop/v1/local-ai/profiles', { cache: 'no-store', signal }).catch(() => null),
       fetch('/__desktop/v1/companion/web-ai/status', { cache: 'no-store', signal }).catch(() => null),
     ]);
@@ -629,27 +637,44 @@ export default function DesktopAiEverywhere({
     return list;
   }, [isEn]);
 
-  const loadModels = useCallback(async () => {
-    if (modelScanPending.current) return;
+  const loadModels = useCallback(async (autoStartLocal = false): Promise<LocalModel[]> => {
+    if (modelScanPending.current && !autoStartLocal) return [];
     modelScanPending.current = true;
     setLoadingModels(true);
+    if (autoStartLocal) setWakingLocalAi(true);
     setModelScanFailed(false);
     try {
-      const list = await fetchAllModels();
+      const list = await fetchAllModels(autoStartLocal);
       setModels(list);
       if (list.length > 0) {
         setSelectedModelKey((prev) => {
+          if (autoStartLocal) {
+            const firstLocal = list.find((m) => m.kind === 'local' && m.loaded) || list.find((m) => m.kind === 'local');
+            if (firstLocal) return firstLocal.modelSpec;
+          }
           if (prev && list.some((m) => m.modelSpec === prev)) return prev;
           return pickDefaultModel(list)?.modelSpec || list[0].modelSpec;
         });
       }
+      if (autoStartLocal) {
+        const foundLocal = list.some((m) => m.kind === 'local');
+        setLocalWakeNotice(
+          foundLocal
+            ? (isEn ? 'Local AI server connected — Agent mode ready.' : '本机模型已就绪，已切换到本地 Agent 模式。')
+            : (isEn ? 'No local server detected. Launch Ollama or LM Studio, or add an API Key in Workspace.' : '未检测到运行中的 Ollama / LM Studio，请先打开本地模型服务或在工作台配置云端 API Key。'),
+        );
+        window.setTimeout(() => setLocalWakeNotice(''), 5200);
+      }
+      return list;
     } catch {
       setModelScanFailed(true);
+      return [];
     } finally {
       modelScanPending.current = false;
       setLoadingModels(false);
+      if (autoStartLocal) setWakingLocalAi(false);
     }
-  }, [fetchAllModels, pickDefaultModel]);
+  }, [fetchAllModels, isEn, pickDefaultModel]);
 
   useEffect(() => {
     if (open) void loadModels();
@@ -728,28 +753,24 @@ export default function DesktopAiEverywhere({
 
   const handleImageFiles = useCallback(async (files: FileList | File[] | null) => {
     if (!files) return;
-    const arr = Array.from(files).filter((f) => f.type.startsWith('image/')).slice(0, 3);
+    const isImageLike = (f: File) =>
+      f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif|svg)$/i.test(f.name || '');
+    const arr = Array.from(files).filter(isImageLike).slice(0, 10);
     if (arr.length === 0) return;
-    const readOne = (file: File) => new Promise<{ name: string; dataUrl: string } | null>((resolve) => {
-      if (file.size > 4_000_000) {
-        setError(`图片「${file.name}」超过 4 MB 上限`);
-        resolve(null);
-        return;
+    const readOne = async (file: File): Promise<{ name: string; dataUrl: string } | null> => {
+      if (file.size > MAX_IMAGE_BYTES) {
+        setError(`图片「${file.name}」超过 100 MB 上限`);
+        return null;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const url = typeof reader.result === 'string' ? reader.result : '';
-        resolve(url ? { name: file.name || `screenshot-${Date.now()}.png`, dataUrl: url } : null);
-      };
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(file);
-    });
+      const url = await readImageAsOptimizedDataUrl(file);
+      return url ? { name: file.name || `screenshot-${Date.now()}.png`, dataUrl: url } : null;
+    };
     const loaded = (await Promise.all(arr.map(readOne))).filter(Boolean) as Array<{ name: string; dataUrl: string }>;
     if (loaded.length > 0) {
-      setAttachedImages((prev) => [...prev, ...loaded].slice(0, 3));
+      setAttachedImages((prev) => [...prev, ...loaded].slice(0, 10));
       setError('');
-    userScrolledUpRef.current = false;
-    setShowJumpBottom(false);
+      userScrolledUpRef.current = false;
+      setShowJumpBottom(false);
     }
   }, []);
 
@@ -1127,9 +1148,14 @@ export default function DesktopAiEverywhere({
                 if (typeof ev.reasoning === 'string') liveReasoning = ev.reasoning;
                 if (liveContent) liveAgentStatus = '';
                 scheduleAgentFlush();
+              } else if (ev.type === 'context_compacted') {
+                const removed = Number(ev.removedCount || 0);
+                liveAgentStatus = isEn ? `Compacted ${removed} older messages…` : `已自动压缩 ${removed} 条早期上下文…`;
+                flushAgentUi(false);
               } else if (ev.type === 'tool_start') {
                 const toolName = typeof ev.name === 'string' ? ev.name : 'tool';
-                liveAgentStatus = isEn ? `Running ${toolName}…` : `正在调用工具：${toolName}…`;
+                const { label } = humanizeToolName(toolName, isEn ? 'en' : 'zh');
+                liveAgentStatus = isEn ? `Running: ${label}…` : `正在执行：${label}…`;
                 flushAgentUi(false);
               } else if (ev.type === 'tool_result' && ev.traceItem) {
                 liveTrace = [...liveTrace, ev.traceItem as QuickToolTraceItem];
@@ -1933,10 +1959,16 @@ export default function DesktopAiEverywhere({
               </div>
             )}
             {m.role === 'assistant' && m.agentStatus && m.status === 'streaming' && (
-              <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                <span>{m.agentStatus}</span>
+              <div className="mb-2 flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-[1.75px] border-emerald-400/30 border-t-emerald-400" />
+                <span className="min-w-0 flex-1 truncate">{m.agentStatus}</span>
+                <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wide">
+                  {activeModel?.kind === 'companion' ? (isEn ? 'Relay' : '中转') : 'Agent'}
+                </span>
               </div>
+            )}
+            {m.role === 'assistant' && Array.isArray(m.toolTrace) && m.toolTrace.length > 0 && (
+              <WebSourcesBar toolTrace={m.toolTrace} isEn={isEn} compact />
             )}
             {m.role === 'assistant' && Array.isArray(m.toolTrace) && m.toolTrace.length > 0 && (
               <div className="mb-2 space-y-1.5">
@@ -1948,25 +1980,29 @@ export default function DesktopAiEverywhere({
                   const isError = Boolean(tr.output?.error || tr.output?.blocked);
                   const approveKey = `${m.id}:${tIdx}`;
                   const busy = approvingToolKey === approveKey;
+                  const toolMeta = humanizeToolName(tr.call?.name || 'tool', isEn ? 'en' : 'zh');
                   const argPreview = tr.call?.arguments && Object.keys(tr.call.arguments).length > 0
                     ? JSON.stringify(tr.call.arguments).slice(0, 120)
                     : '';
                   return (
                     <div
                       key={approveKey}
-                      className={`rounded-xl px-2.5 py-2 text-[10.5px] ${
+                      className={`rounded-xl border px-2.5 py-2 text-[10.5px] transition-colors ${
                         isPending
-                          ? 'bg-amber-500/14'
+                          ? 'border-amber-500/30 bg-amber-500/12'
                           : isError || isRejected
-                            ? 'bg-rose-500/10'
-                            : 'bg-[var(--foreground)]/[0.045]'
+                            ? 'border-rose-500/25 bg-rose-500/10'
+                            : 'border-[var(--card-border)] bg-[var(--foreground)]/[0.04]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono font-semibold text-[var(--foreground)]">
-                          {tr.call?.name || 'tool'}
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--foreground)]">
+                          <span aria-hidden="true" className="material-icons-round text-[13px] text-[var(--muted-foreground)]">
+                            {toolMeta.icon}
+                          </span>
+                          <span className="truncate">{toolMeta.label}</span>
                         </span>
-                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                        <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ${
                           isPending
                             ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
                             : isRejected
@@ -1977,14 +2013,14 @@ export default function DesktopAiEverywhere({
                         }`}>
                           {isPending
                             ? (isReadGuard
-                                ? (isEn ? 'Read approval' : '数据检索授权')
+                                ? (isEn ? 'Read approval' : '等待检索授权')
                                 : isCommandGuard
-                                  ? (isEn ? 'Command approval' : '命令执行授权')
-                                  : (isEn ? 'Write approval' : '写入变更授权'))
+                                  ? (isEn ? 'Command approval' : '等待命令授权')
+                                  : (isEn ? 'Write approval' : '等待写入授权'))
                             : isRejected
                               ? (isEn ? 'Cancelled' : '已取消')
                               : isError
-                                ? (isEn ? 'Failed' : '失败')
+                                ? (isEn ? 'Failed' : '执行失败')
                                 : (isEn ? 'Done' : '已完成')}
                           {typeof tr.durationMs === 'number' && !isPending ? ` · ${tr.durationMs}ms` : ''}
                         </span>
@@ -2234,21 +2270,31 @@ export default function DesktopAiEverywhere({
         <select
           aria-label={isEn ? 'Select AI model' : '选择本地或云端模型'}
           value={activeModel?.modelSpec || selectedModelKey}
-          onChange={(e) => handleSelectModel(e.target.value)}
+          onChange={(e) => {
+            if (e.target.value === '__action::wake-local') {
+              void loadModels(true);
+              return;
+            }
+            handleSelectModel(e.target.value);
+          }}
           className="max-w-[168px] truncate rounded-full bg-[var(--foreground)]/[0.07] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] outline-none backdrop-blur-md transition-colors hover:bg-[var(--foreground)]/[0.11]"
         >
           {models.length === 0 && <option value="">无可用模型</option>}
-          {localModels.length > 0 && (
-            <optgroup label={isEn ? 'Local Models' : '本地模型'}>
-              {localModels.map((m) => (
+          <optgroup label={localModels.length > 0 ? (isEn ? 'Local Models (Agent Ready)' : '本地模型（支持 Agent）') : (isEn ? 'Local Models (Stopped)' : '本地模型（未启动）')}>
+            {localModels.length > 0 ? (
+              localModels.map((m) => (
                 <option key={m.modelSpec} value={m.modelSpec}>
                   {m.loaded ? '● ' : ''}{m.providerName} · {m.id}
                 </option>
-              ))}
-            </optgroup>
-          )}
+              ))
+            ) : (
+              <option value="__action::wake-local">
+                {wakingLocalAi ? (isEn ? '⏳ Starting Ollama / LM Studio…' : '⏳ 正在唤醒本地模型…') : (isEn ? '⚡ Start Local Ollama / LM Studio' : '⚡ 唤醒本机模型（Ollama / LM Studio）')}
+              </option>
+            )}
+          </optgroup>
           {cloudApiModels.length > 0 && (
-            <optgroup label={isEn ? 'Cloud API' : '云端 API'}>
+            <optgroup label={isEn ? 'Cloud API (Agent Ready)' : '云端 API（支持 Agent）'}>
               {cloudApiModels.map((m) => (
                 <option key={m.modelSpec} value={m.modelSpec}>
                   ☁ {m.providerName} · {m.id}
@@ -2268,17 +2314,38 @@ export default function DesktopAiEverywhere({
         </select>
         <div className="relative flex flex-wrap items-center gap-1">
           {activeModel?.kind === 'companion' ? (
-            <span
-              title={isEn ? 'Relaying directly to cloud Web AI via JackYun Companion browser extension' : '当前通过 JackYun Companion 浏览器插件直接调用云端网页 AI'}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold ${
-                activeModel.companionOnline
-                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
-                  : 'border-amber-500/40 bg-amber-500/15 text-amber-400'
-              }`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${activeModel.companionOnline ? 'bg-sky-400' : 'bg-amber-400'}`} />
-              {activeModel.companionOnline ? (isEn ? 'Cloud Relay' : '云端在线') : (isEn ? 'Need Plugin' : '需开插件')}
-            </span>
+            <>
+              <button
+                type="button"
+                disabled={wakingLocalAi}
+                onClick={() => {
+                  const agentCapable = localModels.find((m) => m.loaded) || localModels[0] || cloudApiModels[0];
+                  if (agentCapable) {
+                    setAgentMode(true);
+                    handleSelectModel(agentCapable.modelSpec);
+                  } else {
+                    setAgentMode(true);
+                    void loadModels(true);
+                  }
+                }}
+                title={isEn ? 'Switch to Local/API model to enable Agent tools' : '点击切回本地模型 / 云端 API 以开启 Agent 工具调用'}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--foreground)]/[0.06] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)] transition-colors hover:bg-emerald-500/18 hover:text-emerald-600 dark:hover:text-emerald-300 disabled:opacity-50"
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${wakingLocalAi ? 'animate-pulse bg-amber-400' : 'bg-[var(--muted-foreground)]/50'}`} />
+                {wakingLocalAi ? (isEn ? 'Waking…' : '唤醒中') : 'Agent'}
+              </button>
+              <span
+                title={isEn ? 'Relaying directly to cloud Web AI via JackYun Companion browser extension' : '当前通过 JackYun Companion 浏览器插件直接调用云端网页 AI'}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  activeModel.companionOnline
+                    ? 'border-sky-500/35 bg-sky-500/12 text-sky-500 dark:text-sky-400'
+                    : 'border-amber-500/35 bg-amber-500/12 text-amber-500 dark:text-amber-400'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${activeModel.companionOnline ? 'bg-sky-400' : 'bg-amber-400'}`} />
+                {activeModel.companionOnline ? (isEn ? 'Relay' : '中转在线') : (isEn ? 'Offline' : '需开插件')}
+              </span>
+            </>
           ) : (
             <>
               <button
@@ -2344,10 +2411,10 @@ export default function DesktopAiEverywhere({
           <button
             type="button"
             disabled={loadingModels}
-            onClick={() => void loadModels()}
+            onClick={() => void loadModels(localModels.length === 0)}
             className="rounded-full bg-[var(--foreground)]/[0.06] px-2 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)] disabled:opacity-50"
           >
-            {isEn ? 'Rescan' : '重扫'}
+            {wakingLocalAi ? (isEn ? 'Waking…' : '唤醒中…') : (isEn ? 'Rescan' : '重扫')}
           </button>
           <button
             type="button"
@@ -2412,12 +2479,31 @@ export default function DesktopAiEverywhere({
         </div>
       </div>
 
-      {loadingModels && (
-        <div className="space-y-1 px-3 py-1.5">
-          <progress aria-label={isEn ? 'Scanning for models' : '正在扫描模型'} className="block h-1 w-full accent-[var(--brand)]" />
-          <p role="status" className="text-[10px] text-[var(--muted-foreground)]">
-            {isEn ? 'Checking local servers and API profiles…' : '正在检查本机服务和 API 档案…'}
-          </p>
+      {/* Zero-layout-shift scanning indicator */}
+      <div className="relative h-0.5 w-full overflow-hidden">
+        {loadingModels && (
+          <div
+            role="status"
+            aria-label={wakingLocalAi ? (isEn ? 'Starting local AI server' : '正在唤醒本地模型服务') : (isEn ? 'Scanning for models' : '正在扫描模型')}
+            className="h-full w-full animate-pulse bg-gradient-to-r from-transparent via-[var(--brand)] to-transparent"
+          />
+        )}
+      </div>
+      {localWakeNotice && !loadingModels && (
+        <div role="status" className="mx-3 mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.045] px-2.5 py-1.5 text-[10.5px] text-[var(--foreground)]">
+          <span className="min-w-0 flex-1 leading-snug">{localWakeNotice}</span>
+          {localModels.length === 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setLocalWakeNotice('');
+                router.push('/ai');
+              }}
+              className="shrink-0 rounded-full bg-[var(--foreground)]/[0.09] px-2 py-0.5 text-[10px] font-medium hover:bg-[var(--foreground)]/[0.15]"
+            >
+              {isEn ? 'Configure' : '去配置'}
+            </button>
+          )}
         </div>
       )}
       {modelScanFailed && (
@@ -2682,7 +2768,7 @@ export default function DesktopAiEverywhere({
           <input
             ref={imageInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.heic,.heif,.avif,.bmp,.tiff,.tif,.gif,.svg,.webp,.png,.jpg,.jpeg"
             multiple
             className="hidden"
             onChange={(e) => {

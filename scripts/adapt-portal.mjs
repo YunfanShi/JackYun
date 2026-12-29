@@ -64,6 +64,7 @@ for (const [overlayFile, target] of [
   ['desktop-seiue-sync.tsx', 'src/components/modules/schedule/seiue-schedule-sync.tsx'],
   ['desktop-plugin-sdk-frame.tsx', 'src/components/layout/desktop-plugin-sdk-frame.tsx'],
   ['desktop-plugin-host.tsx', 'src/components/layout/desktop-plugin-host.tsx'],
+  ['desktop-workspace-tabs.tsx', 'src/components/layout/desktop-workspace-tabs.tsx'],
   ['desktop-sidebar-plugins.tsx', 'src/components/layout/desktop-sidebar-plugins.tsx'],
   ['desktop-boot-splash.tsx', 'src/components/layout/desktop-boot-splash.tsx'],
   ['desktop-onboarding-wizard.tsx', 'src/components/layout/desktop-onboarding-wizard.tsx'],
@@ -102,6 +103,7 @@ for (const [overlayFile, target] of [
   ['desktop-exam-risk-radar.tsx', 'src/components/modules/dashboard/desktop-exam-risk-radar.tsx'],
   ['desktop-daily-brief.tsx', 'src/components/modules/dashboard/desktop-daily-brief.tsx'],
   ['desktop-ai-workspace.tsx', 'src/components/ai/desktop-ai-workspace.tsx'],
+  ['desktop-ai-goals-panel.tsx', 'src/components/ai/desktop-ai-goals-panel.tsx'],
   ['desktop-ai-collection.tsx', 'src/components/ai/desktop-ai-collection.tsx'],
   ['desktop-ai-quick-prompts.tsx', 'src/components/ai/desktop-ai-quick-prompts.tsx'],
   ['desktop-ai-reply-tools.tsx', 'src/components/ai/desktop-ai-reply-tools.tsx'],
@@ -163,17 +165,20 @@ for (const [overlayFile, target] of [
   ['desktop-lan-sync-engine.ts', 'src/lib/desktop-lan-sync-engine.ts'],
   ['desktop-products-panel.tsx', 'src/components/settings/desktop-products-panel.tsx'],
   ['mobile-app-page.tsx', 'src/app/m/page.tsx'],
+  ['desktop-cookie-compatibility-gate.tsx', 'src/components/layout/cookie-compatibility-gate.tsx'],
   ['desktop-review-page.tsx', 'src/app/(portal)/review/page.tsx'],
   ['desktop-supabase-server.ts', 'src/lib/supabase/server.ts'],
   ['plugins-page.tsx', 'src/app/(portal)/plugins/page.tsx'],
   ['focus-center-page.tsx', 'src/app/(portal)/focus/page.tsx'],
   ['notes-vault-page.tsx', 'src/app/(portal)/notes/page.tsx'],
+  ['notes-knowledge-graph.tsx', 'src/components/notes/notes-knowledge-graph.tsx'],
   ['desktop-inbox-page.tsx', 'src/app/(portal)/study/inbox/page.tsx'],
   ['desktop-tasks-page.tsx', 'src/app/(portal)/study/tasks/page.tsx'],
   ['desktop-tasks-modals.tsx', 'src/app/(portal)/study/tasks/desktop-tasks-modals.tsx'],
   ['desktop-tasks-quick-add.tsx', 'src/app/(portal)/study/tasks/desktop-tasks-quick-add.tsx'],
   ['desktop-exam-tracks-panel.tsx', 'src/app/(portal)/study/tasks/desktop-exam-tracks-panel.tsx'],
   ['desktop-music-studio.tsx', 'src/components/modules/music/desktop-music-studio.tsx'],
+  ['desktop-music-ambient.ts', 'src/components/modules/music/desktop-music-ambient.ts'],
   ['desktop-music-page.tsx', 'src/app/(portal)/music/page.tsx'],
   ['desktop-music-sync-page.tsx', 'src/app/(portal)/music-sync/page.tsx'],
   ['desktop-tasks-shared.ts', 'src/app/(portal)/study/tasks/desktop-tasks-shared.ts'],
@@ -468,6 +473,85 @@ if (!schedule.includes('<DesktopCueBudgetPanel')) {
   if (!schedule.includes(mount)) throw new Error('Desktop CUE budget view anchor changed');
   schedule = schedule.replace(mount, `      {view === 'cue' && ready && <DesktopCueBudgetPanel state={state} today={dateKey(now)} onSchedule={scheduleCueBudget} onStartNow={startBudgetCueStudy} />}\n${mount}`);
 }
+// Companion daily deferrals never become assessments or retry cards.
+const companionSkipPatches = [
+  ['  ratedGrade?: FsrsGrade;\n  isRetry?: boolean;', '  ratedGrade?: FsrsGrade;\n  skipped?: boolean;\n  isRetry?: boolean;'],
+  ['  const aiBatchFirstSentRef = useRef(false);', '  const aiBatchFirstSentRef = useRef(false);\n  const companionDeferredRef = useRef(new Map<string, string>());'],
+  ['const isExcluded = (id: string) => Boolean(assessments[id] || extraExcludeIds?.has(id) || prevBatchIdSet.has(id));', 'const isDeferred = (id: string) => companionDeferredRef.current.get(id) === dateKey(new Date()) || cueById.get(id)?.reviewSkippedOn === dateKey(new Date());\n    const isExcluded = (id: string) => Boolean(isDeferred(id) || assessments[id] || extraExcludeIds?.has(id) || prevBatchIdSet.has(id));'],
+  ['.filter((item) => !extraExcludeIds?.has(item.cueId) && !prevBatchIdSet.has(item.cueId)', '.filter((item) => !isDeferred(item.cueId) && !extraExcludeIds?.has(item.cueId) && !prevBatchIdSet.has(item.cueId)'],
+  ['const anchor = (current && !assessments[current.id] && !retryIdSet.has(current.id)', 'const anchor = (current && !isExcluded(current.id) && !retryIdSet.has(current.id)'],
+  ["          } else if (cmd.type === 'batch-rate' && Array.isArray(cmd.ratings)", "          } else if ((cmd.type === 'batch-skip' || cmd.type === 'batch-unskip') && cmd.cueId && cmd.date === dateKey(new Date())) {\n            const skip = cmd.type === 'batch-skip';\n            if (skip) companionDeferredRef.current.set(cmd.cueId, cmd.date); else companionDeferredRef.current.delete(cmd.cueId);\n            onSkipToday(cmd.cueId, cmd.date, skip);\n            setAiBatchItems(prev => prev.map(item => item.cueId === cmd.cueId ? { ...item, skipped: skip } : item));\n          } else if (cmd.type === 'batch-rate' && Array.isArray(cmd.ratings)"],
+  ['**按我已学范围评定通过**', '若我明确要求跳过整张卡或整张卡未学过，输出 [[JY: 实际编号=SKIP]] 暂缓今日复习，不评分、不讲解、不再提问；部分未学先询问是否暂缓'],
+  ['**未学/超纲内容按已学范围通过不扣分**', '整张卡未学过或明确跳过时输出 [[JY: 实际编号=SKIP]]，不评分、不再提问，继续其余卡'],
+];
+for (const [before, after] of companionSkipPatches) {
+  if (schedule.includes(after)) continue;
+  if (!schedule.includes(before)) throw new Error('Companion daily skip anchor changed: ' + before.slice(0, 100));
+  schedule = schedule.replace(before, after);
+}
+// Explicit Companion corrections replace original assessment, not the spaced-retry attempt.
+const correctionPatches = [
+  ['const rateCueById = useCallback((targetCueId: string, status: LearningStatus, grade: FsrsGrade) => {', 'const rateCueById = useCallback((targetCueId: string, status: LearningStatus, grade: FsrsGrade, correction = false) => {'],
+  ['const isRetryCard = practice.pending.some((item) => item.cueId === cleanId);', 'const isRetryCard = !correction && practice.pending.some((item) => item.cueId === cleanId);'],
+  ['latest.rateCueById(r.cueId, st, g);', 'latest.rateCueById(r.cueId, st, g, r.correction === true);'],
+  ['missedPoints?: number[] }) =>', 'missedPoints?: number[]; correction?: boolean }) =>'],
+  ['...(matched.hitPoints ? { hitPoints: matched.hitPoints } : {}),', 'hitPoints: matched.hitPoints || [],'],
+  ['...(matched.missedPoints ? { missedPoints: matched.missedPoints } : {}),', 'missedPoints: matched.missedPoints || [],'],
+  ['同步标签用 A/B/C/D 如', '首次评分误判时用 [[JY_CORRECT: 实际编号=A|M+1,2]] 更正原档；教学后复测只写正文；同步标签用 A/B/C/D 如'],
+];
+for (const [before, after] of (schedule.includes('correction = false, pointRecall?') ? [] : correctionPatches)) {
+  if (!schedule.includes(after)) {
+    if (!schedule.includes(before)) throw new Error('Companion correction anchor changed: '+before);
+    schedule = schedule.replace(before, after);
+  }
+}
+schedule = schedule.replace('const fresh = correction || !alreadyAssessed || isRetryCard;', 'const fresh = !alreadyAssessed || isRetryCard;');
+const reviewLogicPath = join(portal, 'src/lib/learning/schedule-control.ts');
+let reviewLogic = await readFile(reviewLogicPath, 'utf8');
+// Clear stale weak evidence on genuine same-session correction.
+reviewLogic = reviewLogic.replace('sameDayWeak, ...(weakestStatus ? { weakestStatus } : {}), ...(practiceAttempts ?', 'sameDayWeak, weakestStatus, ...(practiceAttempts ?');
+// Three-way CUE evidence flows from Companion through desktop draft and the real review history.
+const pointRecallType = "{total:number;independent:number[];hinted:number[];missed:number[]}";
+const pointPatches = [
+  ['  hitPoints?: number[];\n  missedPoints?: number[];', '  hitPoints?: number[];\n  missedPoints?: number[];\n  pointRecall?: '+pointRecallType+';'],
+  ['nextVerifyPrompt?: string })', 'nextVerifyPrompt?: string; pointRecall?: '+pointRecallType+' })'],
+  ['correction = false) => {\n    const cleanId', 'correction = false, pointRecall?: '+pointRecallType+') => {\n    const cleanId'],
+  ['recallMode: currentRecallMode,\n    });\n  }, [assessments, currentRecallMode, fsrsConfig, onAssessment, practice.pending', 'recallMode: pointRecall?.hinted.length ? \'hinted\' : pointRecall && pointRecall.independent.length===pointRecall.total ? \'independent\' : currentRecallMode, pointRecall,\n    });\n  }, [assessments, currentRecallMode, fsrsConfig, onAssessment, practice.pending'],
+  ['missedPoints?: number[]; correction?: boolean })', 'missedPoints?: number[]; correction?: boolean; pointRecall?: '+pointRecallType+' })'],
+  ['grade: FsrsGrade; hitPoints?: number[]; missedPoints?: number[] }>();', 'grade: FsrsGrade; hitPoints?: number[]; missedPoints?: number[]; pointRecall?: '+pointRecallType+' }>();'],
+  ['latest.rateCueById(r.cueId, st, g, r.correction === true);','latest.rateCueById(r.cueId, st, g, r.correction === true, r.pointRecall);'],
+  ['                  grade: g,\n                  ...(Array.isArray(r.hitPoints)', '                  grade: g, pointRecall:r.pointRecall,\n                  ...(Array.isArray(r.hitPoints)'],
+  ['                    missedPoints: matched.missedPoints || [],','                    missedPoints: matched.missedPoints || [], pointRecall:matched.pointRecall,'],
+  ["if (Array.isArray(r.missedPoints) && r.missedPoints.length > 0) {","if (r.pointRecall?.missed.length || r.pointRecall?.hinted.length) {"],
+  ['for (const idx of r.missedPoints) {','for (const idx of [...r.pointRecall!.missed,...r.pointRecall!.hinted]) {'],
+  [ "`漏采分点：${pt.trim().slice(0, 100)}`", "`${r.pointRecall!.hinted.includes(idx)?'提示后答出':'未答出'}：${pt.trim().slice(0, 100)}`" ],
+  ['...(extra?.nextVerifyPrompt!==undefined?{nextVerifyPrompt:extra.nextVerifyPrompt}:{})', '...(extra?.nextVerifyPrompt!==undefined?{nextVerifyPrompt:extra.nextVerifyPrompt}:{}), ...(extra?.pointRecall?{pointRecall:extra.pointRecall}:{})'],
+];
+for (const [before,after] of pointPatches) {
+  if (!schedule.includes(after)) {
+    if (!schedule.includes(before)) throw new Error('Three-color CUE anchor changed: '+before.slice(0,100));
+    schedule=schedule.replaceAll(before,after);
+  }
+}
+schedule=schedule.replaceAll('必须记入 `M-`','必须记入 `M~`').replaceAll('改对的点记 `M-`','改对的点记 `M~`');
+const triadRule = '三色采分点：M+ 独立答出；M~ 实质提示后自己答出（黄色，不算首次独立成功）；M- 尝试提示后仍不能答出（红色），未核实不标红。输出三类，空类用0，如 [[JY: 实际编号=C|M+1|M~2|M-3]]。已经评分后补充提示结果用 JY_CORRECT 更正采分点，保留首次独立档位。';
+if(!schedule.includes(triadRule)) {
+  schedule=schedule.replace("      '   - **A（秒过）", "      '"+triadRule+"',\n      '   - **A（秒过）");
+  schedule=schedule.replace('继续按刚才的规则（','继续按刚才的规则（'+triadRule+'；');
+}
+const reviewPatches = [
+ ['export interface CueReview {','export interface CueReview {\n  pointRecall?: FsrsReviewEvidence[\'pointRecall\'];'],
+ ['export interface CueAssessment {','export interface CueAssessment {\n  pointRecall?: FsrsReviewEvidence[\'pointRecall\'];'],
+ ['buildEvidence(cue.id, assessment.focusSeconds)','{...buildEvidence(cue.id, assessment.focusSeconds), pointRecall:assessment.pointRecall}'],
+ ['...(assessment.recallMode ? { recallMode: assessment.recallMode } : {}),','...(assessment.recallMode ? { recallMode: assessment.recallMode } : {}), ...(assessment.pointRecall?{pointRecall:assessment.pointRecall}:{}),'],
+ ['const evidence: FsrsReviewEvidence = {','const evidence: FsrsReviewEvidence = {\n    pointRecall:assessment.pointRecall,'],
+];
+for(const [before,after] of reviewPatches) {
+  if(!reviewLogic.includes(after)) {if(!reviewLogic.includes(before)) throw new Error('CUE history anchor changed: '+before);reviewLogic=reviewLogic.replaceAll(before,after);}
+}
+// Practice retries do not rewrite the original independent point evidence.
+reviewLogic=reviewLogic.replace('review.id === existing.id ? { ...review, ...(assessment.grade ? { fsrsGrade: assessment.grade } : {}), ...(assessment.recallMode ? { recallMode: assessment.recallMode } : {}), ...(assessment.pointRecall?{pointRecall:assessment.pointRecall}:{}),', 'review.id === existing.id ? { ...review, ...(assessment.grade ? { fsrsGrade: assessment.grade } : {}), ...(assessment.recallMode && !practice ? { recallMode: assessment.recallMode } : {}), pointRecall:practice?existing.pointRecall:assessment.pointRecall,');
+await writeFile(reviewLogicPath, reviewLogic);
 await writeFile(schedulePath, schedule);
 
 // 3b. Suppress web cloud DeferredAiChat FAB in Desktop mode (replaced by local DesktopAiEverywhere)
@@ -695,6 +779,7 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
 const layoutPath = join(portal, 'src/app/(portal)/layout.tsx');
 let layout = await readFile(layoutPath, 'utf8');
 const pluginHostImport = "import DesktopPluginHost from '@/components/layout/desktop-plugin-host';";
+const workspaceTabsImport = "import DesktopWorkspaceTabs from '@/components/layout/desktop-workspace-tabs';";
 if (!layout.includes(pluginHostImport)) {
   const layoutImportAnchor = "import FlyingTimer from '@/components/modules/floating-timer';";
   const layoutMountAnchor = '<FlyingTimer />';
@@ -702,8 +787,16 @@ if (!layout.includes(pluginHostImport)) {
     throw new Error('The upstream PortalLayout changed; review DesktopPluginHost overlay.');
   }
   layout = layout
-    .replace(layoutImportAnchor, `${layoutImportAnchor}\n${pluginHostImport}`)
+    .replace(layoutImportAnchor, `${layoutImportAnchor}\n${pluginHostImport}\n${workspaceTabsImport}`)
     .replace(layoutMountAnchor, `${layoutMountAnchor}<DesktopPluginHost />`);
+} else if (!layout.includes(workspaceTabsImport)) {
+  layout = layout.replace(pluginHostImport, `${pluginHostImport}\n${workspaceTabsImport}`);
+}
+if (!layout.includes('<DesktopWorkspaceTabs />')) {
+  const mainTagAnchor = '<main data-portal-main';
+  if (layout.includes(mainTagAnchor)) {
+    layout = layout.replace(mainTagAnchor, `<DesktopWorkspaceTabs />${mainTagAnchor}`);
+  }
 }
 const oldOfflineCheck = "if(process.env.NEXT_PUBLIC_JACKYUN_DESKTOP==='1'&&!process.env.NEXT_PUBLIC_SUPABASE_URL)";
 const newOfflineCheck = "if(process.env.NEXT_PUBLIC_JACKYUN_DESKTOP==='1'&&(!process.env.NEXT_PUBLIC_SUPABASE_URL||process.env.NEXT_PUBLIC_SUPABASE_URL.includes('offline.invalid')))";

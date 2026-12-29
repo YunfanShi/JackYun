@@ -229,6 +229,9 @@ function handleSqlApi(request, response) {
         case 'stats':
           result = db.getStats();
           break;
+        case 'cue-learning-analytics':
+          result = db.getCueLearningAnalytics({ mode:body.mode, budget:body.budget, subject:body.subject, unit:body.unit });
+          break;
         case 'insights':
           result = db.getStudyInsights();
           break;

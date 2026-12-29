@@ -19,6 +19,7 @@ test('bundled offline UI consumes pack, preserves correct task status and grades
     return elements.get(id);
   };
   let outbox = '';
+  const stored = new Map();
   const timerCalls=[];
   const rawPack = JSON.stringify({
     today: model.localDate(), packedAt: new Date().toISOString(),
@@ -33,13 +34,20 @@ test('bundled offline UI consumes pack, preserves correct task status and grades
   const context = vm.createContext({
     window:{JackYunOffline:model,JackYunAndroid:bridge,confirm:()=>true},
     document:{getElementById:get,querySelector:()=>get('main'),addEventListener(){},hidden:false},
-    localStorage:{getItem:()=>null,setItem(){},removeItem(){}}, TextEncoder, setInterval(){}, setTimeout(){}, clearTimeout(){}, Date
+    localStorage:{getItem:key=>stored.get(key)??null,setItem:(key,value)=>stored.set(key,value),removeItem:key=>stored.delete(key)}, TextEncoder, setInterval(){}, setTimeout(){}, clearTimeout(){}, Date
   });
   vm.runInContext(script,context);
   assert.equal(get('kpiCues').textContent,2);
   vm.runInContext("switchTab('cue'); gradeCue('easy')",context);
   assert.equal(outbox,'');
   assert.match(get('cueDeckEl').innerHTML,/First/);
+  vm.runInContext("skipCueToday();renderCueView()", context);
+  assert.equal(outbox,'');
+  assert.match(get('cueDeckEl').innerHTML,/Second/);
+  assert.match(get('reviewSessionMeta').textContent,/本机暂缓 1 张/);
+  vm.runInContext("restoreLastSkippedCue()", context);
+  assert.match(get('cueDeckEl').innerHTML,/First/);
+  assert.equal(outbox,'');
   vm.runInContext("revealCueAnswer(); gradeCue('easy')", context);
   assert.equal(JSON.parse(outbox).reviews[0].cueId,'one');
   assert.match(get('cueDeckEl').innerHTML,/Second/);

@@ -1,15 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import type { DesktopPluginRecord } from './desktop-plugin-sdk-frame';
 import { useLanguage } from '@/components/language-provider';
 import { DESKTOP_I18N } from '@/lib/desktop-i18n';
-import DesktopAiEverywhere from '@/components/ai/desktop-ai-everywhere';
 import DesktopGlobalFeedbackHost, { jyProgress } from '@/components/ui/desktop-global-feedback';
 import DesktopQuickLanPill from '@/components/layout/desktop-topbar-lan-pill';
-import DesktopLanMobileDock from '@/components/layout/desktop-lan-mobile-dock';
 import { flushLanOutbox, hydrateLanWorkspaceNow, isRemoteLanOrigin } from '@/lib/desktop-lan-sync-engine';
+
+const DesktopAiEverywhere = dynamic(() => import('@/components/ai/desktop-ai-everywhere'), { ssr: false });
+const DesktopLanMobileDock = dynamic(() => import('@/components/layout/desktop-lan-mobile-dock'), { ssr: false });
 
 export const PLUGINS_CHANGED_EVENT = 'jackyun-plugins-changed';
 export const OPEN_PLUGIN_LAUNCHER_EVENT = 'jackyun-open-plugin-launcher';
@@ -48,7 +50,17 @@ export default function DesktopPluginHost() {
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const [mountMobileDock, setMountMobileDock] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const update = () => setMountMobileDock(mq.matches || isRemoteLanOrigin());
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
 
   const loadPlugins = useCallback(async () => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
@@ -725,7 +737,7 @@ export default function DesktopPluginHost() {
         </div>
       )}
       <DesktopQuickLanPill />
-      <DesktopLanMobileDock />
+      {mountMobileDock && <DesktopLanMobileDock />}
       <DesktopGlobalFeedbackHost />
       <DesktopAiEverywhere />
     </>

@@ -98,12 +98,12 @@ test('mobile preserves current attachments in provider-specific requests and lab
 });
 
 test('current image context is retained before spending budget on older images', async()=>{
-  const {MOBILE_AI_LIMITS}=await import('../overlays/mobile-ai-models.ts');
+  const testBudget = 12 * 1024 * 1024;
   const dataUrl='data:image/jpeg;base64,'+'A'.repeat(5*1024*1024);
   const history=[0,1,2,3].map(i=>({role:'user',content:'q'+i,images:[{name:'p'+i,dataUrl}]}));
-  const rows=mobileStudyMessages(history,true);
+  const rows=mobileStudyMessages(history,true,testBudget);
   assert.ok(Array.isArray(rows.at(-1).content));
   assert.ok(Array.isArray(rows.at(-2).content));
   assert.match(rows[0].content,/未提供/);
-  assert.ok(JSON.stringify(rows).length<MOBILE_AI_LIMITS.historyEncodedBytes+10_000);
+  assert.ok(JSON.stringify(rows).length<testBudget+10_000);
 });

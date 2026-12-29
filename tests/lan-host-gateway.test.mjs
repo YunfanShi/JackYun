@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const {
   isRemotePathBlocked,
+  landingRouteForUserAgent,
   createLanHostGateway,
   handleLanHostApi,
 } = require('../src/lan-host-gateway.cjs');
@@ -169,4 +170,11 @@ test('HTTPS LAN gateway requires verified TLS and issues Secure cookies', async 
     if (gw) await gw.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Android and mobile browsers land in the adaptive workbench, desktop browsers retain dashboard', () => {
+  for (const ua of ['JackYunAndroid/0.5.12 Device/tablet', 'Mozilla Android Chrome', 'iPad', 'iPhone Mobile'])
+    assert.equal(landingRouteForUserAgent(ua), '/m');
+  assert.equal(landingRouteForUserAgent('Mozilla Macintosh Safari'), '/dashboard');
+  assert.equal(landingRouteForUserAgent(undefined), '/dashboard');
 });

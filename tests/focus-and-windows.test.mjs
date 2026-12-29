@@ -1066,7 +1066,7 @@ test('Task planner supports weekly pool, 70-80% time budget, backlog triage with
     assert.equal(created.created.length, 5);
 
     const state1 = db.getTaskPlannerState({ date: today });
-    assert.deepEqual(db.getTaskReminderState({ date: today }), { date: today, todayTasks: state1.todayTasks, backlogTasks: state1.backlogTasks });
+    assert.deepEqual(db.getTaskReminderState({ date: today }), { date: today, todayTasks: state1.todayTasks, backlogTasks: state1.backlogTasks, examTracks: [] });
     // Yesterday's unfinished task stays in backlogTasks and is NOT auto-rolled into today
     assert.equal(state1.backlogTasks.length, 1);
     assert.equal(state1.backlogTasks[0].id, 't-old');
@@ -1080,7 +1080,7 @@ test('Task planner supports weekly pool, 70-80% time budget, backlog triage with
     // Completing must-do tasks updates Must-do Completion rate
     db.updateManualTask('t-hw', { status: 'done' });
     const state2 = db.getTaskPlannerState({ date: today });
-    assert.deepEqual(db.getTaskReminderState({ date: today }), { date: today, todayTasks: state2.todayTasks, backlogTasks: state2.backlogTasks });
+    assert.deepEqual(db.getTaskReminderState({ date: today }), { date: today, todayTasks: state2.todayTasks, backlogTasks: state2.backlogTasks, examTracks: [] });
     assert.equal(state2.metrics.mustDone, 1);
     assert.equal(state2.metrics.mustTotal, 2);
     assert.equal(state2.metrics.mustCompletionRate, 50);

@@ -59,7 +59,9 @@ export default function DesktopQuickLanPill() {
       }
       if (!res.ok) return;
       const j = await res.json();
-      if (j?.result) setStatus(j.result);
+      if (j?.result) {
+        setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(j.result) ? prev : j.result));
+      }
     } catch {
       // Quiet when not running under Desktop
     }

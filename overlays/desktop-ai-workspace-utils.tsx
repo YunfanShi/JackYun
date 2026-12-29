@@ -1,6 +1,7 @@
 'use client';
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import DesktopMarkdownRenderer from './desktop-markdown-renderer';
 
 export interface LocalModelDetail {
   id: string;
@@ -164,13 +165,68 @@ export const STORAGE_KEY = 'jackyun-ai-workspace-chats-v2';
 export const DRAFTS_STORAGE_KEY = 'jackyun-ai-workspace-drafts-v2';
 export const LEGACY_DRAFTS_STORAGE_KEY = 'jackyun-ai-workspace-drafts-v1';
 export const DEFAULT_MODEL_STORAGE_KEY = 'jackyun-ai-default-model-v1';
-export const MAX_ATTACHMENTS = 5;
-export const MAX_IMAGE_BYTES = 4_000_000;
-export const MAX_TEXT_FILE_BYTES = 300_000;
-export const MAX_RICH_DOC_BYTES = 16 * 1024 * 1024;
-export const MAX_TEXT_CHARS = 24_000;
-export const MAX_TOTAL_PAYLOAD_BYTES = 18 * 1024 * 1024;
-export const RICH_DOC_EXT_RE = /\.(pdf|docx|pptx|xlsx|rtf|doc|html|htm)$/i;
+export const MAX_ATTACHMENTS = 20;
+export const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
+export const MAX_TEXT_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_RICH_DOC_BYTES = 100 * 1024 * 1024;
+export const MAX_TEXT_CHARS = 64_000;
+export const MAX_TOTAL_PAYLOAD_BYTES = 150 * 1024 * 1024;
+export const RICH_DOC_EXT_RE = /\.(pdf|docx|pptx|xlsx|xls|rtf|doc|html|htm|odt|ods|odp|epub|ipynb)$/i;
+
+export async function readImageAsOptimizedDataUrl(file: File, maxDim = 2560, compressThresholdBytes = 5 * 1024 * 1024): Promise<string> {
+  const readRaw = () =>
+    new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+
+  // Keep animated GIF, SVG, or small images untouched
+  const lowerType = (file.type || '').toLowerCase();
+  const lowerName = (file.name || '').toLowerCase();
+  if (
+    lowerType === 'image/gif' ||
+    lowerType === 'image/svg+xml' ||
+    lowerName.endsWith('.gif') ||
+    lowerName.endsWith('.svg') ||
+    file.size <= compressThresholdBytes
+  ) {
+    return readRaw();
+  }
+
+  // For huge raster photos (e.g. 12-50MB 48MP photos), downscale smoothly on canvas to crisp 2560px JPEG
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('decode failed'));
+        el.src = objectUrl;
+      });
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) return readRaw();
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      const tw = Math.max(1, Math.round(w * scale));
+      const th = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = tw;
+      canvas.height = th;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return readRaw();
+      ctx.drawImage(img, 0, 0, tw, th);
+      const out = canvas.toDataURL('image/jpeg', 0.9);
+      if (out && out.startsWith('data:image/')) return out;
+      return readRaw();
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    return readRaw();
+  }
+}
 
 export function estimateAttachmentBytes(a: Attachment): number {
   if (typeof a.encodedBytes === 'number' && a.encodedBytes > 0) return a.encodedBytes;
@@ -408,8 +464,145 @@ export const ThinkingStreamBox = memo(function ThinkingStreamBox({
         </svg>
       </button>
       {isOpen && (
-        <div className="mt-2 ml-2 border-l-2 border-indigo-400/35 pl-3.5 text-[12.5px] leading-6 text-[var(--muted-foreground)] whitespace-pre-wrap">
-          {reasoning}
+        <div className="mt-2 ml-2 border-l-2 border-indigo-400/35 pl-3.5 text-[12.5px] leading-6 text-[var(--muted-foreground)]">
+          <DesktopMarkdownRenderer content={reasoning} streaming={thinkingNow} />
+        </div>
+      )}
+    </div>
+  );
+});
+
+export interface WebSourceItem {
+  index?: number;
+  title: string;
+  url: string;
+  domain?: string;
+  snippet?: string;
+}
+
+export function extractSourcesFromToolTrace(toolTrace?: Array<{ output?: { result?: unknown } }>): WebSourceItem[] {
+  if (!Array.isArray(toolTrace) || toolTrace.length === 0) return [];
+  const seen = new Set<string>();
+  const out: WebSourceItem[] = [];
+  for (const tr of toolTrace) {
+    const res = tr?.output?.result as { sources?: unknown; results?: unknown; url?: unknown; title?: unknown; domain?: unknown; content?: unknown } | undefined;
+    if (!res || typeof res !== 'object') continue;
+    const candidates: WebSourceItem[] = [];
+    if (Array.isArray(res.sources)) {
+      for (const s of res.sources) {
+        if (s && typeof s === 'object' && typeof (s as WebSourceItem).url === 'string') {
+          candidates.push(s as WebSourceItem);
+        }
+      }
+    } else if (Array.isArray(res.results)) {
+      for (const r of res.results) {
+        if (r && typeof r === 'object' && typeof (r as WebSourceItem).url === 'string') {
+          candidates.push(r as WebSourceItem);
+        }
+      }
+    } else if (typeof res.url === 'string' && /^https?:\/\//i.test(res.url)) {
+      candidates.push({
+        title: String(res.title || res.domain || res.url),
+        url: res.url,
+        domain: typeof res.domain === 'string' ? res.domain : undefined,
+        snippet: typeof res.content === 'string' ? res.content.slice(0, 220) : undefined,
+      });
+    }
+    for (const c of candidates) {
+      const cleanUrl = String(c.url || '').trim();
+      if (!cleanUrl || seen.has(cleanUrl)) continue;
+      seen.add(cleanUrl);
+      let domain = c.domain || '';
+      if (!domain) {
+        try { domain = new URL(cleanUrl).hostname.replace(/^www\./i, ''); } catch {}
+      }
+      out.push({
+        index: out.length + 1,
+        title: String(c.title || domain || cleanUrl).trim(),
+        url: cleanUrl,
+        domain,
+        snippet: c.snippet ? String(c.snippet).trim() : '',
+      });
+    }
+  }
+  return out;
+}
+
+export const WebSourcesBar = memo(function WebSourcesBar({
+  toolTrace,
+  isEn = false,
+  compact = false,
+}: {
+  toolTrace?: Array<{ output?: { result?: unknown } }>;
+  isEn?: boolean;
+  compact?: boolean;
+}) {
+  const sources = useMemo(() => extractSourcesFromToolTrace(toolTrace), [toolTrace]);
+  const [open, setOpen] = useState(false);
+  if (sources.length === 0) return null;
+
+  const uniqueDomains = Array.from(new Set(sources.map((s) => s.domain).filter(Boolean))).slice(0, 4);
+
+  return (
+    <div className={compact ? 'mb-2 text-[11px]' : 'mb-3 text-xs'}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex max-w-full items-center gap-2 rounded-full border border-sky-500/25 bg-sky-500/[0.08] px-3 py-1 text-left font-medium text-sky-600 transition-colors hover:bg-sky-500/[0.14] dark:text-sky-300"
+      >
+        <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <path d="M2 12h20" />
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+        </svg>
+        <span className="shrink-0">
+          {isEn ? `Read ${sources.length} web source${sources.length > 1 ? 's' : ''}` : `已查阅 ${sources.length} 个网页来源`}
+        </span>
+        {uniqueDomains.length > 0 && (
+          <span className="hidden truncate text-[10.5px] font-normal opacity-75 sm:inline">
+            · {uniqueDomains.join(' · ')}
+          </span>
+        )}
+        <svg
+          className="h-3.5 w-3.5 shrink-0 opacity-70 transition-transform duration-200"
+          style={{ transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+
+      {open && (
+        <div className="mt-2 grid gap-1.5 rounded-2xl border border-[var(--card-border)] bg-[var(--foreground)]/[0.03] p-2.5 sm:grid-cols-2">
+          {sources.map((src) => (
+            <a
+              key={src.url}
+              href={src.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex flex-col gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-2.5 transition-colors hover:border-sky-500/40"
+            >
+              <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--muted-foreground)]">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500/15 px-1 font-mono text-[9.5px] font-semibold text-sky-600 dark:text-sky-300">
+                  {src.index}
+                </span>
+                <span className="truncate">{src.domain || src.url}</span>
+              </div>
+              <div className="line-clamp-1 text-[11.5px] font-semibold text-[var(--foreground)] group-hover:text-sky-500">
+                {src.title}
+              </div>
+              {src.snippet && (
+                <div className="line-clamp-2 text-[10.5px] leading-4 text-[var(--muted-foreground)]">
+                  {src.snippet}
+                </div>
+              )}
+            </a>
+          ))}
         </div>
       )}
     </div>

@@ -1,7 +1,7 @@
 {
   "name": "jackyun-desktop",
   "private": true,
-  "version": "0.5.12",
+  "version": "0.6.0",
   "scripts": {
     "fetch:portal": "node scripts/fetch-portal.mjs",
     "adapt:portal": "node scripts/adapt-portal.mjs",
@@ -21,15 +21,22 @@
     "version:check": "node scripts/release-manager.mjs check",
     "version:sync": "node scripts/release-manager.mjs sync",
     "release": "node scripts/release-manager.mjs release",
+    "release:gate": "node scripts/release-gate.mjs",
+    "qa:studio": "node ../JackYun-QA/server.mjs",
     "release:all": "bash scripts/release-all.sh",
     "release:mac": "bash scripts/release-all.sh --install-mac",
     "test": "node --test tests/*.test.mjs",
-    "test:ci": "node --test tests/agent-harness-codex.test.mjs tests/platform-mesh.test.mjs tests/sqlite-engine-upgrade.test.mjs tests/task-workbench.test.mjs tests/lan-host-gateway.test.mjs tests/offline-pack.test.mjs tests/web-edition.test.mjs tests/plugin-registry.test.mjs tests/cue-retry-regression.test.mts",
+    "test:ci": "node --test tests/agent-harness-codex.test.mjs tests/deepseek-tools.test.mjs tests/ui-anti-twitch.test.mjs tests/release-channels.test.mjs tests/platform-mesh.test.mjs tests/sqlite-engine-upgrade.test.mjs tests/task-workbench.test.mjs tests/lan-host-gateway.test.mjs tests/offline-pack.test.mjs tests/web-edition.test.mjs tests/plugin-registry.test.mjs tests/cue-retry-regression.test.mts",
     "test:e2e": "node scripts/run-e2e.mjs",
     "test:cue-images-ui": "node tests/cue-images.browser.cjs",
     "test:tasks-ui": "node tests/task-workbench.browser.cjs",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "dev:beta": "node scripts/build-channel.mjs dev beta",
+    "dev:dev": "node scripts/build-channel.mjs dev dev",
+    "build": "tauri build",
+    "build:stable": "node scripts/build-channel.mjs build stable",
+    "build:beta": "node scripts/build-channel.mjs build beta",
+    "build:dev": "node scripts/build-channel.mjs build dev"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

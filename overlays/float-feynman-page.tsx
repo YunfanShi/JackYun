@@ -12,9 +12,11 @@ interface BatchItem {
   subtitle?: string;
   answer?: string;
   markingPoints?: string[];
+  pointRecall?: {total:number;independent:number[];hinted:number[];missed:number[]};
   hitPoints?: number[];
   missedPoints?: number[];
   ratedGrade?: number;
+  skipped?: boolean;
   isRetry?: boolean;
 }
 
@@ -72,7 +74,7 @@ export default function FloatFeynmanPage() {
 
   const items = meta?.batchItems || [];
   const ratedCount = useMemo(() => items.filter((it) => it.ratedGrade && it.ratedGrade >= 1 && it.ratedGrade <= 4).length, [items]);
-  const unratedItems = useMemo(() => items.filter((it) => !(it.ratedGrade && it.ratedGrade >= 1 && it.ratedGrade <= 4)), [items]);
+  const unratedItems = useMemo(() => items.filter((it) => !it.skipped && !(it.ratedGrade && it.ratedGrade >= 1 && it.ratedGrade <= 4)), [items]);
 
   // Automatically follow ChatGPT's active multi-question wave (or user-pinned card)
   const activeItems = useMemo(() => {
@@ -85,11 +87,11 @@ export default function FloatFeynmanPage() {
     if (codes.length > 0) {
       const matched = codes
         .map((code) => items.find((it) => (it.code || `#${it.slot}`).toUpperCase() === code))
-        .filter((x): x is BatchItem => Boolean(x));
+        .filter((x): x is BatchItem => Boolean(x && !x.skipped));
       if (matched.length > 0) return matched;
     }
     if (unratedItems.length > 0) return unratedItems.slice(0, 2);
-    return items.slice(0, 2);
+    return items.filter(it => !it.skipped).slice(0, 2);
   }, [items, meta?.activeCodes, pinnedCode, unratedItems]);
 
   const handleLaunchSplit = async (opts: { nextBatch?: boolean; newChat?: boolean } = {}) => {
@@ -115,7 +117,7 @@ export default function FloatFeynmanPage() {
       setRevealedIds({});
       if (data.sessionMeta) setMeta(data.sessionMeta);
       if (data.emptyDue) {
-        flash('今日到期 CUE 已全部刷完');
+        flash('暂无其他到期 CUE；暂缓卡不计完成');
       } else {
         flash(`已投喂 ${data.count} 题到 ChatGPT${companionOnline ? '' : '，正在唤起 Chrome'}`);
       }
@@ -138,7 +140,8 @@ export default function FloatFeynmanPage() {
           missedPoints: item.missedPoints || [],
         }),
       });
-      if (!res.ok) throw new Error('写入评分失败');
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.acknowledged?.includes(item.cueId)) throw new Error('写入评分未确认');
       setMeta((prev) =>
         prev
           ? {
@@ -151,6 +154,23 @@ export default function FloatFeynmanPage() {
     } catch (err) {
       flash(err instanceof Error ? err.message : '评分失败');
     }
+  };
+
+  const handleSkip = async (item: BatchItem) => {
+    if (busy || item.ratedGrade) return;
+    setBusy(true);
+    try {
+      const res = await fetch('/__desktop/v1/companion/cue-quiz/command', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({type:item.skipped?'batch-unskip':'batch-skip',cueId:item.cueId,code:item.code})
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '暂缓操作未确认');
+      setMeta(data.sessionMeta);
+      flash(item.skipped ? '已恢复待复习' : '今日暂缓，不计评分');
+      if (!item.skipped) await handleSendToChatGpt('请跳过 '+item.code+'，不评分不讲解，继续其他未评卡。', '已通知 ChatGPT 暂缓');
+    } catch (err) { flash(err instanceof Error ? err.message : '暂缓失败'); }
+    finally {setBusy(false);}
   };
 
   const handleSendToChatGpt = async (promptText: string, feedback: string) => {
@@ -178,7 +198,7 @@ export default function FloatFeynmanPage() {
       .join('\n');
     const prompt = [
       `【JackYun 继续本批剩余 ${unratedItems.length} 题】`,
-      `请把题问清楚（给出具体场景与 1–2 个明确问题点），拒绝八股文按 OWTE 意译得分；有错漏时对照我原话讲透并停住等我确认再进下一题；末尾用字母档位（A/B/C/D）同步如 [[JY: ${sampleCode}=A|M+1,2]]：`,
+      `请把题问清楚（给出具体场景与 1–2 个明确问题点），拒绝八股文按 OWTE 意译得分；有错漏时对照我原话讲透并停住等我确认再进下一题；末尾同步三类采分点：M+ 独立答出、M~ 提示后答出、M- 最终仍未答出；空类写0，如 [[JY: ${sampleCode}=C|M+1|M~2|M-0]]：`,
       listText,
     ].join('\n');
     void handleSendToChatGpt(prompt, `已通知 ChatGPT 继续剩余 ${unratedItems.length} 题`);
@@ -298,7 +318,7 @@ export default function FloatFeynmanPage() {
                       }`}
                     >
                       <span>{code}</span>
-                      {g && <span className="font-bold">{g.letter}</span>}
+                      {it.skipped ? <span>暂缓</span> : g && <span className="font-bold">{g.letter}</span>}
                     </button>
                   );
                 })}
@@ -317,8 +337,9 @@ export default function FloatFeynmanPage() {
                 const code = item.code || `#${item.slot}`;
                 const g = item.ratedGrade ? GRADE_META[item.ratedGrade] : null;
                 const isRevealed = !spoilerMask || Boolean(item.ratedGrade) || Boolean(revealedIds[item.cueId]);
-                const hitSet = new Set(item.hitPoints || []);
-                const missSet = new Set(item.missedPoints || []);
+                const hitSet = new Set(item.pointRecall?.independent || item.hitPoints || []);
+                const hintSet = new Set(item.pointRecall?.hinted || []);
+                const missSet = new Set(item.pointRecall?.missed || []);
 
                 return (
                   <article
@@ -375,6 +396,7 @@ export default function FloatFeynmanPage() {
                               {item.markingPoints.map((mp, idx) => {
                                 const num = idx + 1;
                                 const isHit = hitSet.has(num);
+                                const isHint = hintSet.has(num);
                                 const isMiss = missSet.has(num);
                                 return (
                                   <li
@@ -382,13 +404,15 @@ export default function FloatFeynmanPage() {
                                     className={`flex items-start gap-1.5 rounded-lg px-2 py-1 text-[12px] ${
                                       isHit
                                         ? 'bg-emerald-500/15 text-emerald-200'
+                                        : isHint
+                                        ? 'bg-amber-500/15 text-amber-200'
                                         : isMiss
                                         ? 'bg-rose-500/15 text-rose-200'
                                         : 'bg-white/5 text-white/75'
                                     }`}
                                   >
                                     <span className="shrink-0 font-mono text-[11px] opacity-80">
-                                      {isHit ? '✓' : isMiss ? '✗' : `M${num}`}
+                                      {isHit ? '✓' : isHint ? '△' : isMiss ? '✗' : `M${num}`}
                                     </span>
                                     <span>{mp}</span>
                                   </li>
@@ -403,7 +427,8 @@ export default function FloatFeynmanPage() {
                     {/* Direct A/B/C/D Rating + Ask AI */}
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex items-center gap-1.5">
-                        {[4, 3, 2, 1].map((gradeVal) => {
+                        {!item.ratedGrade && <button type="button" disabled={busy} className="rounded-lg border border-amber-400/30 px-2 py-1 text-[11px] text-amber-200" onClick={() => void handleSkip(item)}>{item.skipped ? '恢复' : '今日暂缓'}</button>}
+                        {!item.skipped && [4, 3, 2, 1].map((gradeVal) => {
                           const gm = GRADE_META[gradeVal];
                           const selected = item.ratedGrade === gradeVal;
                           return (
