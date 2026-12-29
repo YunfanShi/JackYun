@@ -2,9 +2,25 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.5`
+- **Current Desktop Version**: `v0.6.6`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.6] - 2026-12-29
+
+### v0.6.6: Dashboard Learning Goals Widget, Android Kotlin Fix & Local CI DMG Publisher
+
+Adds SQLite-backed learning goals progress widget to desktop-dashboard.tsx, fixes Kotlin return label error in Android MainActivity.kt:1697, fixes QA Studio Node binary resolution, and adds local DMG build + gh release upload endpoint.
+
+#### Added
+- desktop-dashboard.tsx: Long-Term Learning Goals progress cards synced with /__desktop/v1/agent/goals-jobs.
+- JackYun-QA/server.mjs: POST /api/ci/publish-release builds Retina macOS DMG locally and uploads directly to GitHub Releases via gh CLI.
+
+#### Changed
+- JackYun-QA/macos/main.swift: prefer /opt/homebrew/bin/node so Node unit suites never break when Tauri rebuilds target/release.
+
+#### Fixed
+- android/MainActivity.kt:1697: fixed ValueCallback lambda return type mismatch causing :app:compileDebugKotlin failure.
 
 ## [v0.6.5] - 2026-12-29
 

@@ -151,6 +151,7 @@ export default function DesktopDashboardPage() {
   const [focusBusy, setFocusBusy] = useState(false);
   const [studyHandoff, setStudyHandoff] = useState<{ opId: string; kind: 'note' | 'cue'; targetId: string; label: string; source: string; updatedAt: string } | null>(null);
   const [dismissedHandoff, setDismissedHandoff] = useState('');
+  const [learningGoals, setLearningGoals] = useState<Array<{ id: string; title: string; subject: string; currentValue: number; targetValue: number; unit: string; progressPct: number; status: string }>>([]);
   useEffect(() => {
     let disposed = false;
     try { setDismissedHandoff(localStorage.getItem('jy-dismissed-study-handoff') || ''); } catch {}
@@ -175,7 +176,7 @@ export default function DesktopDashboardPage() {
 
   const loadDesktopData = useCallback(async () => {
     try {
-      const [pkgRes, sqlRes, insRes, ttRes, focusRes, seiueRes, alertsRes, tasksRes] = await Promise.all([
+      const [pkgRes, sqlRes, insRes, ttRes, focusRes, seiueRes, alertsRes, tasksRes, goalsRes] = await Promise.all([
         fetch('/__desktop/v1/packages', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -196,7 +197,12 @@ export default function DesktopDashboardPage() {
         fetch('/__desktop/v1/seiue?action=summary', { cache: 'no-store' }).catch(() => null),
         fetch('/__desktop/v1/alerts', { cache: 'no-store' }).catch(() => null),
         fetch('/__desktop/v1/sql', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'task-reminder-state' }) }).catch(() => null),
+        fetch('/__desktop/v1/agent/goals-jobs', { cache: 'no-store' }).catch(() => null),
       ]);
+      if (goalsRes?.ok) {
+        const gJson = await goalsRes.json().catch(() => null);
+        if (Array.isArray(gJson?.result?.goals)) setLearningGoals(gJson.result.goals.slice(0, 4));
+      }
       if (pkgRes.ok) {
         const pkgJson = await pkgRes.json();
         setPlugins((pkgJson?.result?.packages || []).filter((p: DesktopPluginRecord) => p.kind === 'module'));
@@ -615,6 +621,50 @@ export default function DesktopDashboardPage() {
           </div>
         </Link>
       </div>
+
+      {/* Active Learning Goals Strip (Synced with Agent Goals & Jobs SQLite) */}
+      {learningGoals.length > 0 && (
+        <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--foreground)]">
+              <span className="material-icons-round text-base text-emerald-500">flag</span>
+              <span>{isEn ? 'Long-Term Learning Goals' : '长期学习目标追踪'}</span>
+            </span>
+            <Link prefetch={false} href="/ai" className="text-xs font-medium text-[var(--brand)] hover:underline">
+              {isEn ? 'Manage in AI Workspace →' : '在 AI 工作台管理 →'}
+            </Link>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {learningGoals.map((g) => (
+              <div key={g.id} className="rounded-xl border border-[var(--card-border)] bg-[var(--background)]/60 p-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-semibold text-[var(--foreground)]">{g.title}</span>
+                  <span className="shrink-0 tabular-nums text-emerald-500">{g.currentValue}/{g.targetValue}{g.unit}</span>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--foreground)]/10">
+                    <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${g.progressPct}%` }} />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetch('/__desktop/v1/agent/goals-jobs', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action: 'update_goal', id: g.id, delta: 1 }),
+                      }).catch(() => {});
+                      void loadDesktopData();
+                    }}
+                    className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-500 hover:bg-emerald-500/25"
+                  >
+                    +1
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Unified Real-Time Alerts & Dynamic Island Message Push Center */}
       <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5">

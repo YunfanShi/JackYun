@@ -1694,13 +1694,14 @@ class MainActivity : AppCompatActivity() {
                 offlineWebView.evaluateJavascript(
                     "(function(){var m=document.querySelector('.modal.open,[role=\"dialog\"]:not([hidden])');if(m){var btn=m.querySelector('[data-close],.close-btn,button[aria-label*=\"关闭\"]');if(btn){btn.click();return 'closed';}m.classList.remove('open');return 'closed';}return 'none';})()",
                 ) { res ->
-                    if (res?.contains("closed") == true) return@evaluateJavascript
-                    val now = System.currentTimeMillis()
-                    if (now - lastBackPressedMs < 2000L) {
-                        finish()
-                    } else {
-                        lastBackPressedMs = now
-                        Toast.makeText(this@MainActivity, "再按一次退出 JackYun", Toast.LENGTH_SHORT).show()
+                    if (res?.contains("closed") != true) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackPressedMs < 2000L) {
+                            finish()
+                        } else {
+                            lastBackPressedMs = now
+                            Toast.makeText(this@MainActivity, "再按一次退出 JackYun", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }

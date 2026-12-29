@@ -2,8 +2,17 @@
 
 > 面向日常使用者的版本亮点记录，用通俗语言说明每次更新带来的实际改善。如需查看模块、接口与代码级变更，请查阅 [`CHANGELOG.md`](./CHANGELOG.md)。
 
-- **当前版本**：`v0.6.5`
+- **当前版本**：`v0.6.6`
 - **最近更新**：2026-12-29
+
+## v0.6.6 · 2026-12-29
+
+### 首页学习目标追踪卡片 + 修复 Android Kotlin 编译错误 + 本机 CI 一键直传 GitHub DMG
+
+首页工作台接入长期学习目标实时进度条与一键 +1 推进；修复本机 CI 捕获的 Android MainActivity 返回键 Kotlin 编译类型不匹配错误；JackYun QA Studio 升级支持「本机打包 macOS Retina DMG 并一键直传 GitHub Release」，彻底摆脱 GitHub Actions Mac 构建频繁失败的问题。
+
+- **首页接入长期学习目标追踪**：自动同步 AI Agent 与本地 SQLite 的长期学习目标，支持在首页直接查看完成度并一键 +1 打卡。
+- **修复 Android Kotlin 编译失败 + 本机 CI 直传 DMG**：修复 MainActivity.kt 第 1697 行 SAM 回调返回标签编译错误；QA Studio 新增本机打包 macOS DMG 并通过 gh CLI 直传 GitHub Release。
 
 ## v0.6.5 · 2026-12-29
 
