@@ -7,9 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.4.5)'
+        description: 'Release tag (e.g. v0.6.6)'
         required: true
         type: string
+      macos_runner:
+        description: 'macOS runner (self-hosted local Mac by default, or macos-latest cloud fallback)'
+        required: false
+        default: 'self-hosted'
+        type: choice
+        options:
+          - self-hosted
+          - macos-latest
 
 permissions:
   contents: write
@@ -17,9 +25,18 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS Desktop (arm64) + Web & Plugins
-    runs-on: macos-latest
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ inputs.macos_runner == 'macos-latest' && fromJSON('["macos-latest"]') || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
     timeout-minutes: 45
     steps:
+      - name: Ensure Homebrew & Rust toolchain in PATH (self-hosted macOS)
+        run: |
+          for dir in /opt/homebrew/opt/rustup/bin /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin"; do
+            if [ -d "$dir" ]; then
+              echo "$dir" >> "$GITHUB_PATH"
+            fi
+          done
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -29,15 +46,25 @@ jobs:
           repository: YunfanShi/YunfanShi.github.io
           path: website
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 22 (GitHub-hosted only)
+        if: runner.environment != 'self-hosted'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Setup Rust stable (arm64)
+      - name: Setup Rust stable arm64 (GitHub-hosted only)
+        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
+
+      - name: Verify macOS build toolchain
+        run: |
+          echo "Runner: ${RUNNER_NAME} (${RUNNER_OS}/${RUNNER_ARCH}, env=${RUNNER_ENVIRONMENT:-unknown})"
+          node -v
+          npm -v
+          cargo -V
+          rustc -V
 
       - name: Install desktop & portal dependencies
         run: |
@@ -78,13 +105,17 @@ jobs:
           npm run adapt:portal
           npm run build:portal
 
-      - name: Download portable macOS arm64 Node runtime
+      - name: Download portable macOS arm64 Node runtime (cached on self-hosted)
         run: |
           NODE_VER="v22.22.1"
-          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-arm64.tar.gz" -o /tmp/node-arm64.tar.gz
-          tar -xzf /tmp/node-arm64.tar.gz -C /tmp
-          cp "/tmp/node-${NODE_VER}-darwin-arm64/bin/node" /tmp/jackyun-portable-node
-          chmod +x /tmp/jackyun-portable-node
+          if [ -x /tmp/jackyun-portable-node ] && [ "$(/tmp/jackyun-portable-node -v 2>/dev/null || true)" = "${NODE_VER}" ]; then
+            echo "Reusing cached portable Node ${NODE_VER} at /tmp/jackyun-portable-node"
+          else
+            curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-arm64.tar.gz" -o /tmp/node-arm64.tar.gz
+            tar -xzf /tmp/node-arm64.tar.gz -C /tmp
+            cp "/tmp/node-${NODE_VER}-darwin-arm64/bin/node" /tmp/jackyun-portable-node
+            chmod +x /tmp/jackyun-portable-node
+          fi
 
       - name: Resolve release track (stable / beta / dev)
         id: track
