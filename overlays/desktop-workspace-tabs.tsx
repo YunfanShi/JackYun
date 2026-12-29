@@ -113,7 +113,7 @@ export default function DesktopWorkspaceTabs() {
 
   return (
     <>
-      <div className="hidden shrink-0 items-center justify-between gap-3 px-4 pb-1 pt-0.5 sm:px-6 lg:flex lg:px-8">
+      <div className="hidden shrink-0 items-center justify-between gap-3 px-4 pb-1.5 pt-1.5 sm:px-6 lg:flex lg:px-8">
         {/* Single clean borderless pill strip: contextual sub-tabs OR recent tabs */}
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {subTabs.length > 0 ? (

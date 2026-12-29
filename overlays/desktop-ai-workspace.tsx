@@ -4062,7 +4062,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   return (
     <div
       data-ai-workspace=""
-      className="relative -m-3 flex h-[calc(100dvh-3.75rem)] min-h-0 w-[calc(100%+1.5rem)] overflow-hidden text-[var(--foreground)] sm:-m-6 sm:w-[calc(100%+3rem)] lg:-m-8 lg:w-[calc(100%+4rem)]"
+      className="relative -m-3 flex h-[calc(100dvh-4.25rem)] min-h-0 w-[calc(100%+1.5rem)] overflow-hidden text-[var(--foreground)] sm:-m-6 sm:w-[calc(100%+3rem)] lg:-m-8 lg:w-[calc(100%+4rem)]"
       style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif' }}
       onDragEnter={(e) => {
         e.preventDefault();

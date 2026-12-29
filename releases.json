@@ -1,10 +1,48 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.6.3",
+  "currentVersion": "0.6.4",
   "portalBaseVersion": "3.86.2",
   "updatedAt": "2026-12-29",
   "releases": [
+    {
+      "version": "0.6.4",
+      "date": "2026-12-29",
+      "channel": "stable",
+      "user": {
+        "title": "专属灵动岛停靠安全区优化：顶栏与悬浮岛零遮挡",
+        "summary": "针对 macOS 顶部悬浮灵动岛全面优化 JackYun Desktop 顶栏与内容区留白：桌面端顶栏自动留出 64px 专属灵动岛停靠区、隐藏被遮挡的冗余品牌文字，并将右侧快捷图标收紧至最右侧安全区，从此灵动岛与界面完全互不遮挡。",
+        "categories": [
+          "灵动岛适配",
+          "界面打磨"
+        ],
+        "highlights": [
+          {
+            "label": "64px 专属灵动岛停靠安全区",
+            "detail": "桌面端顶栏留白高度精确匹配顶部悬浮灵动岛，移除易被灵动岛遮挡的左上角重复标题，右侧插件/搜索/主题/全屏图标收紧为极简圆钮靠右排列。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "v0.6.4: Dynamic Island Safe-Zone Topbar & Workspace Layout Polish",
+        "summary": "Reserves a clean 64px top-center Dynamic Island docking bay in desktop Topbar, removes redundant left brand text that collided with floating islands, and compacts right-side utility icons into the far-right safe zone.",
+        "categories": [
+          "UI/UX",
+          "Dynamic Island"
+        ],
+        "changes": {
+          "added": [],
+          "changed": [
+            "topbar.tsx: set lg:h-16 Dynamic Island safe clearance, hide redundant desktop routeBrand label, and compact Plugins button to icon-only pill.",
+            "desktop-workspace-tabs.tsx & desktop-ai-workspace.tsx: align top padding and height calc with 64px topbar."
+          ],
+          "fixed": [
+            "Eliminated overlap between floating macOS Dynamic Islands and Topbar brand text / Plugins button."
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.6.3",
       "date": "2026-12-29",

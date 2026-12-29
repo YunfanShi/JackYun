@@ -2,9 +2,22 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.3`
+- **Current Desktop Version**: `v0.6.4`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.4] - 2026-12-29
+
+### v0.6.4: Dynamic Island Safe-Zone Topbar & Workspace Layout Polish
+
+Reserves a clean 64px top-center Dynamic Island docking bay in desktop Topbar, removes redundant left brand text that collided with floating islands, and compacts right-side utility icons into the far-right safe zone.
+
+#### Changed
+- topbar.tsx: set lg:h-16 Dynamic Island safe clearance, hide redundant desktop routeBrand label, and compact Plugins button to icon-only pill.
+- desktop-workspace-tabs.tsx & desktop-ai-workspace.tsx: align top padding and height calc with 64px topbar.
+
+#### Fixed
+- Eliminated overlap between floating macOS Dynamic Islands and Topbar brand text / Plugins button.
 
 ## [v0.6.3] - 2026-12-29
 
