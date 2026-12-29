@@ -2,9 +2,22 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.4`
+- **Current Desktop Version**: `v0.6.5`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.5] - 2026-12-29
+
+### v0.6.5: DeepSeek Harness 2-Tier Full-Width AI Composer & Clean Canvas
+
+Rebuilds AI composer into a full-width multi-line top textarea with a clean bottom DeepThink/Search/Agent/@Context toolbar, suppresses Qwen hint on empty chats, and moves sidebar model-scope toggle inside the filter popover.
+
+#### Changed
+- desktop-ai-workspace.tsx: 2-tier DeepSeek Harness composer layout with full-width textarea and bottom action pills.
+- desktop-ai-workspace.tsx: moved sidebar model-scope toggle into filter drawer and suppressed Qwen warning banner on empty chats.
+
+#### Fixed
+- Eliminated cramped 1-line textarea squeezing in AI workspace composer.
 
 ## [v0.6.4] - 2026-12-29
 

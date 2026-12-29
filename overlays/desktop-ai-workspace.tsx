@@ -5247,35 +5247,32 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       ))}
                     </select>
                   </div>
+                  <div className="flex items-center gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setSidebarModelScope('current')}
+                      className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-medium transition-all ${
+                        sidebarModelScope === 'current'
+                          ? 'bg-white/[0.15] text-white'
+                          : 'text-white/50 hover:text-white/85'
+                      }`}
+                    >
+                      <span className="truncate">{selectedModel ? formatCleanModelName(selectedModel.displayName) : (isEn ? 'Current' : '仅当前模型')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarModelScope('all')}
+                      className={`flex-1 rounded-lg px-2 py-1 text-[10px] font-medium transition-all ${
+                        sidebarModelScope === 'all'
+                          ? 'bg-white/[0.15] text-white'
+                          : 'text-white/50 hover:text-white/85'
+                      }`}
+                    >
+                      {isEn ? 'All Chats' : '全部对话'}
+                    </button>
+                  </div>
                 </div>
               )}
-
-              {/* Per-Model History Scope Switch */}
-              <div className="mb-2 flex items-center gap-1 rounded-full bg-black/30 p-0.5 ring-1 ring-white/[0.08]">
-                <button
-                  type="button"
-                  onClick={() => setSidebarModelScope('current')}
-                  className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${
-                    sidebarModelScope === 'current'
-                      ? 'bg-white/[0.15] text-white shadow-sm'
-                      : 'text-white/50 hover:text-white/85'
-                  }`}
-                >
-                  <ModelBrandIcon name={selectedModel?.displayName} providerName={selectedModel?.providerName} size="xs" />
-                  <span className="truncate">{selectedModel ? formatCleanModelName(selectedModel.displayName) : (isEn ? 'Current' : '当前模型')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSidebarModelScope('all')}
-                  className={`rounded-full px-3 py-1 text-[11px] font-medium transition-all ${
-                    sidebarModelScope === 'all'
-                      ? 'bg-white/[0.15] text-white shadow-sm'
-                      : 'text-white/50 hover:text-white/85'
-                  }`}
-                >
-                  {isEn ? 'All' : '全部'}
-                </button>
-              </div>
 
               {/* ChatGPT-style Projects Strip */}
               <div className="mb-2 space-y-1">
@@ -5415,7 +5412,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                 </button>
               </div>
             )}
-            {selectedModel?.kind === 'local' && selectedModel.providerName.toLowerCase().includes('lm studio') && /qwen[-_.\s]?3[._-]5/i.test(selectedModel.displayName) && thinkingEffort === 'off' && (
+            {selectedModel?.kind === 'local' && selectedModel.providerName.toLowerCase().includes('lm studio') && /qwen[-_.\s]?3[._-]5/i.test(selectedModel.displayName) && thinkingEffort === 'off' && Boolean(active?.messages.length) && (
               <div role="status" className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-600 dark:text-amber-400">
                 {isEn ? 'This Qwen 3.5 model may ignore the no-thinking setting in LM Studio. If it continues reasoning without an answer, check the model’s prompt template or try another model.' : '当前 LM Studio 中的 Qwen 3.5 可能无法关闭思考；如持续思考却没有回答，请检查模型的提示词模板，或尝试其他模型。'}
               </div>
@@ -5496,9 +5493,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       )}
                     </>
                   ) : (
-                    <h2 className="text-3xl font-semibold tracking-tight text-white drop-shadow-[0_2px_18px_rgba(255,255,255,0.16)] sm:text-[34px]">
-                      {isEn ? "What's on the agenda today?" : '今天想聊点什么？'}
-                    </h2>
+                    <div className="space-y-2">
+                      <h2 className="text-3xl font-semibold tracking-tight text-[var(--foreground)] sm:text-[34px]">
+                        {isEn ? 'How can I help you today?' : '有什么可以帮你？'}
+                      </h2>
+                      <p className="text-xs text-[var(--muted-foreground)]">
+                        {selectedModel ? formatCleanModelName(selectedModel.displayName) : 'JackYun AI'} · {harnessOverview?.tools?.length ?? 11} {isEn ? 'tools ready · Type / for commands' : '项学习工具就绪 · 输入 / 唤起命令'}
+                      </p>
+                    </div>
                   )}
                 </div>
               ) : (
@@ -6434,245 +6436,192 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                         <p className="mt-2 text-[11px] text-white/55">{isEn ? 'History text estimate only. Instructions, images, tools and memory are separate.' : '仅估算历史文本。指令、图片、工具和记忆另计。'}</p>
                       </section>
                     )}
-                    {/* DeepSeek / Codex Quick-Toggle Capsule Bar */}
-                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1.5">
-                      {selectedModel?.kind !== 'companion' && (
-                        <button type="button" aria-expanded={historyPanelOpen} onClick={() => setHistoryPanelOpen(v => !v)}
-                          className="inline-flex items-center gap-1 rounded-full bg-white/[0.07] px-2.5 py-0.5 text-[11px] text-white/75 hover:bg-white/15">
-                          <span className="material-icons-round text-[14px]">history</span>
-                          {isEn ? 'History' : '上下文'} · {nextHistory.length}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        onClick={() => {
-                          const turningOn = thinkingEffort === 'off';
-                          setThinkingEffort(turningOn ? 'high' : 'off');
-                          // Stay on the chosen endpoint/account. Official DeepSeek accepts thinking.type.
-                          const profile = selectedModel?.profile;
-                          if (profile && !/^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(profile.baseUrl)) {
-                            const from = turningOn ? 'deepseek-chat' : 'deepseek-reasoner';
-                            const to = turningOn ? 'deepseek-reasoner' : 'deepseek-chat';
-                            const match = profile.model === from && modelOptions.find(o =>
-                              o.profile?.baseUrl === profile.baseUrl && o.profile.model === to);
-                            if (match) setSelectedKey(match.key);
-                          }
-                        }}
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
-                          thinkingEffort !== 'off'
-                            ? 'bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-400/40'
-                            : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]'
-                        }`}
-                      >
-                        <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z" /><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z" /></svg>
-                        <span>{isEn ? 'DeepThink' : '深度思考'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        onClick={() => {
-                          const next = !allowWebSearch;
-                          setAllowWebSearch(next);
-                          if (next && !harnessMode) setHarnessMode(true);
-                        }}
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
-                          allowWebSearch
-                            ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40'
-                            : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]'
-                        }`}
-                      >
-                        <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M2 12h20" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></svg>
-                        <span>{isEn ? 'Search' : '联网搜索'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        onClick={() => setMentionOpen((v) => !v)}
-                        className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all ${
-                          mentionOpen
-                            ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
-                            : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]'
-                        }`}
-                      >
-                        <span>@ {isEn ? 'Context' : '引用'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        onClick={() => setArenaModalOpen(true)}
-                        title={isEn ? 'Compare multiple models side-by-side' : '多模型并排对比 PK'}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--foreground)]/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] transition-all hover:bg-[var(--foreground)]/[0.11] hover:text-[var(--foreground)]"
-                      >
-                        <span>{isEn ? 'Compare' : '并排对比'}</span>
-                      </button>
-
-                      {activeProjectId && (() => {
-                        const proj = aiProjects.find((p) => p.id === activeProjectId);
-                        return proj ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
-                            <span>{proj.name}</span>
-                            <button type="button" onClick={() => setActiveProjectId(null)} className="ml-0.5 hover:text-white">×</button>
-                          </span>
-                        ) : null;
-                      })()}
-                      {studyLearnMode && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
-                          <span>{isEn ? 'Study & Learn' : '学习引导'}</span>
-                          <button type="button" onClick={() => setStudyLearnMode(false)} className="ml-0.5 hover:text-white">×</button>
-                        </span>
-                      )}
-                      {deepResearchMode && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/12 px-2.5 py-0.5 text-[11px] font-medium text-indigo-400">
-                          <span>{isEn ? 'Deep Research' : '深度研究'}</span>
-                          <button type="button" onClick={() => setDeepResearchMode(false)} className="ml-0.5 hover:text-white">×</button>
-                        </span>
-                      )}
-                      {canvasMode && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
-                          <span>{isEn ? 'Canvas' : '画布'}</span>
-                          <button type="button" onClick={() => setCanvasMode(false)} className="ml-0.5 hover:text-white">×</button>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-end gap-1.5">
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        title={isEn ? 'Add files & tools' : '添加文件与工具'}
-                        onClick={() => {
-                          setComposerPopover('none');
-                          setToolsMenuOpen((v) => !v);
-                        }}
-                        className={`jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors ${
-                          toolsMenuOpen
-                            ? 'bg-white text-zinc-950 shadow-sm'
-                            : 'text-white/75 hover:bg-white/[0.1] hover:text-white'
-                        }`}
-                      >
-                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                          {toolsMenuOpen ? (
-                            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
-                          ) : (
-                            <path d="M10 4.2v11.6M4.2 10h11.6" />
-                          )}
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        title={isEn ? 'Interactive STEM Labs (Instant Offline & AI)' : '交互式物理/数学实验室（一键直开）'}
-                        onClick={() => setLabLauncherOpen(true)}
-                        className="jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-indigo-300/85 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
-                      >
-                        <span className="material-icons-round text-[18px]">tune</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        title={isEn ? 'Toggle Study & Learn Socratic Mode' : '一键切换学习与引导模式（Study & Learn）'}
-                        onClick={() => setStudyLearnMode((v) => !v)}
-                        className={`jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors ${
-                          studyLearnMode
-                            ? 'bg-amber-500/25 text-amber-300 ring-1 ring-amber-400/40'
-                            : 'text-white/60 hover:bg-white/[0.1] hover:text-white'
-                        }`}
-                      >
-                        <span className="material-icons-round text-[18px]">school</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-no-focus-ring="true"
-                        title={isEn ? 'Insert Context Clear Divider (⌘L)' : '插入上下文分割线（⌘L · 保留聊天记录但不发给 AI）'}
-                        disabled={!active || active.messages.length === 0 || loading}
-                        onClick={insertContextDivider}
-                        className="jy-spring-btn mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--muted-foreground)] transition-colors hover:bg-[var(--foreground)]/[0.08] hover:text-[var(--foreground)] disabled:opacity-30"
-                      >
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h18" /><path d="M7 7l-4 5 4 5" /><path d="M17 7l4 5-4 5" /></svg>
-                      </button>
-
-                      <textarea
-                        ref={composerTextareaRef}
-                        data-no-focus-ring="true"
-                        rows={1}
-                        value={input}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setInput(val);
-                          setMentionOpen(/(?:^|\s)@$/.test(val));
-                          const el = e.currentTarget;
-                          el.style.height = 'auto';
-                          el.style.height = `${Math.min(200, Math.max(40, el.scrollHeight))}px`;
-                        }}
-                        onFocus={() => {
-                          setComposerPopover('none');
-                          setToolsMenuOpen(false);
-                        }}
-                        onPaste={handleComposerPaste}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l') {
+                    {/* DeepSeek Harness 2-Tier Composer: Full-Width Textarea Top + Clean Action Row Bottom */}
+                    <textarea
+                      ref={composerTextareaRef}
+                      data-no-focus-ring="true"
+                      rows={2}
+                      value={input}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setInput(val);
+                        setMentionOpen(/(?:^|\s)@$/.test(val));
+                        const el = e.currentTarget;
+                        el.style.height = 'auto';
+                        el.style.height = `${Math.min(220, Math.max(52, el.scrollHeight))}px`;
+                      }}
+                      onFocus={() => {
+                        setComposerPopover('none');
+                        setToolsMenuOpen(false);
+                      }}
+                      onPaste={handleComposerPaste}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l') {
+                          e.preventDefault();
+                          insertContextDivider();
+                          return;
+                        }
+                        if (e.key === 'ArrowUp' && !input.trim() && active && !loading) {
+                          const lastUser = [...active.messages].reverse().find((m) => m.role === 'user' && !m.isContextDivider);
+                          if (lastUser) {
                             e.preventDefault();
-                            insertContextDivider();
+                            setEditingMsgId(lastUser.id);
+                            setEditingText(stripLegacyAttachmentDump(lastUser.content));
                             return;
                           }
-                          if (e.key === 'ArrowUp' && !input.trim() && active && !loading) {
-                            const lastUser = [...active.messages].reverse().find((m) => m.role === 'user' && !m.isContextDivider);
-                            if (lastUser) {
-                              e.preventDefault();
-                              setEditingMsgId(lastUser.id);
-                              setEditingText(stripLegacyAttachmentDump(lastUser.content));
-                              return;
-                            }
-                          }
-                          if (e.key === 'Escape' && mentionOpen) {
+                        }
+                        if (e.key === 'Escape' && mentionOpen) {
+                          e.preventDefault();
+                          setMentionOpen(false);
+                          return;
+                        }
+                        if (input.startsWith('/') && slashItems.length > 0) {
+                          if (e.key === 'ArrowDown') {
                             e.preventDefault();
-                            setMentionOpen(false);
+                            setSlashIndex((i) => (i + 1) % slashItems.length);
                             return;
                           }
-                          if (input.startsWith('/') && slashItems.length > 0) {
-                            if (e.key === 'ArrowDown') {
-                              e.preventDefault();
-                              setSlashIndex((i) => (i + 1) % slashItems.length);
-                              return;
-                            }
-                            if (e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
-                              return;
-                            }
-                            if (e.key === 'Enter' && !e.shiftKey) {
-                              e.preventDefault();
-                              const picked = slashItems[slashIndex] || slashItems[0];
-                              if (picked) picked.run();
-                              return;
-                            }
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              setInput('');
-                              return;
-                            }
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+                            return;
                           }
-                          if (sendWithCmdEnter) {
-                            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                              e.preventDefault();
-                              handleSend();
-                            }
-                          } else if (e.key === 'Enter' && !e.shiftKey) {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            const picked = slashItems[slashIndex] || slashItems[0];
+                            if (picked) picked.run();
+                            return;
+                          }
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setInput('');
+                            return;
+                          }
+                        }
+                        if (sendWithCmdEnter) {
+                          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                             e.preventDefault();
                             handleSend();
                           }
-                        }}
-                        placeholder={loading || queueHead ? (isEn ? 'Queue a follow-up…' : '输入下一条消息，发送后排队…') : activePersona ? `${activePersona.avatar} 向「${activePersona.name}」提问…` : (isEn ? 'Ask anything' : '问点什么…')}
-                        className="max-h-[200px] min-h-[40px] flex-1 resize-none border-0 bg-transparent px-1.5 py-2 text-[15px] leading-6 text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/60 shadow-none outline-none ring-0 focus:border-0 focus:shadow-none focus:outline-none focus:ring-0"
-                      />
+                        } else if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSend();
+                        }
+                      }}
+                      placeholder={loading || queueHead ? (isEn ? 'Queue a follow-up…' : '输入下一条消息，发送后排队…') : activePersona ? `${activePersona.avatar} 向「${activePersona.name}」提问…` : (isEn ? 'Message JackYun AI, or type / for tools & skills…' : '给 JackYun AI 发消息，或输入 / 调出工具与技能…')}
+                      className="max-h-[220px] min-h-[52px] w-full resize-none border-0 bg-transparent px-2 pb-2 pt-1.5 text-[15px] leading-6 text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/55 shadow-none outline-none ring-0 focus:border-0 focus:shadow-none focus:outline-none focus:ring-0"
+                    />
 
-                      <div className="mb-0.5 flex shrink-0 items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-no-focus-ring="true"
+                          title={isEn ? 'Add files & tools' : '添加文件与工具'}
+                          onClick={() => {
+                            setComposerPopover('none');
+                            setToolsMenuOpen((v) => !v);
+                          }}
+                          className={`jy-spring-btn grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors ${
+                            toolsMenuOpen
+                              ? 'bg-[var(--foreground)] text-[var(--background)] shadow-sm'
+                              : 'bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                            {toolsMenuOpen ? (
+                              <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
+                            ) : (
+                              <path d="M10 4.2v11.6M4.2 10h11.6" />
+                            )}
+                          </svg>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-no-focus-ring="true"
+                          onClick={() => {
+                            const turningOn = thinkingEffort === 'off';
+                            setThinkingEffort(turningOn ? 'high' : 'off');
+                            const profile = selectedModel?.profile;
+                            if (profile && !/^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(profile.baseUrl)) {
+                              const from = turningOn ? 'deepseek-chat' : 'deepseek-reasoner';
+                              const to = turningOn ? 'deepseek-reasoner' : 'deepseek-chat';
+                              const match = profile.model === from && modelOptions.find(o =>
+                                o.profile?.baseUrl === profile.baseUrl && o.profile.model === to);
+                              if (match) setSelectedKey(match.key);
+                            }
+                          }}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-all ${
+                            thinkingEffort !== 'off'
+                              ? 'bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-400/45'
+                              : 'bg-[var(--foreground)]/[0.05] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)]/70 hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z" /><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z" /></svg>
+                          <span>{isEn ? 'DeepThink' : '深度思考'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-no-focus-ring="true"
+                          onClick={() => {
+                            const next = !allowWebSearch;
+                            setAllowWebSearch(next);
+                            if (next && !harnessMode) setHarnessMode(true);
+                          }}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-all ${
+                            allowWebSearch
+                              ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/45'
+                              : 'bg-[var(--foreground)]/[0.05] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)]/70 hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M2 12h20" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></svg>
+                          <span>{isEn ? 'Search' : '联网搜索'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-no-focus-ring="true"
+                          onClick={() => {
+                            const next = !harnessMode;
+                            setHarnessMode(next);
+                            setHarnessRunMode(next ? 'agent' : 'chat');
+                          }}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-all ${
+                            harnessMode
+                              ? 'bg-emerald-500/18 text-emerald-400 ring-1 ring-emerald-400/40'
+                              : 'bg-[var(--foreground)]/[0.05] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)]/70 hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          <span className="material-icons-round text-[14px]">smart_toy</span>
+                          <span>Agent</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-no-focus-ring="true"
+                          onClick={() => setMentionOpen((v) => !v)}
+                          className={`inline-flex h-8 items-center gap-0.5 rounded-full px-2.5 text-[12px] font-medium transition-all ${
+                            mentionOpen
+                              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+                              : 'bg-[var(--foreground)]/[0.05] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)]/70 hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          <span>@ {isEn ? 'Context' : '引用'}</span>
+                        </button>
+
+                        {selectedModel?.kind !== 'companion' && nextHistory.length > 0 && (
+                          <button type="button" aria-expanded={historyPanelOpen} onClick={() => setHistoryPanelOpen(v => !v)}
+                            className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--foreground)]/[0.05] px-2.5 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]">
+                            <span className="material-icons-round text-[14px]">history</span>
+                            {nextHistory.length}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {/* ChatGPT-Style Unified Model + Thinking Effort Pill */}
                         <button
                           type="button"

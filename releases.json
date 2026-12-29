@@ -1,10 +1,52 @@
 {
   "schemaVersion": 2,
   "product": "JackYun Desktop",
-  "currentVersion": "0.6.4",
+  "currentVersion": "0.6.5",
   "portalBaseVersion": "3.86.2",
   "updatedAt": "2026-12-29",
   "releases": [
+    {
+      "version": "0.6.5",
+      "date": "2026-12-29",
+      "channel": "stable",
+      "user": {
+        "title": "DeepSeek Harness 同款宽幅双层输入台 & 纯净对话画布",
+        "summary": "彻底重做 AI 输入框为 DeepSeek Harness 经典双层宽幅结构：上方 100% 满宽多行打字区不再被左右按钮挤压，下方单行收束「+ 附件 · 深度思考 · 联网搜索 · Agent · @引用」与模型/语音/发送键；移除空会话顶部刺眼的黄色警告横幅，并将左侧模型筛选折叠进筛选按钮，界面达到真正的极简高级感。",
+        "categories": [
+          "AI 工作台",
+          "界面打磨"
+        ],
+        "highlights": [
+          {
+            "label": "DeepSeek Harness 经典双层宽幅输入框",
+            "detail": "告别单行挤压的 120px 窄输入槽，改为上方满宽多行输入框 + 下方清晰胶囊工具栏（深度思考 / 联网搜索 / Agent / @引用）。"
+          },
+          {
+            "label": "纯净空状态画布 + 折叠冗余侧栏筛选",
+            "detail": "空对话页不再弹出黄色警告横条，左侧「当前模型/全部」切换条收入筛选按钮内，聚焦对话本身。"
+          }
+        ]
+      },
+      "developer": {
+        "title": "v0.6.5: DeepSeek Harness 2-Tier Full-Width AI Composer & Clean Canvas",
+        "summary": "Rebuilds AI composer into a full-width multi-line top textarea with a clean bottom DeepThink/Search/Agent/@Context toolbar, suppresses Qwen hint on empty chats, and moves sidebar model-scope toggle inside the filter popover.",
+        "categories": [
+          "AI Workspace",
+          "UI/UX"
+        ],
+        "changes": {
+          "added": [],
+          "changed": [
+            "desktop-ai-workspace.tsx: 2-tier DeepSeek Harness composer layout with full-width textarea and bottom action pills.",
+            "desktop-ai-workspace.tsx: moved sidebar model-scope toggle into filter drawer and suppressed Qwen warning banner on empty chats."
+          ],
+          "fixed": [
+            "Eliminated cramped 1-line textarea squeezing in AI workspace composer."
+          ]
+        }
+      },
+      "breaking": false
+    },
     {
       "version": "0.6.4",
       "date": "2026-12-29",
