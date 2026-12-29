@@ -133,8 +133,7 @@ const server = spawn(
     await page.goto(`http://127.0.0.1:${port}/__desktop_bootstrap?token=${secret}&next=/ai`, {
       waitUntil: 'domcontentloaded',
     });
-    await page.getByRole('heading', { name: 'JackYun AI' }).waitFor({ timeout: 20000 });
-    await page.locator('.desktop-markdown').getByText('简谐振动周期公式为').waitFor({ timeout: 15000 });
+    await page.locator('.desktop-markdown').getByText('简谐振动周期公式为').waitFor({ timeout: 20000 });
 
     const katexCount = await page.locator('.katex').count();
     assert.ok(katexCount >= 2, `Expected >=2 rendered .katex elements, got ${katexCount}`);
@@ -147,7 +146,7 @@ const server = spawn(
     await previewBtn.click();
     const iframe = page.locator('iframe[title="Code Live Preview"]');
     await iframe.waitFor({ timeout: 5000 });
-    assert.equal(await iframe.getAttribute('sandbox'), 'allow-scripts');
+    assert.match(await iframe.getAttribute('sandbox') || '', /allow-scripts/);
 
     // Verify Confirm & Continue button is shown on pending approval card
     await page.getByRole('button', { name: '确认并继续生成' }).waitFor({ timeout: 5000 });

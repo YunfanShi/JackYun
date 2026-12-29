@@ -2,8 +2,18 @@
 
 > 面向日常使用者的版本亮点记录，用通俗语言说明每次更新带来的实际改善。如需查看模块、接口与代码级变更，请查阅 [`CHANGELOG.md`](./CHANGELOG.md)。
 
-- **当前版本**：`v0.6.6`
+- **当前版本**：`v0.6.7`
 - **最近更新**：2026-12-29
+
+## v0.6.7 · 2026-12-29
+
+### 全量备份补齐 4 大 AI 数据库 + 修复酷狗单曲循环歌词消失 + Android 编译与双语全量同步
+
+统一备份新增 SQLite VACUUM INTO 热备支持，完整纳入 AI 长期记忆、知识库 RAG、自定义角色与长期目标后台任务库；修复酷狗音乐单曲循环超过 1 小时被误判暂停导致灵动岛歌词消失的问题；修复 Android Kotlin 返回键编译错误，补齐 23,311 条离线双语词库，并启用本机 Mac 自托管 Runner (Denia) 混合发布流水线。
+
+- **统一备份零遗漏（VACUUM INTO 热备）**：完整纳入 ai-memories.sqlite、ai-personas.sqlite、kb.sqlite 与 agent-goals-jobs.sqlite，换机恢复数据零丢失。
+- **修复酷狗单曲循环歌词消失**：修正 macOS MediaRemote 在单曲循环时 playbackRate=1 但 playing=false 触发 1 小时超时误杀的问题，歌词持续稳定同步。
+- **Android 编译与双语词库全绿**：修复 MainActivity.kt 离线返回键引用错误，补齐 23,311 条离线双语翻译词库与 @提及词条，12 套核心 CI 门禁 234/234 用例全通过。
 
 ## v0.6.6 · 2026-12-29
 

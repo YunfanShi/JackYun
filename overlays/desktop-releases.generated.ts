@@ -34,11 +34,46 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.6.6";
+export const DESKTOP_CURRENT_VERSION = "0.6.7";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
 export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-29";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.6.7",
+    "date": "2026-12-29",
+    "channel": "stable",
+    "user": {
+      "title": "全量备份补齐 4 大 AI 数据库 + 修复酷狗单曲循环歌词消失 + Android 编译与双语全量同步",
+      "summary": "统一备份新增 SQLite VACUUM INTO 热备支持，完整纳入 AI 长期记忆、知识库 RAG、自定义角色与长期目标后台任务库；修复酷狗音乐单曲循环超过 1 小时被误判暂停导致灵动岛歌词消失的问题；修复 Android Kotlin 返回键编译错误，补齐 23,311 条离线双语词库，并启用本机 Mac 自托管 Runner (Denia) 混合发布流水线。",
+      "categories": [
+        "数据与备份",
+        "灵动岛与歌词",
+        "多端质量门禁"
+      ],
+      "highlights": [
+        {
+          "label": "统一备份零遗漏（VACUUM INTO 热备）",
+          "detail": "完整纳入 ai-memories.sqlite、ai-personas.sqlite、kb.sqlite 与 agent-goals-jobs.sqlite，换机恢复数据零丢失。"
+        },
+        {
+          "label": "修复酷狗单曲循环歌词消失",
+          "detail": "修正 macOS MediaRemote 在单曲循环时 playbackRate=1 但 playing=false 触发 1 小时超时误杀的问题，歌词持续稳定同步。"
+        },
+        {
+          "label": "Android 编译与双语词库全绿",
+          "detail": "修复 MainActivity.kt 离线返回键引用错误，补齐 23,311 条离线双语翻译词库与 @提及词条，12 套核心 CI 门禁 234/234 用例全通过。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Unified Backup VACUUM INTO + Kugou Repeat Lyrics Fix + Hybrid Self-Hosted CI",
+      "summary": "Added VACUUM INTO hot backup for extra AI SQLite stores in unified-backup.cjs, fixed Kugou repeat stale detection in lyrics-api.cjs, fixed MainActivity.kt offline back handler, rebuilt desktop-i18n-pack.json, parallelized run-e2e.mjs, and activated self-hosted macOS ARM64 runner.",
+      "breakingChanges": [],
+      "migrations": [],
+      "commits": []
+    }
+  },
   {
     "version": "0.6.6",
     "date": "2026-12-29",

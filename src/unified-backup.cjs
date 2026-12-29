@@ -1,8 +1,57 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const { join } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { atomicWriteFileSync, ensurePrivateDirSync } = require('./safe-fs.cjs');
+
+const EXTRA_SQLITE_STORES = [
+  'ai-memories.sqlite',
+  'ai-personas.sqlite',
+  'kb.sqlite',
+  'agent-goals-jobs.sqlite',
+];
+
+function collectExtraSqliteDbs(dataDir) {
+  const out = {};
+  for (const filename of EXTRA_SQLITE_STORES) {
+    const srcPath = join(dataDir, filename);
+    if (!fs.existsSync(srcPath)) continue;
+    const tmpPath = join(os.tmpdir(), `jy-bak-${process.pid}-${Date.now()}-${filename}`);
+    let db = null;
+    try {
+      db = new DatabaseSync(srcPath, { readOnly: true });
+      const escaped = tmpPath.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}'`);
+      out[filename] = fs.readFileSync(tmpPath).toString('base64');
+    } catch {
+      try { out[filename] = fs.readFileSync(srcPath).toString('base64'); } catch {}
+    } finally {
+      try { db?.close(); } catch {}
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  }
+  return out;
+}
+
+function restoreExtraSqliteDbs(dataDir, extraMap) {
+  if (!extraMap || typeof extraMap !== 'object') return 0;
+  let restored = 0;
+  for (const filename of EXTRA_SQLITE_STORES) {
+    const b64 = extraMap[filename];
+    if (typeof b64 !== 'string' || !b64.trim()) continue;
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length < 16 || buf.subarray(0, 15).toString('utf8') !== 'SQLite format 3') continue;
+    const dstPath = join(dataDir, filename);
+    ensurePrivateDirSync(dataDir);
+    atomicWriteFileSync(dstPath, buf);
+    try { fs.unlinkSync(`${dstPath}-wal`); } catch {}
+    try { fs.unlinkSync(`${dstPath}-shm`); } catch {}
+    restored += 1;
+  }
+  return restored;
+}
 const { openCueImages } = require('./cue-image-store.cjs');
 const { openWorkspace } = require('./workspace-store.cjs');
 const { openLearningDb } = require('./learning-db.cjs');
@@ -68,6 +117,7 @@ function exportUnifiedBackup(dataDir) {
   };
   const aiChatsData = aiChatDb.exportAllJson();
   const offlineStudyData = collectOfflineStudyData(dataDir);
+  const extraSqliteDbs = collectExtraSqliteDbs(dataDir);
   return {
     format: BACKUP_FORMAT,
     createdAt: new Date().toISOString(),
@@ -77,6 +127,7 @@ function exportUnifiedBackup(dataDir) {
     focusData,
     aiChatsData,
     offlineStudyData,
+    extraSqliteDbs,
     moduleData,
     companionInbox: exportInbox(dataDir),
   };
@@ -97,6 +148,7 @@ function normalizeArchive(archive) {
       focusData: archive.focusData && typeof archive.focusData === 'object' ? archive.focusData : null,
       aiChatsData: archive.aiChatsData && typeof archive.aiChatsData === 'object' ? archive.aiChatsData : null,
       offlineStudyData: archive.offlineStudyData && typeof archive.offlineStudyData === 'object' ? archive.offlineStudyData : null,
+      extraSqliteDbs: archive.extraSqliteDbs && typeof archive.extraSqliteDbs === 'object' ? archive.extraSqliteDbs : null,
       moduleData: archive.moduleData && typeof archive.moduleData === 'object' ? archive.moduleData : {},
     };
   }
@@ -400,15 +452,21 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
       replaceInbox(dataDir, inboxRecords);
       completedSteps.push('companionInbox');
     }
-    if (archive.offlineStudyData && typeof archive.offlineStudyData === 'object') {
+    const offlineStudyPayload = normalized.offlineStudyData || (archive.offlineStudyData && typeof archive.offlineStudyData === 'object' ? archive.offlineStudyData : null);
+    if (offlineStudyPayload) {
       const dir = join(dataDir, 'offline-study');
       ensurePrivateDirSync(dir);
-      for (const [name, payload] of Object.entries(archive.offlineStudyData)) {
+      for (const [name, payload] of Object.entries(offlineStudyPayload)) {
         if (/^[a-z0-9-]+\.json$/.test(name)) {
           atomicWriteFileSync(join(dir, name), JSON.stringify(payload, null, 2), { encoding: 'utf8' });
         }
       }
       completedSteps.push('offlineStudyData');
+    }
+    if (normalized.extraSqliteDbs) {
+      currentStep = 'extraSqliteDbs';
+      const restoredExtra = restoreExtraSqliteDbs(dataDir, normalized.extraSqliteDbs);
+      if (restoredExtra > 0) completedSteps.push('extraSqliteDbs');
     }
   } catch (err) {
     const rollbackNotes = [];

@@ -297,8 +297,8 @@ function parseMediaControlPayload(data, nowMs = Date.now()) {
   // `timestampEpochMicros` when the track loops back to 0:00, so extrapolated `elapsedSec`
   // keeps growing past `durationSec`. Wrap modulo `durationSec` so lyrics loop seamlessly!
   if (playing && durationSec > 0 && elapsedSec > durationSec) {
-    if (!data.playing && elapsedSec > Math.max(durationSec * 12, 3600)) {
-      // Stale for >1h without any update and `playing: false` -> treat as stopped
+    if (!data.playing && !(Number.isFinite(rawRate) && rawRate > 0) && elapsedSec > Math.max(durationSec * 12, 3600)) {
+      // Stale for >1h without any update and `playing: false` + `playbackRate: 0` -> treat as stopped
       playing = false;
       playbackRate = 0;
       elapsedSec = baseElapsedSec !== null ? Math.min(durationSec, baseElapsedSec) : 0;

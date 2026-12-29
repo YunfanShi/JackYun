@@ -2,9 +2,15 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.6`
+- **Current Desktop Version**: `v0.6.7`
 - **Portal Base Version**: `v3.86.2`
 - **Last Updated**: 2026-12-29
+
+## [v0.6.7] - 2026-12-29
+
+### Unified Backup VACUUM INTO + Kugou Repeat Lyrics Fix + Hybrid Self-Hosted CI
+
+Added VACUUM INTO hot backup for extra AI SQLite stores in unified-backup.cjs, fixed Kugou repeat stale detection in lyrics-api.cjs, fixed MainActivity.kt offline back handler, rebuilt desktop-i18n-pack.json, parallelized run-e2e.mjs, and activated self-hosted macOS ARM64 runner.
 
 ## [v0.6.6] - 2026-12-29
 

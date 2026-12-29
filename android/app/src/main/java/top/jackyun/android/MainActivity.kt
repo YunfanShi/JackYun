@@ -1691,7 +1691,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 // Let in-page offline modals close cleanly on Back before prompting to exit
-                offlineWebView.evaluateJavascript(
+                webView.evaluateJavascript(
                     "(function(){var m=document.querySelector('.modal.open,[role=\"dialog\"]:not([hidden])');if(m){var btn=m.querySelector('[data-close],.close-btn,button[aria-label*=\"关闭\"]');if(btn){btn.click();return 'closed';}m.classList.remove('open');return 'closed';}return 'none';})()",
                 ) { res ->
                     if (res?.contains("closed") != true) {
