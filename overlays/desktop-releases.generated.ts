@@ -68,10 +68,7 @@ export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
     },
     "developer": {
       "title": "Unified Backup VACUUM INTO + Kugou Repeat Lyrics Fix + Hybrid Self-Hosted CI",
-      "summary": "Added VACUUM INTO hot backup for extra AI SQLite stores in unified-backup.cjs, fixed Kugou repeat stale detection in lyrics-api.cjs, fixed MainActivity.kt offline back handler, rebuilt desktop-i18n-pack.json, parallelized run-e2e.mjs, and activated self-hosted macOS ARM64 runner.",
-      "breakingChanges": [],
-      "migrations": [],
-      "commits": []
+      "summary": "Added VACUUM INTO hot backup for extra AI SQLite stores in unified-backup.cjs, fixed Kugou repeat stale detection in lyrics-api.cjs, fixed MainActivity.kt offline back handler, rebuilt desktop-i18n-pack.json, parallelized run-e2e.mjs, and activated self-hosted macOS ARM64 runner."
     }
   },
   {

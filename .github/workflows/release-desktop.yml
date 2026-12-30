@@ -42,12 +42,26 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Checkout portal repository into website/
+      - name: Checkout portal repository into website/ (GitHub-hosted fallback)
+        if: runner.environment != 'self-hosted'
         uses: actions/checkout@v4
         with:
           repository: YunfanShi/YunfanShi.github.io
           path: website
           fetch-depth: 1
+
+      - name: Sync latest local Desktop portal into website/ (self-hosted macOS)
+        if: runner.environment == 'self-hosted'
+        run: |
+          LOCAL_WEBSITE="/Users/jackshi/Developer/Yunfanshi/Development_Version(CE)/JackYun-Desktop/website"
+          if [ -d "$LOCAL_WEBSITE/jackyun-portal/src" ]; then
+            echo "Syncing latest verified local portal from $LOCAL_WEBSITE ..."
+            mkdir -p website
+            rsync -a --delete --exclude='node_modules' --exclude='.next' --exclude='out' "$LOCAL_WEBSITE/" website/
+          else
+            echo "Local portal not found, cloning YunfanShi/YunfanShi.github.io..."
+            git clone --depth 1 https://github.com/YunfanShi/YunfanShi.github.io.git website
+          fi
 
       - name: Setup Node.js 22 (GitHub-hosted only)
         if: runner.environment != 'self-hosted'
