@@ -1001,7 +1001,7 @@ export function SmartFollowUpChips({
           type="button"
           disabled={disabled}
           onClick={() => onSelectPrompt(c.prompt)}
-          className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-all hover:border-indigo-400/40 hover:bg-indigo-500/15 hover:text-white disabled:opacity-40"
+          className="inline-flex items-center gap-1 rounded-full border border-[var(--card-border)] bg-[var(--card)] px-3 py-1 text-[11px] font-medium text-[var(--foreground)]/80 shadow-[var(--surface-shadow)] backdrop-blur-xl transition-all hover:-translate-y-0.5 hover:border-indigo-400/45 hover:bg-indigo-500/15 hover:text-[var(--foreground)] disabled:opacity-40"
         >
           <span className="material-icons-round text-[13px] text-indigo-400/90">{c.icon}</span>
           <span>{c.label}</span>

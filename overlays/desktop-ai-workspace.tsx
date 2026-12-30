@@ -3324,7 +3324,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
   const sidebarConversationsNode = useMemo(() => (
     groupedConversations.map((group) => (
       <div key={group.label} className="space-y-0.5">
-        <div className="px-2.5 pb-1 pt-2.5 text-[10.5px] font-medium tracking-wide text-white/35">
+        <div className="px-2.5 pb-1 pt-2.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]/70">
           {isEn
             ? (group.label === '置顶会话' ? 'Pinned' : group.label === '今天' ? 'Today' : group.label === '昨天' ? 'Yesterday' : 'Recents')
             : group.label}
@@ -3341,8 +3341,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               }}
               className={`group flex h-9 cursor-pointer items-center gap-2 rounded-xl px-3 text-[13px] transition-all ${
                 isAct
-                  ? 'bg-white/[0.14] font-medium text-white shadow-sm ring-1 ring-white/12'
-                  : 'text-white/65 hover:bg-white/[0.07] hover:text-white'
+                  ? 'bg-gradient-to-r from-indigo-500/22 via-violet-500/14 to-transparent font-medium text-[var(--foreground)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] ring-1 ring-indigo-400/35'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/[0.07] hover:text-[var(--foreground)]'
               }`}
             >
               {c.pinned ? (
@@ -3571,7 +3571,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     </div>
                   )}
                   {cleanUserText && (
-                    <div className="rounded-[22px] bg-white/[0.11] px-4 py-2.5 text-sm leading-6 text-white backdrop-blur-xl ring-1 ring-white/10 whitespace-pre-wrap">
+                    <div className="rounded-[22px] bg-gradient-to-br from-indigo-500/24 via-violet-500/16 to-indigo-500/10 px-4 py-2.5 text-sm leading-6 text-[var(--foreground)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_24px_-12px_rgba(30,27,75,0.42)] backdrop-blur-xl ring-1 ring-indigo-400/30 whitespace-pre-wrap">
                       {cleanUserText}
                     </div>
                   )}
@@ -3602,7 +3602,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               </div>
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted-foreground)]">
-                  <span className="font-semibold text-white">{formatCleanModelName(m.modelName || selectedModel?.displayName)}</span>
+                  <span className="font-semibold text-[var(--foreground)]">{formatCleanModelName(m.modelName || selectedModel?.displayName)}</span>
                   {m.elapsedMs ? <span>· {(m.elapsedMs / 1000).toFixed(1)}s</span> : null}
                   {m.charsPerSec ? <span>· {m.charsPerSec} tok/s</span> : null}
                 </div>
@@ -4098,26 +4098,26 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
       {/* Main Integrated AI Workbench Column (uses the native 8-workspace Portal Sidebar) */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Compact Borderless Top Bar (DeepSeek Harness Minimalist Style) */}
-      <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-2 px-3 sm:px-5">
+      {/* Compact Borderless Glass Top Bar (Seamless Indigo Glass Integration) */}
+      <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--card-border)]/45 bg-[var(--sidebar-bg)]/35 px-3 backdrop-blur-xl sm:px-5">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
             title={sidebarOpen ? (isEn ? 'Hide chat list' : '收起对话列表') : (isEn ? 'Show chat list' : '展开对话列表')}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--foreground)]/[0.06] text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)] transition-colors hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--card)] text-[var(--muted-foreground)] shadow-[var(--btn-highlight)] ring-1 ring-[var(--card-border)] backdrop-blur-xl transition-all hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]"
           >
             <span className="material-icons-round text-[17px]">{sidebarOpen ? 'dock_to_right' : 'menu'}</span>
           </button>
 
           {/* Frosted Glass Model Switcher Pill */}
           <details className="group relative">
-            <summary className="flex h-8 cursor-pointer list-none items-center gap-2 rounded-full bg-white/[0.08] pl-2 pr-3 text-xs font-medium tracking-tight text-white backdrop-blur-2xl ring-1 ring-white/12 transition-colors hover:bg-white/14">
+            <summary className="flex h-8 cursor-pointer list-none items-center gap-2 rounded-full bg-[var(--card)] pl-2 pr-3 text-xs font-medium tracking-tight text-[var(--foreground)] shadow-[var(--btn-highlight)] backdrop-blur-2xl ring-1 ring-[var(--card-border)] transition-all hover:bg-[var(--foreground)]/[0.1]">
               <ModelBrandIcon name={selectedModel?.displayName} providerName={selectedModel?.providerName} size="sm" />
               <span className="max-w-[200px] truncate">
                 {selectedModel ? formatCleanModelName(selectedModel.displayName) : (scanning ? (isEn ? 'Scanning…' : '扫描模型中…') : 'JackYunAI')}
               </span>
-              <span className="hidden rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-white/65 sm:inline">
+              <span className="hidden rounded-full bg-indigo-500/18 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 ring-1 ring-indigo-400/25 sm:inline">
                 {selectedModel?.kind === 'local'
                   ? (isEn ? 'Local' : '本地')
                   : selectedModel?.kind === 'companion'
@@ -4126,7 +4126,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       ? 'API'
                       : 'Setup'}
               </span>
-              <span className="material-icons-round text-sm text-white/60">expand_more</span>
+              <span className="material-icons-round text-sm text-[var(--muted-foreground)]">expand_more</span>
             </summary>
             <div className="jy-glass-popover absolute left-0 top-full z-50 mt-2 w-[320px] rounded-2xl p-2">
               <div className="mb-1.5 flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
@@ -4287,10 +4287,10 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               toggleTemporaryChat();
             }}
             title={isEn ? 'Temporary Chat (/temp)' : '临时无痕对话：不入库、不记记忆（/temp）'}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium backdrop-blur-xl transition-all ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium shadow-[var(--btn-highlight)] backdrop-blur-xl transition-all ${
               tempChatMode
                 ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/45'
-                : 'bg-white/[0.06] text-white/70 ring-1 ring-white/[0.09] hover:bg-white/[0.12] hover:text-white'
+                : 'bg-[var(--card)] text-[var(--foreground)]/80 ring-1 ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]'
             }`}
           >
             <span className="material-icons-round text-[16px]">{tempChatMode ? 'visibility_off' : 'history_toggle_off'}</span>
@@ -4320,10 +4320,10 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               }
             }}
             title={isEn ? 'Toggle Split-Screen Canvas (/canvas)' : '开启/关闭分屏 Canvas 画布（/canvas）'}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium backdrop-blur-xl transition-all ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium shadow-[var(--btn-highlight)] backdrop-blur-xl transition-all ${
               canvasDoc
                 ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/45'
-                : 'bg-white/[0.06] text-white/70 ring-1 ring-white/[0.09] hover:bg-white/[0.12] hover:text-white'
+                : 'bg-[var(--card)] text-[var(--foreground)]/80 ring-1 ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]'
             }`}
           >
             <span className="material-icons-round text-[16px]">web</span>
@@ -5145,7 +5145,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 bg-[var(--background)]">
+        <div className="flex min-h-0 flex-1 bg-transparent">
           {/* Mobile / Narrow-Window Sidebar Backdrop */}
           {sidebarOpen && (
             <div
@@ -5154,23 +5154,23 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               className="fixed inset-0 z-20 bg-black/40 md:hidden"
             />
           )}
-          {/* Floating Frosted Glass Chat History Card (JackYunMusic Aesthetic) */}
+          {/* Floating Liquid Glass Chat History Sidebar (Matches JackYun Main Sidebar) */}
           <aside
             className={`${
               sidebarOpen
-                ? 'fixed inset-y-3 left-3 z-30 block w-[268px] md:static md:z-auto md:my-2.5 md:ml-2.5'
+                ? 'fixed inset-y-3 left-3 z-30 block w-[264px] md:static md:z-auto md:my-2.5 md:ml-2.5'
                 : 'hidden w-0'
-            } shrink-0 overflow-hidden rounded-[24px] bg-white/[0.05] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.8)] backdrop-blur-3xl ring-1 ring-white/[0.09] transition-[width]`}
+            } shrink-0 overflow-hidden rounded-[22px] bg-[var(--sidebar-bg)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_18px_48px_-18px_rgba(0,0,0,0.45)] backdrop-blur-2xl ring-1 ring-[var(--sidebar-border)] transition-[width]`}
           >
-            <div className="flex h-full w-[268px] flex-col p-3">
-              {/* Primary White Pill New Chat CTA */}
+            <div className="flex h-full w-[264px] flex-col p-3">
+              {/* Indigo-Tinted Glass New Chat CTA */}
               <button
                 type="button"
                 onClick={() => createNewChat()}
-                className="mb-3 flex h-9 w-full items-center justify-between rounded-xl bg-[var(--foreground)]/[0.09] px-3.5 text-xs font-semibold text-[var(--foreground)] ring-1 ring-[var(--card-border)] transition-all hover:bg-[var(--foreground)]/[0.15] active:scale-[0.98]"
+                className="mb-3 flex h-9 w-full items-center justify-between rounded-xl bg-gradient-to-r from-indigo-500/20 via-violet-500/12 to-transparent px-3.5 text-xs font-semibold text-[var(--foreground)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] ring-1 ring-indigo-400/30 transition-all hover:from-indigo-500/28 hover:via-violet-500/18 hover:ring-indigo-400/45 active:scale-[0.98]"
               >
                 <span className="flex items-center gap-2">
-                  <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className="shrink-0">
+                  <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className="shrink-0 text-indigo-400">
                     <path d="M8.167 2.5a.665.665 0 0 1 0 1.33H5.834a2.002 2.002 0 0 0-2.002 2.003v8.333a2.002 2.002 0 0 0 2.002 2.002h8.333a2.002 2.002 0 0 0 2.002-2.002v-2.333a.665.665 0 0 1 1.33 0v2.333A3.332 3.332 0 0 1 14.167 17.5H5.834A3.332 3.332 0 0 1 2.502 14.166V5.833A3.332 3.332 0 0 1 5.834 2.5h2.333Z" />
                     <path fillRule="evenodd" clipRule="evenodd" d="M13.427 3.104a2.45 2.45 0 0 1 3.453.012 2.45 2.45 0 0 1 .007 3.46l-5.163 5.203a2.5 2.5 0 0 1-1.55.853l-2.386.525a1.1 1.1 0 0 1-1.31-1.312l.525-2.38a2.5 2.5 0 0 1 .86-1.556l5.224-5.145Zm2.512.953a1.12 1.12 0 0 0-1.579-.006L9.136 9.197a1.17 1.17 0 0 0-.495.894l-.351 1.594 1.598-.352c.338-.074.648-.245.892-.491l5.162-5.203a1.12 1.12 0 0 0-.003-1.582Z" />
                   </svg>
@@ -5181,14 +5181,14 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
 
               <div className="mb-2 flex items-center gap-1.5">
                 <div className="relative flex-1">
-                  <span className="material-icons-round pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-white/40">search</span>
+                  <span className="material-icons-round pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-[var(--muted-foreground)]/70">search</span>
                   <input
                     type="text"
                     data-no-focus-ring="true"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={isEn ? 'Filter list…' : '筛选当前列表…'}
-                    className="h-8 w-full rounded-full bg-black/30 pl-8 pr-3 text-xs text-white placeholder:text-white/35 outline-none ring-1 ring-white/[0.08] focus:ring-white/25"
+                    className="h-8 w-full rounded-full bg-[var(--foreground)]/[0.05] pl-8 pr-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/55 outline-none ring-1 ring-[var(--card-border)] transition-all focus:bg-[var(--foreground)]/[0.08] focus:ring-indigo-400/45"
                   />
                 </div>
                 <button
@@ -5197,8 +5197,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                   title={isEn ? 'Filter history' : '筛选历史与归档'}
                   className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ring-1 transition-colors ${
                     sidebarFilterOpen || showArchived || dateFilter !== 'all' || modelFilter !== 'all'
-                      ? 'bg-white text-black ring-white'
-                      : 'bg-white/[0.06] text-white/60 ring-white/[0.08] hover:bg-white/14 hover:text-white'
+                      ? 'bg-indigo-500 text-white ring-indigo-400'
+                      : 'bg-[var(--foreground)]/[0.05] text-[var(--muted-foreground)] ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
                   }`}
                 >
                   <span className="material-icons-round text-[15px]">filter_list</span>
@@ -5277,7 +5277,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               {/* ChatGPT-style Projects Strip */}
               <div className="mb-2 space-y-1">
                 <div className="flex items-center justify-between px-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-white/40">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]/75">
                     {isEn ? 'Projects' : '项目空间'}
                   </span>
                   <button
@@ -5287,7 +5287,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       setProjectModalOpen(true);
                     }}
                     title={isEn ? 'New Project' : '新建项目'}
-                    className="grid h-5 w-5 place-items-center rounded-md text-white/45 hover:bg-white/10 hover:text-white"
+                    className="grid h-5 w-5 place-items-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/10 hover:text-[var(--foreground)]"
                   >
                     <span className="material-icons-round text-[14px]">add</span>
                   </button>
@@ -5298,8 +5298,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     onClick={() => setActiveProjectId(null)}
                     className={`rounded-lg px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
                       activeProjectId === null
-                        ? 'bg-white/15 text-white'
-                        : 'bg-white/[0.04] text-white/50 hover:bg-white/10 hover:text-white/85'
+                        ? 'bg-indigo-500/20 text-[var(--foreground)] ring-1 ring-indigo-400/35'
+                        : 'bg-[var(--foreground)]/[0.045] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/10 hover:text-[var(--foreground)]'
                     }`}
                   >
                     {isEn ? 'All' : '全部'}
@@ -5318,8 +5318,8 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                         title={isEn ? `${proj.name} (Double-click to edit)` : `${proj.name}（双击编辑项目指令）`}
                         className={`inline-flex max-w-[116px] items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
                           activeProj
-                            ? 'bg-indigo-500/25 text-white ring-1 ring-indigo-400/50'
-                            : 'bg-white/[0.04] text-white/60 hover:bg-white/10 hover:text-white'
+                            ? 'bg-indigo-500/25 text-[var(--foreground)] ring-1 ring-indigo-400/50'
+                            : 'bg-[var(--foreground)]/[0.045] text-[var(--muted-foreground)] hover:bg-[var(--foreground)]/10 hover:text-[var(--foreground)]'
                         }`}
                       >
                         <span className="material-icons-round text-[12px]" style={{ color: proj.color }}>{proj.icon}</span>
@@ -5493,8 +5493,12 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                       )}
                     </>
                   ) : (
-                    <div className="space-y-2">
-                      <h2 className="text-3xl font-semibold tracking-tight text-[var(--foreground)] sm:text-[34px]">
+                    <div className="flex flex-col items-center space-y-2.5">
+                      <div className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/14 px-3 py-1 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-400/30 backdrop-blur-xl">
+                        <span className="material-icons-round text-[14px]">auto_awesome</span>
+                        <span>JackYun AI Workspace</span>
+                      </div>
+                      <h2 className="bg-gradient-to-b from-[var(--foreground)] to-[var(--foreground)]/72 bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-[36px]">
                         {isEn ? 'How can I help you today?' : '有什么可以帮你？'}
                       </h2>
                       <p className="text-xs text-[var(--muted-foreground)]">
@@ -5526,15 +5530,15 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
               </button>
             )}
 
-            {/* Composer: Floating Frosted Glass Pill (Music Dock Aesthetic) */}
+            {/* Composer: Floating Liquid Glass Pill (Seamless JackYun Indigo Glass) */}
             <div
               className={`${
                 !active?.messages.length
                   ? 'relative flex-1 px-4 pt-1 sm:px-6'
-                  : 'shrink-0 px-4 pb-5 pt-2 sm:px-6 lg:pr-24'
+                  : 'shrink-0 px-4 pb-6 pt-2 pr-20 sm:px-6 sm:pr-24'
               }`}
             >
-              <div className="mx-auto max-w-[700px] space-y-2">
+              <div className="mx-auto max-w-[680px] space-y-2">
                 {(ragEnabled || activeSkill || activePersona || (harnessMode && Boolean(active?.messages.length)) || (active && active.messages.length >= 4 && activeApproxTokens > 6000)) && (
                   <div className="flex flex-wrap items-center gap-1.5 px-1">
                     {activePersona && (
@@ -6378,9 +6382,9 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                     </div>
                   )}
 
-                  {/* Floating Frosted Glass Pill Composer (Music Dock Aesthetic) */}
+                  {/* Floating Liquid Glass Pill Composer (JackYun Indigo Glass Aesthetic) */}
                   <div
-                    className="rounded-[28px] bg-black/45 px-3 py-2 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85)] backdrop-blur-3xl ring-1 ring-white/15 transition-all duration-200 focus-within:bg-black/55 focus-within:ring-white/30"
+                    className="rounded-[26px] bg-[var(--card)] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_20px_54px_-14px_rgba(0,0,0,0.48)] backdrop-blur-3xl ring-1 ring-[var(--card-border)] transition-all duration-200 focus-within:ring-indigo-400/50 focus-within:shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_24px_60px_-14px_rgba(79,70,229,0.28)]"
                   >
                     <input
                       ref={fileInputRef}
@@ -6633,19 +6637,19 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                           title={isEn ? 'Select model & thinking effort' : '切换模型与思考深度'}
                           className={`jy-spring-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-all ${
                             composerPopover === 'effort' || composerPopover === 'models'
-                              ? 'bg-white/[0.16] text-white ring-1 ring-white/25'
-                              : 'bg-white/[0.07] text-white/85 ring-1 ring-white/[0.1] hover:bg-white/[0.13] hover:text-white'
+                              ? 'bg-indigo-500/20 text-[var(--foreground)] ring-1 ring-indigo-400/45'
+                              : 'bg-[var(--foreground)]/[0.06] text-[var(--foreground)]/85 ring-1 ring-[var(--card-border)] hover:bg-[var(--foreground)]/[0.12] hover:text-[var(--foreground)]'
                           }`}
                         >
                           <ModelBrandIcon name={selectedModel?.displayName} providerName={selectedModel?.providerName} size="xs" />
-                          <span className="max-w-[130px] truncate font-semibold text-white">
+                          <span className="max-w-[130px] truncate font-semibold text-[var(--foreground)]">
                             {selectedModel
                               ? (selectedModel.kind === 'companion' && selectedModel.companionProvider && companionSubModelByProvider[selectedModel.companionProvider]
                                 ? `${formatCleanModelName(selectedModel.displayName)} · ${companionSubModelByProvider[selectedModel.companionProvider]}`
                                 : formatCleanModelName(selectedModel.displayName))
                               : 'AI'}
                           </span>
-                          <span className={thinkingEffort !== 'off' ? 'text-sky-400' : 'text-white/50'}>
+                          <span className={thinkingEffort !== 'off' ? 'text-indigo-400' : 'text-[var(--muted-foreground)]'}>
                             {thinkingEffort === 'off'
                               ? isEn ? 'Instant' : '极速'
                               : thinkingEffort === 'low'
@@ -6694,7 +6698,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                               setToolsMenuOpen(false);
                               handleSend();
                             }}
-                            className="jy-spring-btn grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white text-zinc-950 shadow-[0_6px_18px_rgba(255,255,255,0.2)] transition-opacity hover:bg-white/90"
+                            className="jy-spring-btn grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-[0_6px_20px_rgba(99,102,241,0.42)] transition-all hover:brightness-110"
                           >
                             <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                               <path d="M10 15.8V4.6M5.2 9.4 10 4.6l4.8 4.8" />
@@ -6759,7 +6763,7 @@ export default function DesktopAiWorkspace({ initialPrompt = '', initialConversa
                             setInput(chip.prompt);
                             composerTextareaRef.current?.focus();
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 py-1.5 text-xs font-medium text-white/75 backdrop-blur-xl ring-1 ring-white/10 transition-all hover:bg-white/14 hover:text-white"
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]/80 shadow-[var(--surface-shadow)] backdrop-blur-xl ring-1 ring-[var(--card-border)] transition-all hover:-translate-y-0.5 hover:bg-indigo-500/14 hover:text-[var(--foreground)] hover:ring-indigo-400/40"
                         >
                           <span className="material-icons-round text-[15px] opacity-75">{chip.icon}</span>
                           <span>{chip.label}</span>

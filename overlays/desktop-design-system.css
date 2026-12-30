@@ -1300,19 +1300,26 @@ html[data-reduced-motion="true"] .jy-ai-fluid-c {
 }
 
 [data-ai-workspace] .jy-glass-popover {
-  background: rgba(16, 18, 28, 0.76);
-  backdrop-filter: blur(44px) saturate(180%);
-  -webkit-backdrop-filter: blur(44px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: rgba(19, 20, 38, 0.8);
+  backdrop-filter: blur(44px) saturate(185%);
+  -webkit-backdrop-filter: blur(44px) saturate(185%);
+  border: 1px solid rgba(165, 180, 252, 0.16);
+  box-shadow: 0 28px 80px rgba(8, 9, 24, 0.64), inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 [data-ai-workspace] .jy-glass-modal {
-  background: rgba(15, 17, 26, 0.8);
-  backdrop-filter: blur(48px) saturate(180%);
-  -webkit-backdrop-filter: blur(48px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 32px 96px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  background: rgba(17, 18, 34, 0.84);
+  backdrop-filter: blur(48px) saturate(185%);
+  -webkit-backdrop-filter: blur(48px) saturate(185%);
+  border: 1px solid rgba(165, 180, 252, 0.18);
+  box-shadow: 0 32px 96px rgba(8, 9, 24, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+}
+
+:root[data-theme="light"] [data-ai-workspace] .jy-glass-popover,
+:root[data-theme="light"] [data-ai-workspace] .jy-glass-modal {
+  background: rgba(253, 253, 250, 0.92);
+  border: 1px solid rgba(34, 36, 33, 0.12);
+  box-shadow: 0 24px 64px rgba(34, 36, 33, 0.14), inset 0 1px 0 #ffffff;
 }
 
 /* Seamless transparent iframe integration for all legacy apps & plugins */

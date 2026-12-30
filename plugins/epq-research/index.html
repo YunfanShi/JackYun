@@ -1,6 +1,82 @@
 <!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>EPQ · Model screening</title>
 <style>
-*{box-sizing:border-box}body{margin:36px auto;padding:0 22px;max-width:1100px;background:#f6f6f1;font:16px/1.55 Arial,sans-serif;color:#141414}h1{font-size:clamp(26px,4vw,46px);letter-spacing:-1px;margin:6px 0}h2{border-top:2px solid;padding-top:12px;margin-top:32px}b,#counter{color:#af291e}button,select,input,textarea{padding:9px;font:inherit;border:1px solid #aaa;background:white;max-width:100%}button{background:#141414;color:white;cursor:pointer;border:0;padding:10px 15px}button:hover{background:#bc2e23}button:disabled{opacity:.35}textarea{width:100%;resize:vertical}#prompt{font:18px/1.45 Arial;background:#fff;height:215px}#order{width:100%}section{display:grid;grid-template-columns:1fr 1fr;gap:24px}label{display:block;margin:12px 0 5px}small,summary{color:#545454}summary{cursor:pointer}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:8px;border-bottom:1px solid #ccc}th{border-bottom:2px solid}td select{padding:5px}article{overflow:auto}progress{width:100%;accent-color:#b43121}details{margin:15px 0}#status{font-size:14px} @media(max-width:760px){section{display:block}}
+:root{
+  --epq-bg:transparent;
+  --epq-fg:#f4f5fa;
+  --epq-muted:rgba(226,232,255,.64);
+  --epq-surface:rgba(255,255,255,.048);
+  --epq-surface-strong:rgba(255,255,255,.085);
+  --epq-border:rgba(165,180,252,.16);
+  --epq-border-focus:rgba(129,140,248,.62);
+  --epq-accent:#818cf8;
+  --epq-accent-2:#a78bfa;
+  --epq-input-bg:rgba(15,17,34,.52);
+  --epq-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 46px -18px rgba(0,0,0,.55);
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]):not([data-theme="gray"]){
+    --epq-fg:#1e2028;
+    --epq-muted:#5c6170;
+    --epq-surface:rgba(255,255,255,.82);
+    --epq-surface-strong:rgba(99,102,241,.09);
+    --epq-border:rgba(30,32,40,.12);
+    --epq-border-focus:rgba(79,70,229,.5);
+    --epq-accent:#4f46e5;
+    --epq-accent-2:#7c3aed;
+    --epq-input-bg:#ffffff;
+    --epq-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 10px 28px -14px rgba(30,32,40,.14);
+  }
+}
+:root[data-theme="light"]{
+  --epq-fg:#1e2028;
+  --epq-muted:#5c6170;
+  --epq-surface:rgba(255,255,255,.84);
+  --epq-surface-strong:rgba(99,102,241,.09);
+  --epq-border:rgba(30,32,40,.12);
+  --epq-border-focus:rgba(79,70,229,.5);
+  --epq-accent:#4f46e5;
+  --epq-accent-2:#7c3aed;
+  --epq-input-bg:#ffffff;
+  --epq-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 10px 28px -14px rgba(30,32,40,.14);
+}
+*{box-sizing:border-box}
+body{margin:24px auto 48px;padding:0 24px;max-width:1120px;background:var(--epq-bg);font:14.5px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Inter",system-ui,sans-serif;color:var(--epq-fg);-webkit-font-smoothing:antialiased}
+#loading{color:var(--epq-muted);font-size:13px;padding:12px 16px;border-radius:14px;background:var(--epq-surface);border:1px solid var(--epq-border);display:inline-block}
+h1{font-size:clamp(24px,3.2vw,34px);font-weight:700;letter-spacing:-.025em;margin:8px 0 14px;display:flex;align-items:baseline;gap:12px}
+h2{font-size:17px;font-weight:650;letter-spacing:-.015em;border-top:1px solid var(--epq-border);padding-top:20px;margin-top:34px;color:var(--epq-fg)}
+b,#counter{color:var(--epq-accent);font-variant-numeric:tabular-nums}
+p{color:var(--epq-muted);margin:10px 0 14px}
+small,summary{color:var(--epq-muted);font-size:12.5px}
+summary{cursor:pointer;font-weight:600;color:var(--epq-fg);padding:4px 0}
+button,select,input,textarea{padding:10px 12px;font:inherit;border:1px solid var(--epq-border);border-radius:12px;background:var(--epq-input-bg);color:var(--epq-fg);max-width:100%;transition:border-color .16s ease,box-shadow .16s ease,transform .12s ease,background-color .16s ease}
+select:focus,input:focus,textarea:focus{outline:none;border-color:var(--epq-border-focus);box-shadow:0 0 0 3px rgba(129,140,248,.18)}
+button{background:linear-gradient(135deg,var(--epq-accent),var(--epq-accent-2));color:#fff;font-weight:600;cursor:pointer;border:1px solid rgba(255,255,255,.16);padding:9px 16px;border-radius:999px;box-shadow:0 8px 20px -8px rgba(99,102,241,.55)}
+button:hover{filter:brightness(1.08);transform:translateY(-1px)}
+button:active{transform:translateY(0) scale(.985)}
+button:disabled{opacity:.38;cursor:not-allowed;transform:none}
+#prev,#next,#backup,#restore{background:var(--epq-surface-strong);color:var(--epq-fg);border:1px solid var(--epq-border);box-shadow:var(--epq-shadow)}
+#prev:hover,#next:hover,#backup:hover,#restore:hover{background:rgba(129,140,248,.18);border-color:var(--epq-border-focus)}
+textarea{width:100%;resize:vertical}
+#prompt{font:15px/1.55 "SF Mono",ui-monospace,Menlo,monospace;background:var(--epq-input-bg);height:215px}
+#order{width:100%;margin-bottom:16px;font-weight:500}
+section{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:14px 0}
+section>div{background:var(--epq-surface);border:1px solid var(--epq-border);border-radius:20px;padding:18px 20px;backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:var(--epq-shadow)}
+label{display:block;margin:14px 0 6px;font-size:12.5px;font-weight:600;color:var(--epq-fg)}
+label:first-child{margin-top:0}
+#scores{display:grid;gap:12px}
+#scores>div{background:var(--epq-surface);border:1px solid var(--epq-border);border-radius:16px;padding:14px 16px;backdrop-filter:blur(20px)}
+article{overflow:auto;background:var(--epq-surface);border:1px solid var(--epq-border);border-radius:18px;padding:6px 12px;backdrop-filter:blur(24px);box-shadow:var(--epq-shadow)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--epq-border)}
+th{font-weight:650;color:var(--epq-muted);font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+tr:last-child td{border-bottom:0}
+td select{padding:6px 8px;border-radius:10px}
+progress{width:100%;height:8px;border-radius:999px;overflow:hidden;appearance:none;-webkit-appearance:none;background:var(--epq-surface-strong);margin-bottom:14px}
+progress::-webkit-progress-bar{background:var(--epq-surface-strong);border-radius:999px}
+progress::-webkit-progress-value{background:linear-gradient(90deg,var(--epq-accent),var(--epq-accent-2));border-radius:999px}
+details{margin:16px 0;background:var(--epq-surface);border:1px solid var(--epq-border);border-radius:16px;padding:12px 16px}
+#status,#notice{font-size:13px;color:var(--epq-accent);font-weight:500;margin-left:8px}
+@media(max-width:760px){section{display:block}section>div{margin-bottom:16px}}
 </style><body><p id="loading">连接本地数据库…</p><main id="app" inert>
 <small>INTERNATIONAL EPQ　 /　 AS MATHEMATICS　 /　 MODEL SCREENING</small>
 <h1>模型初选　<span id=counter></span></h1>
