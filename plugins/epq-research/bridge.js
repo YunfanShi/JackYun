@@ -18,14 +18,18 @@ function requestViaHost(payload){
  })
 }
 async function request(payload){
- if(typeof window!=='undefined'&&window.parent&&window.parent!==window&&typeof window.parent.postMessage==='function'){
-  return requestViaHost(payload)
+ try{
+  const r=await fetch(url,{method:payload?'PUT':'GET',cache:'no-store',credentials:'same-origin',headers:payload?{'Content-Type':'application/json'}:undefined,body:payload?JSON.stringify(payload):undefined,signal:AbortSignal.timeout(10000)})
+  if(!r.ok)throw Error(String(r.status))
+  const x=await r.json()
+  if(!Number.isSafeInteger(x.revision))throw Error('invalid revision')
+  return x
+ }catch(directErr){
+  if(typeof window!=='undefined'&&window.parent&&window.parent!==window&&typeof window.parent.postMessage==='function'){
+   return requestViaHost(payload)
+  }
+  throw directErr
  }
- const r=await fetch(url,{method:payload?'PUT':'GET',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:payload?JSON.stringify(payload):undefined,signal:AbortSignal.timeout(10000)})
- if(!r.ok)throw Error(String(r.status))
- const x=await r.json()
- if(!Number.isSafeInteger(x.revision))throw Error('invalid revision')
- return x
 }
 let revision=0,pending=false,writing=false,blocked=false,timer
 function save(){
@@ -56,7 +60,16 @@ async function init(){
   show(Math.max(0,rows.findIndex((_,j)=>!filled(j))))
   $('status').textContent='数据库已连接 · v'+revision
   $('app').inert=false
- }catch{document.getElementById('loading').textContent='未连接 JackYun 数据库。请通过桌面端入口打开，检查服务与权限。';return}
+ }catch(err){
+  const el=document.getElementById('loading')
+  if(el){
+   el.hidden=false
+   el.innerHTML='未连接 JackYun 数据库（'+(err&&err.message?String(err.message):'未知错误')+'）。 <button type="button" id="epqRetryBtn" style="margin-left:10px;padding:4px 12px;font-size:12px">重试连接</button>'
+   const btn=document.getElementById('epqRetryBtn')
+   if(btn)btn.onclick=()=>{el.textContent='正在重连本地数据库…';init()}
+  }
+  return
+ }
  $('loading').hidden=true
 }
 function checkShape(x){

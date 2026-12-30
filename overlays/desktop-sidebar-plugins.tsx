@@ -29,6 +29,11 @@ export function togglePinnedSidebarPlugin(pluginId: string): string[] {
     window.localStorage.setItem(SIDEBAR_PINNED_PLUGINS_KEY, JSON.stringify(next));
     window.dispatchEvent(new CustomEvent(SIDEBAR_PINS_CHANGED_EVENT, { detail: { pinnedIds: next } }));
   } catch {}
+  void fetch('/__desktop/v1/packages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'sidebar-pins-set', pinnedIds: next }),
+  }).catch(() => {});
   return next;
 }
 
@@ -80,7 +85,7 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
 
   const loadPlugins = useCallback(async () => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
-    const pins = readPinnedSidebarPluginIds();
+    let pins = readPinnedSidebarPluginIds();
     setPinnedIds(pins);
     try {
       const response = await fetch('/__desktop/v1/packages', {
@@ -90,6 +95,14 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
       });
       if (!response.ok) return;
       const data = await response.json();
+      if (Array.isArray(data?.result?.pinnedSidebarIds)) {
+        pins = data.result.pinnedSidebarIds;
+        setPinnedIds(pins);
+        try {
+          window.localStorage.setItem(SIDEBAR_PINNED_PLUGINS_KEY, JSON.stringify(pins));
+          window.dispatchEvent(new CustomEvent(SIDEBAR_PINS_CHANGED_EVENT, { detail: { pinnedIds: pins, fromDisk: true } }));
+        } catch {}
+      }
       const list = (data?.result?.packages || []).filter((pkg: DesktopPluginRecord) => isVisibleInSidebar(pkg, pins));
       setPlugins(list);
     } catch {
@@ -103,7 +116,10 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
       setGroupCollapsed(window.localStorage.getItem(SIDEBAR_PLUGINS_COLLAPSED_KEY) === '1');
     } catch {}
     void loadPlugins();
-    const onChanged = () => void loadPlugins();
+    const onChanged = (ev: Event) => {
+      if ((ev as CustomEvent)?.detail?.fromDisk) return;
+      void loadPlugins();
+    };
     window.addEventListener(PLUGINS_CHANGED_EVENT, onChanged);
     window.addEventListener(SIDEBAR_PINS_CHANGED_EVENT, onChanged);
     return () => {

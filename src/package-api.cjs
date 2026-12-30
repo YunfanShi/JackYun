@@ -134,6 +134,11 @@ function handlePackages(request, response) {
         switch (body.action) {
           case 'list': {
             const packages = await listPackages(store);
+            let pinnedSidebarIds = [];
+            try {
+              const rawPins = JSON.parse(readFileSync(join(store, 'sidebar-pins.json'), 'utf8'));
+              if (Array.isArray(rawPins)) pinnedSidebarIds = rawPins.filter((id) => typeof id === 'string' && id.trim());
+            } catch {}
             result = {
               desktopVersion,
               portalSource: process.env.JACKYUN_PORTAL_SOURCE || 'bundled',
@@ -143,8 +148,18 @@ function handlePackages(request, response) {
                 requireSignature: security.requireSignature,
                 trustedKeyIds: security.trustedKeyIds,
               },
+              pinnedSidebarIds,
               packages,
             };
+            break;
+          }
+          case 'sidebar-pins-set': {
+            const list = Array.isArray(body.pinnedIds)
+              ? [...new Set(body.pinnedIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))].slice(0, 64)
+              : [];
+            ensurePrivateDirSync(store);
+            atomicWriteFileSync(join(store, 'sidebar-pins.json'), JSON.stringify(list, null, 2), { encoding: 'utf8' });
+            result = { pinnedSidebarIds: list };
             break;
           }
           case 'catalog': {

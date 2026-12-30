@@ -26,8 +26,8 @@
   },
   "minDesktopVersion": "0.6.7",
   "files": {
-    "bridge.js": "58cd89a209667a5af0627d6210c5366bf3942eb3a6a25fa0bf85cd55d50b598a",
-    "index.html": "eea3be41d1dfa77d18b875b164e7d30638bb6e2294389dff54a0fbaeb5e1f7b3",
+    "bridge.js": "a667495b0d34b0041248afc4549687abe78f4e76649d174918269390188c4902",
+    "index.html": "beaf82b99b9c4ea350c6dbea7ddaf9477bf5f3da3627485379b9fa4928b45275",
     "screening.js": "03e2def0ee9619036033b079f288512f57f15bf93b9b427a1d052aa39cf9d39b"
   }
 }
