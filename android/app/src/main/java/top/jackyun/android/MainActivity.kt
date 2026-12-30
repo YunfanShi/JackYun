@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -80,13 +81,17 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * JackYun Android — Flagship Full-Portal Native Shell (macOS Desktop Parity).
@@ -168,8 +173,24 @@ class MainActivity : AppCompatActivity() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var nsdManager: NsdManager? = null
     private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
-    private val discoveredLanHosts = linkedMapOf<String, String>() // serviceName -> "http://ip:port"
+    private data class DiscoveredMac(
+        val name: String,
+        val url: String,
+        val ip: String,
+        val version: String,
+        val latencyMs: Long,
+        val requiresPin: Boolean,
+        val source: String,
+        val discoveredAt: Long
+    )
+    private val discoveredLanHosts = linkedMapOf<String, DiscoveredMac>() // normalized url -> DiscoveredMac
     private var activeHubDialog: AlertDialog? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private val dropPollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingScanSyncInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val seenDropIds = linkedSetOf<String>()
+    private val recentDropItems = ArrayDeque<JSONObject>()
+    private val dropPollTick = Runnable { pollMacDropInbox() }
 
     private val prefs by lazy {
         getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
@@ -338,7 +359,26 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ -> }
+    ) { results ->
+        val req = pendingWebPermissionRequest
+        pendingWebPermissionRequest = null
+        if (req != null) {
+            val camGranted = results[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (camGranted) {
+                try { req.grant(req.resources) } catch (_: Exception) {}
+            } else {
+                try { req.deny() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private val dropFilePicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        uploadUriToMacDrop(uri)
+    }
 
     companion object {
         private const val PORTAL_HOST = "jackyun.top"
@@ -350,6 +390,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_AUTO_ROUTE = "auto_portal_route"
         private const val KEY_KEEP_AWAKE = "keep_awake"
         private const val CHANNEL_ID = "jackyun_focus_channel"
+        private const val DROP_CHANNEL_ID = "jackyun_drop_channel"
         private const val OBSIDIAN_BG = "#09090D"
         private const val GRAY_BG = "#14161D"
         private const val LIGHT_BG = "#F1F4FA"
@@ -470,6 +511,10 @@ class MainActivity : AppCompatActivity() {
                     showMacConnectHubDialog()
                     return
                 }
+                if (uri.host == "join") {
+                    connectByQrUrl(uri.toString())
+                    return
+                }
                 val target = offlineShortcutUrl(intent) ?: resolveLaunchUrl(intent)
                 loadPortalUrl(target)
                 return
@@ -492,6 +537,7 @@ class MainActivity : AppCompatActivity() {
         foregroundActive = true
         startLanHostDiscovery()
         scheduleConnectionCheck(0)
+        scheduleDropPoll(1500L)
         notifyOfflineNetworkAvailable()
     }
 
@@ -499,6 +545,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         foregroundActive = false
         connectionHandler.removeCallbacks(reconnectTick)
+        connectionHandler.removeCallbacks(dropPollTick)
         stopLanHostDiscovery()
         CookieManager.getInstance().flush()
     }
@@ -519,6 +566,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun probeLanPing(baseUrl: String, timeoutMs: Int = 1200): JSONObject? {
         var conn: HttpURLConnection? = null
+        val t0 = System.currentTimeMillis()
         return try {
             conn = (URL("${baseUrl.trimEnd('/')}/__lan_ping").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -530,7 +578,10 @@ class MainActivity : AppCompatActivity() {
             if (conn.responseCode == 200) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
-                if (json.optBoolean("ok", false) && json.optString("product").startsWith("JackYun")) json else null
+                if (json.optBoolean("ok", false) && json.optString("product").startsWith("JackYun")) {
+                    json.put("_latencyMs", (System.currentTimeMillis() - t0).coerceAtLeast(1L))
+                    json
+                } else null
             } else {
                 null
             }
@@ -541,27 +592,91 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun recordVerifiedLanHost(serviceName: String, baseUrl: String) {
+    private fun discoveredMacsJsonArray(): JSONArray {
+        val arr = JSONArray()
+        val savedBase = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        synchronized(discoveredLanHosts) {
+            for (mac in discoveredLanHosts.values.sortedBy { it.latencyMs }) {
+                arr.put(JSONObject().apply {
+                    put("name", mac.name)
+                    put("url", mac.url)
+                    put("ip", mac.ip)
+                    put("version", mac.version)
+                    put("latencyMs", mac.latencyMs)
+                    put("requiresPin", mac.requiresPin)
+                    put("source", mac.source)
+                    put("paired", savedBase == mac.url && pairedSessionCookie(mac.url).isNotEmpty())
+                })
+            }
+        }
+        return arr
+    }
+
+    private fun pushDiscoveredMacsToWeb() {
+        val json = discoveredMacsJsonArray().toString()
+        runOnUiThread {
+            if (!isDestroyed && ::webView.isInitialized && offlineWebViewMode) {
+                webView.evaluateJavascript(
+                    "window.__onDiscoveredMacs && window.__onDiscoveredMacs(JSON.parse(${JSONObject.quote(json)}));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun recordVerifiedLanHost(serviceName: String, baseUrl: String, ping: JSONObject? = null, source: String = "lan") {
         val cleanBase = normalizeLanHostBaseUrl(baseUrl)
         if (cleanBase.isEmpty()) return
+        val ip = Uri.parse(cleanBase).host.orEmpty()
+        val hostName = ping?.optString("hostName").orEmpty().ifBlank { serviceName.ifBlank { "Mac 主机" } }
+        val version = ping?.optString("version").orEmpty()
+        val latencyMs = ping?.optLong("_latencyMs", 15L) ?: 15L
+        val requiresPin = ping?.optBoolean("requiresPin", true) ?: true
         val isNew: Boolean
         synchronized(discoveredLanHosts) {
-            // Remove any older entry pointing to the same baseUrl to avoid duplicates
-            val dupKeys = discoveredLanHosts.entries.filter { it.value == cleanBase && it.key != serviceName }.map { it.key }
-            for (k in dupKeys) discoveredLanHosts.remove(k)
-            isNew = !discoveredLanHosts.containsKey(serviceName)
-            discoveredLanHosts[serviceName] = cleanBase
+            isNew = !discoveredLanHosts.containsKey(cleanBase)
+            discoveredLanHosts[cleanBase] = DiscoveredMac(
+                name = hostName,
+                url = cleanBase,
+                ip = ip,
+                version = version,
+                latencyMs = latencyMs,
+                requiresPin = requiresPin,
+                source = source,
+                discoveredAt = System.currentTimeMillis()
+            )
         }
+        pushDiscoveredMacsToWeb()
         notifyOfflineNetworkAvailable()
         if (isNew) {
             runOnUiThread {
                 Toast.makeText(
                     this@MainActivity,
-                    "已发现可用 Mac 主机：$serviceName",
+                    "已发现附近 Mac：$hostName (${latencyMs}ms)",
                     Toast.LENGTH_SHORT
                 ).show()
             }
         }
+    }
+
+    private fun getLocalPrivateIpv4Addresses(): List<String> {
+        val result = linkedSetOf<String>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress?.trim().orEmpty()
+                        if (isUsableLanIpv4(ip)) result.add(ip)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return result.toList()
     }
 
     @Suppress("DEPRECATION")
@@ -580,9 +695,12 @@ class MainActivity : AppCompatActivity() {
                     nsdDiscoveryListener = null
                 }
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                    val lostName = serviceInfo.serviceName
                     synchronized(discoveredLanHosts) {
-                        discoveredLanHosts.remove(serviceInfo.serviceName)
+                        val keysToRemove = discoveredLanHosts.entries.filter { it.value.name == lostName && it.value.source == "nsd" }.map { it.key }
+                        for (k in keysToRemove) discoveredLanHosts.remove(k)
                     }
+                    pushDiscoveredMacsToWeb()
                 }
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (!serviceInfo.serviceType.contains("_jackyun._tcp")) return
@@ -614,7 +732,7 @@ class MainActivity : AppCompatActivity() {
                                     for (url in urls) {
                                         val ping = probeLanPing(url, 1500)
                                         if (ping != null) {
-                                            recordVerifiedLanHost(svcName, url)
+                                            recordVerifiedLanHost(svcName, url, ping, "nsd")
                                             break
                                         }
                                     }
@@ -631,8 +749,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Active fast-probe fallback for Personal Hotspots (iPhone 172.20.10.x, Android 192.168.43.x,
-     * Mac Internet Sharing 192.168.2.1) and campus Wi-Fi networks where mDNS/Bonjour is blocked.
+     * Fast parallel active subnet + hotspot probe (24 workers, 800ms timeout) so nearby Macs
+     * on Wi-Fi, campus LAN, or Personal Hotspots are discovered automatically with zero IP entry.
      */
     private fun probeHotspotLanHosts(onDone: (() -> Unit)? = null) {
         if (!hotspotScanInFlight.compareAndSet(false, true)) {
@@ -640,30 +758,67 @@ class MainActivity : AppCompatActivity() {
             return
         }
         ioExecutor.execute {
+            val pool = Executors.newFixedThreadPool(24)
             try {
-            val candidates = linkedSetOf<String>()
-            val savedMac = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
-            if (savedMac.isNotEmpty()) candidates.add(savedMac)
-            val savedServer = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim()
-            if (savedServer.contains(":45820")) {
-                val base = normalizeLanHostBaseUrl(savedServer)
-                if (base.isNotEmpty()) candidates.add(base)
-            }
-            // Mac Internet Sharing gateway + common Personal Hotspot subnets
-            candidates.add("http://192.168.2.1:45820")
-            for (i in 1..6) {
-                candidates.add("http://172.20.10.$i:45820")
-                candidates.add("http://192.168.43.$i:45820")
-                candidates.add("http://192.168.137.$i:45820")
-            }
-            for (baseUrl in candidates) {
-                val json = probeLanPing(baseUrl, 650)
-                if (json != null) {
-                    val name = json.optString("hostName", "Mac 主机").ifBlank { "Mac 主机" }
-                    recordVerifiedLanHost(name, baseUrl)
+                val priorityCandidates = linkedSetOf<String>()
+                val subnetCandidates = linkedSetOf<String>()
+
+                val savedMac = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+                if (savedMac.isNotEmpty()) priorityCandidates.add(savedMac)
+                val savedServer = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim()
+                if (savedServer.contains(":45820")) {
+                    val base = normalizeLanHostBaseUrl(savedServer)
+                    if (base.isNotEmpty()) priorityCandidates.add(base)
                 }
-            }
+
+                // Read device's own Wi-Fi / LAN IPv4 addresses and build active /24 subnet targets
+                val localIps = getLocalPrivateIpv4Addresses()
+                val selfSet = localIps.toSet()
+                for (ip in localIps) {
+                    val prefix = ip.substringBeforeLast('.')
+                    for (hot in intArrayOf(1, 2, 3, 4, 5, 6, 10, 100, 101)) {
+                        val candidateIp = "$prefix.$hot"
+                        if (candidateIp !in selfSet) priorityCandidates.add("http://$candidateIp:45820")
+                    }
+                    for (i in 1..254) {
+                        val candidateIp = "$prefix.$i"
+                        if (candidateIp !in selfSet) {
+                            val url = "http://$candidateIp:45820"
+                            if (url !in priorityCandidates) subnetCandidates.add(url)
+                        }
+                    }
+                }
+
+                // Mac Internet Sharing gateway + common Personal Hotspot subnets
+                priorityCandidates.add("http://192.168.2.1:45820")
+                for (i in 1..6) {
+                    priorityCandidates.add("http://172.20.10.$i:45820")
+                    priorityCandidates.add("http://192.168.43.$i:45820")
+                    priorityCandidates.add("http://192.168.137.$i:45820")
+                }
+
+                val allTargets = priorityCandidates.toList() + subnetCandidates.toList()
+                val latch = CountDownLatch(allTargets.size)
+                for (baseUrl in allTargets) {
+                    pool.execute {
+                        try {
+                            if (!isDestroyed) {
+                                val json = probeLanPing(baseUrl, 800)
+                                if (json != null) {
+                                    val name = json.optString("hostName", "Mac 主机").ifBlank { "Mac 主机" }
+                                    recordVerifiedLanHost(name, baseUrl, json, "probe")
+                                }
+                            }
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                }
+                latch.await(12, TimeUnit.SECONDS)
+                pushDiscoveredMacsToWeb()
+            } catch (_: Exception) {
             } finally {
+                pool.shutdownNow()
                 hotspotScanInFlight.set(false)
                 if (onDone != null) runOnUiThread { onDone() }
             }
@@ -800,6 +955,10 @@ class MainActivity : AppCompatActivity() {
                 val status = if (connected) "connected" else if (pairedSessionCookie(saved).isEmpty()) "auth-required" else "offline"
                 if (connected) connectionAttempts = 0 else connectionAttempts += 1
                 setConnectionState(status, if (connected) "authenticated" else if (status == "auth-required") "missing-session" else "not-reachable")
+                if (connected) {
+                    syncPendingScansToMac(base)
+                    scheduleDropPoll(500L)
+                }
                 if (connected && (previous != "connected" || saved != base)) notifyOfflineNetworkAvailable()
             } finally {
                 recoveryInFlight.set(false)
@@ -850,6 +1009,8 @@ class MainActivity : AppCompatActivity() {
         val uri = intent?.data ?: return
         if (uri.scheme == "jackyun" && uri.host == "mac-hub") {
             rootContainer.postDelayed({ showMacConnectHubDialog() }, 350L)
+        } else if (uri.scheme == "jackyun" && uri.host == "join") {
+            rootContainer.postDelayed({ connectByQrUrl(uri.toString()) }, 350L)
         }
     }
 
@@ -1478,10 +1639,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                if (offlineOnly || webView !== boundWebView) { request.deny(); return }
+                if (webView !== boundWebView) { request.deny(); return }
+                val grants = request.resources
+                if (offlineOnly) {
+                    val onlyVideo = grants.isNotEmpty() && grants.all { it == PermissionRequest.RESOURCE_VIDEO_CAPTURE }
+                    if (!onlyVideo) { request.deny(); return }
+                }
                 runOnUiThread {
                     if (webView !== boundWebView) { request.deny(); return@runOnUiThread }
-                    val grants = request.resources
                     val needsCamera = grants.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                     val needsAudio = grants.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
                     val missing = mutableListOf<String>()
@@ -1500,9 +1665,11 @@ class MainActivity : AppCompatActivity() {
                         missing.add(Manifest.permission.RECORD_AUDIO)
                     }
                     if (missing.isNotEmpty()) {
+                        pendingWebPermissionRequest = request
                         permissionLauncher.launch(missing.toTypedArray())
+                    } else {
+                        request.grant(grants)
                     }
-                    request.grant(grants)
                 }
             }
 
@@ -1824,7 +1991,7 @@ class MainActivity : AppCompatActivity() {
         val saved = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
         if (saved.isEmpty()) return@synchronized ""
         val candidates = linkedSetOf(saved)
-        synchronized(discoveredLanHosts) { candidates.addAll(discoveredLanHosts.values) }
+        synchronized(discoveredLanHosts) { candidates.addAll(discoveredLanHosts.values.map { it.url }) }
         for (candidate in candidates) {
             if (!resumePairedHost(saved, candidate)) continue
             if (normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty()) != saved) return@synchronized ""
@@ -1863,7 +2030,7 @@ class MainActivity : AppCompatActivity() {
         if (uri.path !in listOf("", "/", "/m", "/dashboard") || uri.port != 45820) return raw
         // /m is now responsive for phones, tablets and foldables; the desktop
         // dashboard is a heavier, separate route and should only be explicit.
-        return uri.buildUpon().path("/m").build().toString()
+        return uri.buildUpon().path("/m").encodedFragment(uri.encodedFragment).build().toString()
     }
 
     private fun loadPortalUrl(url: String) {
@@ -1901,7 +2068,10 @@ class MainActivity : AppCompatActivity() {
                         if (isDestroyed || routeGeneration.get() != generation) return@runOnUiThread
                         if (recovered.isNotEmpty() && synced?.optBoolean("ok") == true) {
                             webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            val resolvedTarget = recovered + Uri.parse(target).encodedPath.orEmpty() + (Uri.parse(target).encodedQuery?.let { "?$it" } ?: "")
+                            val targetUri = Uri.parse(target)
+                            val resolvedTarget = recovered + targetUri.encodedPath.orEmpty() +
+                                (targetUri.encodedQuery?.let { "?$it" } ?: "") +
+                                (targetUri.encodedFragment?.let { "#$it" } ?: "")
                             openWebLocation(adaptLandingUrl(resolvedTarget))
                         } else {
                             dismissSplashOverlay()
@@ -2315,6 +2485,8 @@ class MainActivity : AppCompatActivity() {
             editor.putBoolean(KEY_MAC_RESUME_PROOF, ping.optInt("resumeProofVersion") == 1)
             editor.putString(KEY_SERVER_URL, landingUrl)
             editor.apply()
+            syncPendingScansToMac(baseUrl)
+            scheduleDropPoll(500L)
             if (!syncSummary.optBoolean("ok")) {
                 onResult(false, syncSummary.optString("error", "已配对，但离线回传失败"), baseUrl)
                 return@execute
@@ -2620,15 +2792,15 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dpToPx(4), 0, dpToPx(4))
             }
 
-            val discoveredSnapshot: List<Pair<String, String>> = synchronized(discoveredLanHosts) {
-                discoveredLanHosts.entries.map { it.key to it.value }
+            val discoveredSnapshot: List<DiscoveredMac> = synchronized(discoveredLanHosts) {
+                discoveredLanHosts.values.sortedBy { it.latencyMs }
             }
 
             container.addView(header)
             container.addView(sub)
 
             val savedMacBase = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
-                .ifBlank { discoveredSnapshot.firstOrNull()?.second.orEmpty() }
+                .ifBlank { discoveredSnapshot.firstOrNull()?.url.orEmpty() }
             val macUrlInput = makeInput(
                 savedMacBase,
                 "例如 192.168.1.10 或 172.20.10.2（自动补 :45820）",
@@ -2642,9 +2814,11 @@ class MainActivity : AppCompatActivity() {
 
             if (discoveredSnapshot.isNotEmpty()) {
                 container.addView(makeLabel("已验证在线的 Mac 本地服务器（点击直接连接）"))
-                for ((serviceName, hostUrl) in discoveredSnapshot) {
+                for (mac in discoveredSnapshot) {
+                    val serviceName = mac.name
+                    val hostUrl = mac.url
                     container.addView(
-                        makeActionButton("⚡ 直连 $serviceName ($hostUrl)") {
+                        makeActionButton("⚡ 直连 $serviceName (${mac.ip} · ${mac.latencyMs}ms)") {
                             macUrlInput.setText(hostUrl)
                             val pinNow = macPinInput.text.toString().trim()
                             Toast.makeText(this, "正在连接 $serviceName…", Toast.LENGTH_SHORT).show()
@@ -2717,10 +2891,10 @@ class MainActivity : AppCompatActivity() {
             container.addView(makeActionButton("🔍 重新扫描局域网与个人热点 Mac") {
                 Toast.makeText(this, "正在探测 Wi-Fi / 热点中的 Mac…", Toast.LENGTH_SHORT).show()
                 probeHotspotLanHosts {
-                    val found = synchronized(discoveredLanHosts) { discoveredLanHosts.entries.firstOrNull() }
+                    val found = synchronized(discoveredLanHosts) { discoveredLanHosts.values.minByOrNull { it.latencyMs } }
                     if (found != null) {
-                        macUrlInput.setText(found.value)
-                        Toast.makeText(this, "已找到可用 Mac：${found.key} (${found.value})", Toast.LENGTH_SHORT).show()
+                        macUrlInput.setText(found.url)
+                        Toast.makeText(this, "已找到可用 Mac：${found.name} (${found.ip} · ${found.latencyMs}ms)", Toast.LENGTH_SHORT).show()
                     } else {
                         Toast.makeText(this, "未自动发现 Mac，请直接输入 Mac 显示的 IP", Toast.LENGTH_LONG).show()
                     }
@@ -2880,15 +3054,512 @@ class MainActivity : AppCompatActivity() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val focusChannel = NotificationChannel(
                 CHANNEL_ID,
                 "JackYun 专注与提醒",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "番茄专注、复习提醒与系统通知"
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+            val dropChannel = NotificationChannel(
+                DROP_CHANNEL_ID,
+                "JackYun 隔空投送",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "收到来自 Mac 的文件、照片与剪贴板投送通知"
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(focusChannel)
+            nm.createNotificationChannel(dropChannel)
+        }
+    }
+
+    private fun connectByQrUrl(rawInput: String) {
+        val raw = rawInput.trim()
+        if (raw.isEmpty()) {
+            notifyQrJoinResult(false, "二维码内容为空", "", "")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                var targetJoinUrl = ""
+                var baseUrl = ""
+                var pin = ""
+                val uri = Uri.parse(raw)
+                when {
+                    uri.scheme == "jackyun" && uri.host == "join" -> {
+                        val embedded = uri.getQueryParameter("url").orEmpty().trim()
+                        if (embedded.isNotEmpty()) {
+                            targetJoinUrl = embedded
+                            baseUrl = normalizeLanHostBaseUrl(embedded)
+                        } else {
+                            val host = (uri.getQueryParameter("host") ?: uri.getQueryParameter("ip")).orEmpty().trim()
+                            val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 45820
+                            val scheme = if (uri.getQueryParameter("scheme") == "https") "https" else "http"
+                            val token = uri.getQueryParameter("token").orEmpty().trim()
+                            pin = uri.getQueryParameter("pin").orEmpty().trim()
+                            baseUrl = normalizeLanHostBaseUrl("$scheme://$host:$port")
+                            if (baseUrl.isNotEmpty() && token.isNotEmpty()) {
+                                targetJoinUrl = "$baseUrl/__lan_join?token=${URLEncoder.encode(token, "UTF-8")}"
+                            }
+                        }
+                    }
+                    isValidHttpUrl(raw) -> {
+                        baseUrl = normalizeLanHostBaseUrl(raw)
+                        if (uri.path == "/__lan_join" && !uri.getQueryParameter("token").isNullOrBlank()) {
+                            targetJoinUrl = raw
+                        } else {
+                            pin = uri.getQueryParameter("pin").orEmpty().trim()
+                        }
+                    }
+                }
+
+                if (baseUrl.isEmpty()) {
+                    notifyQrJoinResult(false, "未识别到有效的 JackYun Mac 局域网二维码", "", "")
+                    return@execute
+                }
+
+                if (targetJoinUrl.isNotEmpty()) {
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(targetJoinUrl).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            instanceFollowRedirects = false
+                            connectTimeout = 5000
+                            readTimeout = 5000
+                            useCaches = false
+                            setRequestProperty("User-Agent", "JackYunAndroid/${BuildConfig.VERSION_NAME}")
+                        }
+                        val code = conn.responseCode
+                        if (code !in listOf(200, 302, 303)) {
+                            notifyQrJoinResult(false, "二维码已过期或无效（HTTP $code），请刷新 Mac 端二维码重试", baseUrl, "")
+                            return@execute
+                        }
+                        val cookieMgr = CookieManager.getInstance()
+                        cookieMgr.setAcceptCookie(true)
+                        val setCookies = conn.headerFields.entries
+                            .firstOrNull { it.key?.equals("Set-Cookie", ignoreCase = true) == true }?.value ?: emptyList()
+                        for (c in setCookies) cookieMgr.setCookie(baseUrl, c)
+                        cookieMgr.flush()
+                    } finally {
+                        conn?.disconnect()
+                    }
+                    val ping = probeLanPing(baseUrl, 1500)
+                    val landingUrl = adaptLandingUrl("$baseUrl/m")
+                    val syncSummary = syncOfflinePackWithMac(baseUrl)
+                    prefs.edit()
+                        .putString(KEY_MAC_LAN_URL, baseUrl)
+                        .remove(KEY_MAC_LAN_PIN)
+                        .putBoolean(KEY_MAC_RESUME_PROOF, ping?.optInt("resumeProofVersion") == 1)
+                        .putString(KEY_SERVER_URL, landingUrl)
+                        .apply()
+                    syncPendingScansToMac(baseUrl)
+                    scheduleDropPoll(500L)
+                    val hostName = ping?.optString("hostName").orEmpty().ifBlank { Uri.parse(baseUrl).host ?: "Mac" }
+                    val msg = if (syncSummary.optBoolean("ok")) "✅ 扫码直连 $hostName 成功并已同步离线数据"
+                    else "✅ 已扫码连接 $hostName"
+                    notifyQrJoinResult(true, msg, baseUrl, landingUrl)
+                } else {
+                    authenticateAndConnectMacLan(baseUrl, pin) { ok, msg, landingUrl ->
+                        notifyQrJoinResult(ok, msg, baseUrl, landingUrl)
+                    }
+                }
+            } catch (e: Exception) {
+                notifyQrJoinResult(false, "扫码连接失败：${e.message ?: "请检查网络"}", "", "")
+            }
+        }
+    }
+
+    private fun notifyQrJoinResult(ok: Boolean, message: String, baseUrl: String, landingUrl: String) {
+        val payload = JSONObject()
+            .put("ok", ok)
+            .put("message", message)
+            .put("baseUrl", baseUrl)
+            .put("landingUrl", landingUrl)
+            .toString()
+        runOnUiThread {
+            performHaptic(if (ok) "success" else "error")
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            if (!isDestroyed && ::webView.isInitialized && offlineWebViewMode) {
+                webView.evaluateJavascript(
+                    "window.__JACKYUN_QR_JOIN_DONE__ && window.__JACKYUN_QR_JOIN_DONE__(JSON.parse(${JSONObject.quote(payload)}));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun syncPendingScansToMac(macBase: String) {
+        if (macBase.isEmpty() || !pendingScanSyncInFlight.compareAndSet(false, true)) return
+        ioExecutor.execute {
+            try {
+                val queueFile = File(filesDir, "pending_mac_scans.json")
+                if (!queueFile.exists()) return@execute
+                val arr = JSONArray(queueFile.readText(Charsets.UTF_8))
+                if (arr.length() == 0) return@execute
+                val cookie = CookieManager.getInstance().getCookie(macBase).orEmpty()
+                if (!cookie.contains("jackyun_lan_session=")) return@execute
+                val scanDir = File(filesDir, "pending_scans")
+                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                val remaining = JSONArray()
+                var syncedCount = 0
+
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val title = item.optString("title", "Android 离线扫描")
+                    val files = item.optJSONArray("files") ?: JSONArray()
+                    val pagesJson = JSONArray()
+                    val rawPages = mutableListOf<File>()
+                    for (j in 0 until files.length()) {
+                        val f = File(scanDir, files.optString(j))
+                        if (f.isFile) {
+                            rawPages.add(f)
+                            val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
+                            pagesJson.put(JSONObject().put("dataUrl", "data:image/jpeg;base64,$b64"))
+                        }
+                    }
+                    if (rawPages.isEmpty()) continue
+                    var ok = false
+                    var code = 0
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val body = JSONObject().put("title", title).put("pages", pagesJson).put("deviceName", deviceName)
+                            .toString().toByteArray(Charsets.UTF_8)
+                        conn = (URL("$macBase/__lan/scan/upload").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                            connectTimeout = 6000; readTimeout = 25000
+                            setRequestProperty("Cookie", cookie)
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        }
+                        conn.outputStream.use { it.write(body) }
+                        code = conn.responseCode
+                        ok = code in 200..299
+                    } finally { conn?.disconnect() }
+
+                    if (!ok && code == 404) {
+                        var fbOk = true
+                        rawPages.forEachIndexed { idx, f ->
+                            var fc: HttpURLConnection? = null
+                            try {
+                                fc = (URL("$macBase/__lan_upload").openConnection() as HttpURLConnection).apply {
+                                    requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                                    connectTimeout = 6000; readTimeout = 20000
+                                    setRequestProperty("Cookie", cookie)
+                                    setRequestProperty("X-File-Name", URLEncoder.encode("Scan-Offline-${idx + 1}-${f.name}", "UTF-8").replace("+", "%20"))
+                                    setRequestProperty("Content-Type", "image/jpeg")
+                                }
+                                fc.outputStream.use { it.write(f.readBytes()) }
+                                if (fc.responseCode !in 200..299) fbOk = false
+                            } finally { fc?.disconnect() }
+                        }
+                        ok = fbOk
+                    }
+
+                    if (ok) {
+                        syncedCount++
+                        rawPages.forEach { it.delete() }
+                    } else {
+                        remaining.put(item)
+                    }
+                }
+                queueFile.writeText(remaining.toString(), Charsets.UTF_8)
+                if (syncedCount > 0) {
+                    runOnUiThread {
+                        performHaptic("success")
+                        Toast.makeText(this, "✅ 已自动将 $syncedCount 份离线扫描同步到 Mac", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                pendingScanSyncInFlight.set(false)
+            }
+        }
+    }
+
+    private fun scheduleDropPoll(delayMs: Long) {
+        connectionHandler.post {
+            if (!foregroundActive || isDestroyed) return@post
+            connectionHandler.removeCallbacks(dropPollTick)
+            connectionHandler.postDelayed(dropPollTick, delayMs)
+        }
+    }
+
+    private fun pollMacDropInbox() {
+        if (!foregroundActive || isDestroyed || !dropPollInFlight.compareAndSet(false, true)) return
+        val macBase = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+        val cookie = if (macBase.isNotEmpty()) pairedSessionCookie(macBase) else ""
+        if (macBase.isEmpty() || cookie.isEmpty()) {
+            dropPollInFlight.set(false)
+            scheduleDropPoll(5000L)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val newItems = mutableListOf<JSONObject>()
+                var conn: HttpURLConnection? = null
+                var status = 0
+                try {
+                    conn = (URL("$macBase/__lan/drop/inbox").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"; instanceFollowRedirects = false
+                        connectTimeout = 3000; readTimeout = 4000; useCaches = false
+                        setRequestProperty("Cookie", "jackyun_lan_session=$cookie")
+                    }
+                    status = conn.responseCode
+                    if (status in 200..299) {
+                        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                        val arr = json.optJSONArray("items") ?: JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val id = obj.optString("id")
+                            if (id.isBlank()) continue
+                            if (seenDropIds.add(id)) {
+                                if (obj.optString("kind") == "file" && obj.optString("downloadUrl").isBlank()) {
+                                    obj.put("downloadUrl", "$macBase/__lan/drop/file/${URLEncoder.encode(id, "UTF-8")}")
+                                }
+                                newItems.add(obj)
+                            }
+                        }
+                    }
+                } finally { conn?.disconnect() }
+
+                // Fallback for older Mac servers: check /__lan_relay for Mac-originated text items
+                if (status == 404) {
+                    var rc: HttpURLConnection? = null
+                    try {
+                        rc = (URL("$macBase/__lan_relay").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"; instanceFollowRedirects = false
+                            connectTimeout = 3000; readTimeout = 4000; useCaches = false
+                            setRequestProperty("Cookie", "jackyun_lan_session=$cookie")
+                        }
+                        if (rc.responseCode in 200..299) {
+                            val json = JSONObject(rc.inputStream.bufferedReader().use { it.readText() })
+                            val arr = json.optJSONArray("items") ?: JSONArray()
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val id = obj.optString("id")
+                                if (id.isBlank()) continue
+                                val device = obj.optString("device").lowercase()
+                                if ((device.contains("mac") || device.contains("desktop")) && seenDropIds.add(id)) {
+                                    newItems.add(JSONObject().apply {
+                                        put("id", id)
+                                        put("kind", "text")
+                                        put("name", "来自 Mac 的文本")
+                                        put("content", obj.optString("content"))
+                                        put("fromDevice", obj.optString("device", "Mac"))
+                                        put("ts", obj.optLong("ts", System.currentTimeMillis()))
+                                    })
+                                }
+                            }
+                        }
+                    } finally { rc?.disconnect() }
+                }
+
+                for (item in newItems) {
+                    synchronized(recentDropItems) {
+                        recentDropItems.addFirst(item)
+                        while (recentDropItems.size > 20) recentDropItems.removeLast()
+                    }
+                    showMacDropNotification(item)
+                    val jsonStr = item.toString()
+                    runOnUiThread {
+                        if (!isDestroyed && ::webView.isInitialized && offlineWebViewMode) {
+                            webView.evaluateJavascript(
+                                "window.__onMacDropItem && window.__onMacDropItem(JSON.parse(${JSONObject.quote(jsonStr)}));",
+                                null
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                dropPollInFlight.set(false)
+                if (foregroundActive && !isDestroyed) scheduleDropPoll(5000L)
+            }
+        }
+    }
+
+    private fun showMacDropNotification(item: JSONObject) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val kind = item.optString("kind", "file")
+        val name = item.optString("name", if (kind == "text") "剪贴板文本" else "新文件")
+        val preview = if (kind == "text") item.optString("content").take(60) else name
+        val title = if (kind == "text") "💻 收到来自 Mac 的文本" else "💻 收到来自 Mac 的文件"
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else PendingIntent.FLAG_UPDATE_CURRENT
+        val pendingIntent = PendingIntent.getActivity(this, (System.currentTimeMillis() % 10000).toInt(), openIntent, piFlags)
+        val notification = NotificationCompat.Builder(this, DROP_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(preview)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(this).notify((item.optString("id").hashCode() and 0x7fffffff), notification)
+        } catch (_: Exception) {}
+    }
+
+    private fun ackMacDropItemAsync(id: String) {
+        if (id.isBlank()) return
+        ioExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val macBase = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+                val cookie = if (macBase.isNotEmpty()) pairedSessionCookie(macBase) else ""
+                if (macBase.isEmpty() || cookie.isEmpty()) return@execute
+                val body = JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8)
+                conn = (URL("$macBase/__lan/drop/ack").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                    connectTimeout = 4000; readTimeout = 4000
+                    setRequestProperty("Cookie", "jackyun_lan_session=$cookie")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(body) }
+                conn.responseCode
+            } catch (_: Exception) {
+            } finally { conn?.disconnect() }
+        }
+    }
+
+    private fun emitDropUploadProgress(name: String, percent: Int, done: Boolean, ok: Boolean, error: String = "") {
+        val payload = JSONObject()
+            .put("name", name)
+            .put("percent", percent)
+            .put("done", done)
+            .put("ok", ok)
+            .put("error", error)
+            .toString()
+        runOnUiThread {
+            if (!isDestroyed && ::webView.isInitialized && offlineWebViewMode) {
+                webView.evaluateJavascript(
+                    "window.__onDropUploadProgress && window.__onDropUploadProgress(JSON.parse(${JSONObject.quote(payload)}));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun uploadUriToMacDrop(uri: Uri) {
+        val fileName = resolveDisplayName(uri)
+        val mime = contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+        emitDropUploadProgress(fileName, 10, done = false, ok = true)
+        ioExecutor.execute {
+            try {
+                val macBase = findRememberedMac()
+                if (macBase.isEmpty()) throw IllegalStateException("请先连接已配对的 Mac")
+                val cookie = pairedSessionCookie(macBase)
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取所选文件")
+                if (bytes.isEmpty()) throw IllegalStateException("文件内容为空")
+                emitDropUploadProgress(fileName, 35, done = false, ok = true)
+
+                fun postTo(path: String): Int {
+                    var c: HttpURLConnection? = null
+                    return try {
+                        c = (URL("$macBase$path").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                            connectTimeout = 8000; readTimeout = 30000
+                            setRequestProperty("Cookie", "jackyun_lan_session=$cookie")
+                            setRequestProperty("X-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
+                            setRequestProperty("Content-Type", mime)
+                            setRequestProperty("X-Device-Name", URLEncoder.encode("${Build.MANUFACTURER} ${Build.MODEL}".trim(), "UTF-8").replace("+", "%20"))
+                        }
+                        c.outputStream.use { out ->
+                            val chunkSize = 32768
+                            var offset = 0
+                            while (offset < bytes.size) {
+                                val len = minOf(chunkSize, bytes.size - offset)
+                                out.write(bytes, offset, len)
+                                offset += len
+                                val pct = 35 + ((offset.toLong() * 60L) / bytes.size.coerceAtLeast(1)).toInt()
+                                emitDropUploadProgress(fileName, pct.coerceAtMost(95), done = false, ok = true)
+                            }
+                        }
+                        c.responseCode
+                    } finally { c?.disconnect() }
+                }
+
+                var code = postTo("/__lan/drop/upload")
+                if (code == 404) code = postTo("/__lan_upload")
+                if (code !in 200..299) throw IllegalStateException("Mac 返回 HTTP $code")
+                emitDropUploadProgress(fileName, 100, done = true, ok = true)
+                runOnUiThread {
+                    performHaptic("success")
+                    Toast.makeText(this, "✅ 已投送到 Mac：$fileName", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: "发送失败"
+                emitDropUploadProgress(fileName, 0, done = true, ok = false, error = msg)
+                runOnUiThread {
+                    performHaptic("error")
+                    Toast.makeText(this, "投送失败：$msg", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun dropClipboardTextToMac(rawText: String) {
+        val text = rawText.trim().ifBlank {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            } catch (_: Exception) { "" }
+        }
+        if (text.isEmpty()) {
+            runOnUiThread { Toast.makeText(this, "剪贴板为空，请先复制文本或直接输入", Toast.LENGTH_SHORT).show() }
+            return
+        }
+        emitDropUploadProgress("剪贴板文本", 30, done = false, ok = true)
+        ioExecutor.execute {
+            try {
+                val macBase = findRememberedMac()
+                if (macBase.isEmpty()) throw IllegalStateException("请先连接已配对的 Mac")
+                val cookie = pairedSessionCookie(macBase)
+                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                val payload = JSONObject()
+                    .put("kind", "text")
+                    .put("content", text)
+                    .put("deviceName", deviceName)
+                    .toString().toByteArray(Charsets.UTF_8)
+
+                fun postJson(path: String): Int {
+                    var c: HttpURLConnection? = null
+                    return try {
+                        c = (URL("$macBase$path").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"; instanceFollowRedirects = false; doOutput = true
+                            connectTimeout = 6000; readTimeout = 10000
+                            setRequestProperty("Cookie", "jackyun_lan_session=$cookie")
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        }
+                        c.outputStream.use { it.write(payload) }
+                        c.responseCode
+                    } finally { c?.disconnect() }
+                }
+
+                var code = postJson("/__lan/drop/upload")
+                if (code == 404) code = postJson("/__lan_relay")
+                if (code !in 200..299) throw IllegalStateException("Mac 返回 HTTP $code")
+                emitDropUploadProgress("剪贴板文本", 100, done = true, ok = true)
+                runOnUiThread {
+                    performHaptic("success")
+                    Toast.makeText(this, "✅ 已投送剪贴板到 Mac", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: "投送失败"
+                emitDropUploadProgress("剪贴板文本", 0, done = true, ok = false, error = msg)
+                runOnUiThread { Toast.makeText(this, "剪贴板投送失败：$msg", Toast.LENGTH_LONG).show() }
+            }
         }
     }
 
@@ -3172,12 +3843,104 @@ class MainActivity : AppCompatActivity() {
         fun startAiVoiceInput() { if (!offlineOnly) beginVoiceInput() }
 
         @JavascriptInterface
-        fun getDiscoveredMacHosts(): String {
-            val arr = JSONArray()
-            synchronized(discoveredLanHosts) {
-                for ((name, url) in discoveredLanHosts) {
-                    arr.put(JSONObject().put("name", name).put("url", url))
+        fun getDiscoveredMacHosts(): String = discoveredMacsJsonArray().toString()
+
+        @JavascriptInterface
+        fun refreshDiscoveredMacs() {
+            if (!offlineOnly) return
+            runOnUiThread {
+                stopLanHostDiscovery()
+                startLanHostDiscovery()
+                probeHotspotLanHosts { pushDiscoveredMacsToWeb() }
+            }
+        }
+
+        @JavascriptInterface
+        fun connectByQrUrl(rawUrl: String) {
+            if (!offlineOnly) return
+            this@MainActivity.connectByQrUrl(rawUrl)
+        }
+
+        @JavascriptInterface
+        fun openMacNativeScanner() {
+            if (!offlineOnly) return
+            ioExecutor.execute {
+                val macBase = findRememberedMac().ifBlank {
+                    normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
                 }
+                runOnUiThread {
+                    if (macBase.isNotEmpty() && pairedSessionCookie(macBase).isNotEmpty()) {
+                        openWebLocation("$macBase/m#scan")
+                    } else {
+                        Toast.makeText(this@MainActivity, "请先连接 Mac 后再打开 Mac 原版随手拍", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getPendingScanCount(): Int {
+            if (!offlineOnly) return 0
+            return try {
+                val f = File(filesDir, "pending_mac_scans.json")
+                if (!f.exists()) 0 else JSONArray(f.readText(Charsets.UTF_8)).length()
+            } catch (_: Exception) { 0 }
+        }
+
+        @JavascriptInterface
+        fun pickAndDropFileToMac() {
+            if (!offlineOnly) return
+            runOnUiThread {
+                if (!isDestroyed) dropFilePicker.launch(arrayOf("*/*"))
+            }
+        }
+
+        @JavascriptInterface
+        fun dropClipboardToMac(text: String) {
+            if (!offlineOnly) return
+            runOnUiThread { dropClipboardTextToMac(text) }
+        }
+
+        @JavascriptInterface
+        fun ackMacDropItem(id: String) {
+            if (!offlineOnly) return
+            ackMacDropItemAsync(id)
+        }
+
+        @JavascriptInterface
+        fun downloadMacDropItem(id: String, name: String, url: String) {
+            if (!offlineOnly) return
+            val macBase = normalizeLanHostBaseUrl(prefs.getString(KEY_MAC_LAN_URL, "").orEmpty())
+            val resolvedUrl = when {
+                isValidHttpUrl(url) -> url
+                macBase.isNotEmpty() && url.startsWith("/") -> "$macBase$url"
+                macBase.isNotEmpty() && id.isNotBlank() -> "$macBase/__lan/drop/file/${URLEncoder.encode(id, "UTF-8")}"
+                else -> ""
+            }
+            if (resolvedUrl.isNotEmpty()) {
+                runOnUiThread {
+                    enqueueDownload(resolvedUrl, name.ifBlank { "mac-drop-file" }, "application/octet-stream")
+                }
+                ackMacDropItemAsync(id)
+            }
+        }
+
+        @JavascriptInterface
+        fun copyTextToClipboard(text: String) {
+            runOnUiThread {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("JackYun Drop", text))
+                performHaptic("success")
+                Toast.makeText(this@MainActivity, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun getRecentDropItems(): String {
+            if (!offlineOnly) return "[]"
+            val arr = JSONArray()
+            synchronized(recentDropItems) {
+                for (item in recentDropItems) arr.put(item)
             }
             return arr.toString()
         }

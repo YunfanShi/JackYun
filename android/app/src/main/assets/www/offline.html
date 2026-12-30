@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <title>JackYun 离线学习工作台</title>
   <style>
@@ -210,6 +210,94 @@
       max-width: 88vw; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
     }
     .toast.show { display: block; }
+
+    /* Commercial JackYun Drop AirDrop Banner */
+    .airdrop-banner {
+      position: fixed; top: 10px; left: 12px; right: 12px; z-index: 1200;
+      max-width: 560px; margin: 0 auto;
+      background: linear-gradient(135deg, rgba(28, 33, 56, 0.97), rgba(18, 21, 34, 0.98));
+      border: 1px solid rgba(124, 139, 255, 0.48);
+      border-radius: 18px; padding: 12px 14px;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.62);
+      backdrop-filter: blur(18px);
+      animation: jyDropIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes jyDropIn { from { opacity: 0; transform: translateY(-16px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    .airdrop-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .airdrop-icon {
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      background: rgba(124, 139, 255, 0.22); border: 1px solid rgba(124, 139, 255, 0.4);
+      display: flex; align-items: center; justify-content: center; font-size: 17px;
+    }
+    .airdrop-title { font-size: 13.5px; font-weight: 700; color: #f5f5f7; }
+    .airdrop-sub { font-size: 12px; color: #a7b4d4; margin-top: 2px; word-break: break-all; }
+
+    /* Nearby Mac Discovery Card */
+    .mac-host-card {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 12px; border-radius: 14px; margin-bottom: 8px;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(124, 139, 255, 0.26);
+    }
+    .mac-host-info { min-width: 0; flex: 1; }
+    .mac-host-name { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .mac-host-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .latency-pill {
+      font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+      background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .latency-pill.slow { background: rgba(251, 191, 36, 0.16); color: #fde68a; border-color: rgba(251, 191, 36, 0.35); }
+    .ver-pill {
+      font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+      background: rgba(124, 139, 255, 0.16); color: #c7d0ff;
+    }
+
+    /* Quick Interop Strip */
+    .quick-interop { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+    .quick-interop-btn {
+      background: linear-gradient(145deg, rgba(36, 39, 60, 0.96), rgba(24, 26, 42, 0.96));
+      border: 1px solid rgba(153, 160, 212, 0.22); border-radius: 14px;
+      padding: 10px 6px; color: var(--text); font-size: 12px; font-weight: 600;
+      display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer;
+    }
+    .quick-interop-btn:active { transform: scale(0.96); }
+    .quick-interop-btn .qi-icon { font-size: 18px; line-height: 1; }
+
+    /* Drop Progress Bar */
+    .drop-progress-track { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin: 8px 0 4px; }
+    .drop-progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #7c8bff, #34d399); transition: width 120ms linear; }
+
+    /* In-App QR Scanner Modal */
+    .qr-modal {
+      position: fixed; inset: 0; z-index: 1500;
+      background: rgba(7, 8, 13, 0.94); backdrop-filter: blur(16px);
+      display: flex; flex-direction: column; padding: 16px;
+    }
+    .qr-modal[hidden] { display: none !important; }
+    .qr-modal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .qr-viewport {
+      position: relative; width: 100%; max-width: 420px; aspect-ratio: 1 / 1;
+      margin: 0 auto 14px; border-radius: 22px; overflow: hidden;
+      background: #05060a; border: 1.5px solid rgba(124, 139, 255, 0.45);
+    }
+    .qr-viewport video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .qr-reticle {
+      position: absolute; inset: 16%; border: 2px solid rgba(160, 172, 255, 0.85);
+      border-radius: 18px; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.36); pointer-events: none;
+    }
+    .qr-scanline {
+      position: absolute; left: 17%; right: 17%; height: 2px; top: 20%;
+      background: linear-gradient(90deg, transparent, #34d399, transparent);
+      animation: jyScanMove 2.2s ease-in-out infinite; pointer-events: none;
+    }
+    @keyframes jyScanMove { 0%, 100% { top: 20%; } 50% { top: 78%; } }
+    .topbar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .qr-top-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+      padding: 6px 10px; border-radius: 999px; min-height: 44px;
+      background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.38);
+      color: #a7f3d0; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .qr-top-btn:active { transform: scale(0.96); }
   </style>
   <link rel="stylesheet" href="offline-layout.css" />
 </head>
@@ -223,11 +311,26 @@
         <div class="brand-sub" id="syncStatusSub">本地离线可用 · 连 Mac 一键同步</div>
       </div>
     </div>
-    <button class="sync-pill" onclick="switchTab('mac')">
-      <span class="badge-dot" id="outboxDot"></span>
-      <span id="outboxPillText">连接 Mac</span>
-    </button>
+    <div class="topbar-actions">
+      <button class="qr-top-btn" onclick="openQrScanner()" aria-label="扫码连接 Mac">📷 扫码</button>
+      <button class="sync-pill" onclick="switchTab('mac')">
+        <span class="badge-dot" id="outboxDot"></span>
+        <span id="outboxPillText">连接 Mac</span>
+      </button>
+    </div>
   </header>
+
+  <div id="airdropBanner" class="airdrop-banner" hidden role="alert">
+    <div class="airdrop-head">
+      <div class="airdrop-icon" id="airdropBannerIcon">💻</div>
+      <div style="flex:1;min-width:0;">
+        <div class="airdrop-title" id="airdropBannerTitle">收到来自 Mac 的投送</div>
+        <div class="airdrop-sub" id="airdropBannerBody"></div>
+      </div>
+      <button class="btn btn-sm" onclick="dismissAirdropBanner()" aria-label="关闭通知">✕</button>
+    </div>
+    <div class="row" id="airdropBannerActions"></div>
+  </div>
 
   <main class="main">
     <aside id="liveFailureNotice" class="connection-notice" hidden role="status">
@@ -252,6 +355,29 @@
           <div class="kpi-value" id="kpiExam">--</div>
           <div class="kpi-sub" id="kpiExamSub">查看倒计时</div>
         </button>
+      </div>
+
+      <div class="quick-interop">
+        <button class="quick-interop-btn" onclick="openQrScanner()">
+          <span class="qi-icon">📷</span>
+          <span>扫码连 Mac</span>
+        </button>
+        <button class="quick-interop-btn" onclick="openQuickScanner()">
+          <span class="qi-icon">📄</span>
+          <span>随手拍同步</span>
+        </button>
+        <button class="quick-interop-btn" onclick="switchTab('mac');document.getElementById('jackyunDropCard')?.scrollIntoView({behavior:'smooth'});">
+          <span class="qi-icon">⚡</span>
+          <span>隔空投送</span>
+        </button>
+      </div>
+
+      <div id="todayDiscoveredMacCard" class="card" hidden>
+        <div class="card-header">
+          <div class="card-title">📡 附近发现的 Mac</div>
+          <button class="btn btn-sm" onclick="refreshNearbyMacs()">刷新</button>
+        </div>
+        <div id="todayDiscoveredMacList"></div>
       </div>
 
       <div class="card">
@@ -322,9 +448,15 @@
         </div>
       </div>
       <div class="card">
-        <div class="card-title">文档工具</div>
-        <p class="muted">多页扫描、导入 PDF 与手写标注。</p>
-        <button class="btn" onclick="openDocumentStudio()">打开文档工作室</button>
+        <div class="card-header">
+          <div class="card-title">📄 随手拍与文档扫描（Mac 同步）</div>
+          <span class="card-meta" id="pendingScanMeta">自动同步就绪</span>
+        </div>
+        <p class="muted" style="margin:0 0 10px;">连接 Mac 后，扫描页面自动上传至 Mac；也可一键直达 Mac 原版随手拍。</p>
+        <div class="row">
+          <button class="btn btn-primary" style="flex:1;" onclick="openMacNativeScanner()">📷 打开 Mac 原版随手拍</button>
+          <button class="btn" style="flex:1;" onclick="openDocumentStudio()">本地多页扫描 & 同步</button>
+        </div>
       </div>
     </section>
 
@@ -373,13 +505,49 @@
     <section class="tab-pane" id="pane-mac">
       <div class="card">
         <div class="card-header">
-          <div class="card-title">与 Mac 同步数据 / 进入实时模式</div>
+          <div class="card-title">📡 附近发现的 Mac</div>
+          <div class="row">
+            <button class="btn btn-sm btn-primary" onclick="openQrScanner()">📷 扫码连接 Mac</button>
+            <button class="btn btn-sm" id="refreshMacScanBtn" onclick="refreshNearbyMacs()">🔄 刷新扫描</button>
+          </div>
+        </div>
+        <p class="muted" style="margin:0 0 10px;">
+          自动通过 mDNS 与局域网高速并发探测附近已开启 LAN 服务的 Mac，无需手输 IP。
+        </p>
+        <div id="discoveredHostsEl" style="margin-bottom:4px;"></div>
+      </div>
+
+      <div class="card" id="jackyunDropCard">
+        <div class="card-header">
+          <div class="card-title">⚡ 隔空投送 (JackYun Drop)</div>
+          <span class="card-meta" id="dropConnectionBadge">双向即时互通</span>
+        </div>
+        <p class="muted" style="margin:0 0 10px;">
+          向 Mac 一键投送文件、照片或剪贴板；Mac 推送到手机的文件会立即弹出原生通知与顶部横幅。
+        </p>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="btn btn-primary" style="flex:1;" onclick="pickAndDropFileToMac()">📤 发送文件 / 照片</button>
+          <button class="btn" style="flex:1;" onclick="dropClipboardToMac()">📋 投送手机剪贴板</button>
+        </div>
+        <div class="input-row">
+          <input class="input" id="dropQuickTextInput" placeholder="输入文字或链接，立即投送到 Mac…" />
+          <button class="btn" onclick="sendQuickDropText()">发送</button>
+        </div>
+        <div id="dropProgressWrap" hidden>
+          <div class="drop-progress-track"><div class="drop-progress-fill" id="dropProgressFill"></div></div>
+          <div class="card-meta" id="dropProgressText">准备投送…</div>
+        </div>
+        <div id="dropInboxList" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">手动配对 / 数据同步</div>
           <div class="card-meta">端口 45820</div>
         </div>
         <p class="muted" style="margin:0 0 12px;">
           在电脑端点击底部「LAN」按钮开启局域网模式。连上后会自动把离线复习记录与待办回传给 Mac，并拉取最新题库。
         </p>
-        <div id="discoveredHostsEl" style="margin-bottom:10px;"></div>
         <div style="margin-bottom:8px;">
           <input class="input" id="macIpInput" placeholder="Mac 局域网 IP（如 192.168.1.10 或 172.20.10.2）" />
         </div>
@@ -424,6 +592,28 @@
     <button class="tab-btn" id="tab-focus" onclick="switchTab('focus')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg></span><span>专注</span></button>
     <button class="tab-btn" id="tab-notes" onclick="switchTab('notes')"><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7"/></svg></span><span>笔记</span></button>
   </nav>
+</div>
+
+<div id="qrScannerModal" class="qr-modal" hidden role="dialog" aria-modal="true" aria-label="扫码连接 Mac">
+  <div class="qr-modal-header">
+    <div>
+      <div style="font-size:16px;font-weight:700;">📷 扫码连接 Mac</div>
+      <div class="card-meta" id="qrStatusText">将摄像头对准 Mac 端 LAN 二维码</div>
+    </div>
+    <button class="btn btn-sm" data-close onclick="closeQrScanner()">关闭</button>
+  </div>
+  <div class="qr-viewport">
+    <video id="qrVideo" autoplay playsinline muted></video>
+    <div class="qr-reticle"></div>
+    <div class="qr-scanline"></div>
+  </div>
+  <div class="card" style="max-width:420px;width:100%;margin:0 auto;">
+    <div class="card-meta" style="margin-bottom:6px;">相机不可用时，可直接粘贴 Mac 二维码链接（http://…/__lan_join?token=… 或 jackyun://join?…）：</div>
+    <div class="input-row" style="margin-bottom:0;">
+      <input class="input" id="qrManualInput" placeholder="粘贴二维码链接…" />
+      <button class="btn btn-primary" onclick="submitManualQrUrl()">连接</button>
+    </div>
+  </div>
 </div>
 
 <div class="toast" id="toastEl" role="status"></div>
@@ -554,10 +744,10 @@
     });
     document.querySelector('.main').scrollTop = 0;
     activeTab = name;
-    if (name === 'mac') { renderDiscoveredHosts(); renderSyncConflicts(); renderConnectionDiagnostics(); renderPendingOperations(); }
+    if (name === 'mac') { renderDiscoveredHosts(); renderDropInbox(); renderSyncConflicts(); renderConnectionDiagnostics(); renderPendingOperations(); }
     if (name === 'cue') renderCueView();
     if (name === 'schedule') renderScheduleView();
-    if (name === 'notes') renderNotesList();
+    if (name === 'notes') { renderNotesList(); updatePendingScanBadge(); }
   }
 
   function renderToday() {
@@ -917,6 +1107,23 @@
     if (bridge?.openDocumentStudio) bridge.openDocumentStudio();
     else showToast('此功能需要新版 Android 客户端');
   }
+  function openMacNativeScanner() {
+    if (bridge?.openMacNativeScanner) bridge.openMacNativeScanner();
+    else showToast('请先连接 Mac 后使用 Mac 原版随手拍');
+  }
+  function openQuickScanner() {
+    let connected = false;
+    try { connected = JSON.parse(bridge?.getConnectionDiagnostics?.() || '{}').state === 'connected'; } catch (_) {}
+    if (connected && bridge?.openMacNativeScanner) bridge.openMacNativeScanner();
+    else openDocumentStudio();
+  }
+  function updatePendingScanBadge() {
+    const el = document.getElementById('pendingScanMeta');
+    if (!el) return;
+    let count = 0;
+    try { count = Number(bridge?.getPendingScanCount?.() || 0); } catch (_) {}
+    el.textContent = count > 0 ? `${count} 份扫描待自动同步` : '连接 Mac 自动同步';
+  }
 
   function renderScheduleView() {
     const exams = [...(pack.exams || [])].sort((a,b) => String(a.examDate || a.date).localeCompare(String(b.examDate || b.date)));
@@ -1080,30 +1287,318 @@
       renderSyncConflicts();
     } catch (_) { showToast('清除失败'); }
   }
-  function renderDiscoveredHosts() {
+  let discoveredMacList = [];
+
+  function buildMacHostCardsHtml(hosts) {
+    return hosts.map(h => {
+      const ms = Number(h.latencyMs || 0);
+      const latencyClass = ms > 120 ? 'latency-pill slow' : 'latency-pill';
+      const verBadge = h.version ? `<span class="ver-pill">v${escapeHtml(h.version)}</span>` : '';
+      const latencyBadge = ms > 0 ? `<span class="${latencyClass}">${ms} ms</span>` : '';
+      const ipText = escapeHtml(h.ip || h.url);
+      const btnLabel = h.paired ? '⚡ 立即连接' : '立即连接';
+      return `
+        <div class="mac-host-card">
+          <div class="mac-host-info">
+            <div class="mac-host-name">
+              <span>💻 ${escapeHtml(h.name || 'Mac 主机')}</span>
+              ${verBadge}
+              ${latencyBadge}
+            </div>
+            <div class="mac-host-meta">
+              <span>${ipText}</span>
+              ${h.paired ? '<span style="color:#6ee7b7;">已配对</span>' : '<span>需配对码/扫码</span>'}
+            </div>
+          </div>
+          <button class="btn btn-sm btn-primary" data-quick-connect="${escapeHtml(h.url)}" data-paired="${h.paired ? '1' : '0'}">${btnLabel}</button>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderDiscoveredHosts(incomingList) {
     const el = document.getElementById('discoveredHostsEl');
+    const todayCard = document.getElementById('todayDiscoveredMacCard');
+    const todayList = document.getElementById('todayDiscoveredMacList');
     try {
-      const raw = bridge && bridge.getDiscoveredMacHosts ? bridge.getDiscoveredMacHosts() : '[]';
-      const hosts = JSON.parse(raw || '[]');
-      if (!hosts.length) {
-        el.innerHTML = '<div class="muted">暂未自动发现局域网 Mac，可直接输入下方 Mac IP（支持家庭 Wi-Fi 与手机个人热点）。</div>';
+      let hosts = Array.isArray(incomingList) ? incomingList : null;
+      if (!hosts) {
+        const raw = bridge && bridge.getDiscoveredMacHosts ? bridge.getDiscoveredMacHosts() : '[]';
+        hosts = JSON.parse(raw || '[]');
+      }
+      discoveredMacList = Array.isArray(hosts) ? hosts : [];
+      if (!discoveredMacList.length) {
+        if (el) el.innerHTML = '<div class="muted">正在扫描附近 Wi-Fi / 热点中的 Mac… 如未显示，可点击上方「扫码连接 Mac」或手动输入 IP。</div>';
+        if (todayCard) todayCard.hidden = true;
         return;
       }
-      el.innerHTML = hosts.map(h => `
-        <button class="btn btn-block" style="margin-bottom:6px;justify-content:space-between;" data-host="${escapeHtml(h.url)}">
-          <span>⚡ ${escapeHtml(h.name)}</span>
-          <span class="card-meta">${escapeHtml(h.url)}</span>
-        </button>
-      `).join('');
+      const html = buildMacHostCardsHtml(discoveredMacList);
+      if (el) el.innerHTML = html;
+      if (todayList) todayList.innerHTML = html;
+      if (todayCard) todayCard.hidden = false;
     } catch (_) {
-      el.innerHTML = '';
+      if (el) el.innerHTML = '';
+    }
+  }
+
+  window.__onDiscoveredMacs = function(list) {
+    renderDiscoveredHosts(Array.isArray(list) ? list : []);
+    const btn = document.getElementById('refreshMacScanBtn');
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 刷新扫描'; }
+  };
+
+  function refreshNearbyMacs() {
+    haptic('light');
+    const btn = document.getElementById('refreshMacScanBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+    showToast('正在并发扫描附近 Mac LAN 服务…');
+    if (bridge && bridge.refreshDiscoveredMacs) {
+      bridge.refreshDiscoveredMacs();
+      setTimeout(() => {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 刷新扫描'; }
+        renderDiscoveredHosts();
+      }, 3200);
+    } else {
+      if (btn) { btn.disabled = false; btn.textContent = '🔄 刷新扫描'; }
+    }
+  }
+
+  function quickConnectMac(url, isPaired) {
+    haptic('light');
+    document.getElementById('macIpInput').value = url;
+    if (isPaired) {
+      document.getElementById('macPinInput').value = '';
+      switchTab('mac');
+      syncWithMac(true);
+    } else {
+      switchTab('mac');
+      const pinEl = document.getElementById('macPinInput');
+      pinEl.value = '';
+      pinEl.focus();
+      showToast('已选中 ' + url + '，请输入 6 位配对码或点击「扫码连接 Mac」');
     }
   }
 
   function fillHost(url) {
-    document.getElementById('macIpInput').value = url;
-    document.getElementById('macPinInput').value = '';
-    showToast('已选择 ' + url + '，首次连接需配对码');
+    quickConnectMac(url, false);
+  }
+
+  /* ===== Pillar 2: Real In-App QR Code Scanner ===== */
+  let qrStream = null;
+  let qrScanTimer = null;
+  let qrHandled = false;
+
+  async function openQrScanner() {
+    haptic('light');
+    const modal = document.getElementById('qrScannerModal');
+    const video = document.getElementById('qrVideo');
+    const status = document.getElementById('qrStatusText');
+    document.getElementById('qrManualInput').value = '';
+    modal.hidden = false;
+    qrHandled = false;
+    status.textContent = '正在启动摄像头…';
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      status.textContent = '当前环境不支持实时相机预览，请在下方粘贴二维码链接';
+      return;
+    }
+    try {
+      qrStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      video.srcObject = qrStream;
+      await video.play();
+      if (typeof window.BarcodeDetector === 'function') {
+        status.textContent = '请对准 Mac 端 LAN 配对二维码（自动识别）';
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        clearInterval(qrScanTimer);
+        qrScanTimer = setInterval(async () => {
+          if (qrHandled || video.readyState < 2) return;
+          try {
+            const codes = await detector.detect(video);
+            if (codes && codes.length > 0) {
+              const raw = String(codes[0].rawValue || '').trim();
+              if (raw && (raw.includes('__lan_join') || raw.startsWith('jackyun://join') || raw.includes(':45820'))) {
+                qrHandled = true;
+                haptic('success');
+                closeQrScanner();
+                handleScannedQrUrl(raw);
+              }
+            }
+          } catch (_) {}
+        }, 180);
+      } else {
+        status.textContent = '当前系统 WebView 未内置扫码解码器，请直接粘贴下方二维码链接';
+      }
+    } catch (err) {
+      status.textContent = '相机授权未开启或被占用，可在下方粘贴 Mac 二维码链接';
+    }
+  }
+
+  function closeQrScanner() {
+    clearInterval(qrScanTimer);
+    qrScanTimer = null;
+    const video = document.getElementById('qrVideo');
+    if (video) video.srcObject = null;
+    if (qrStream) {
+      try { qrStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      qrStream = null;
+    }
+    document.getElementById('qrScannerModal').hidden = true;
+  }
+
+  function submitManualQrUrl() {
+    const val = document.getElementById('qrManualInput').value.trim();
+    if (!val) { showToast('请先粘贴二维码链接'); return; }
+    closeQrScanner();
+    handleScannedQrUrl(val);
+  }
+
+  function handleScannedQrUrl(rawUrl) {
+    showToast('已识别二维码，正在连接 Mac…');
+    if (bridge && bridge.connectByQrUrl) {
+      bridge.connectByQrUrl(rawUrl);
+    } else {
+      showToast('请在 JackYun Android App 中使用扫码连接');
+    }
+  }
+
+  window.__JACKYUN_QR_JOIN_DONE__ = function(res) {
+    if (!res) return;
+    showToast(res.message || (res.ok ? '扫码连接成功' : '扫码连接失败'));
+    if (res.ok) {
+      if (res.baseUrl) document.getElementById('macIpInput').value = res.baseUrl;
+      loadLocalData();
+      updateHeaderStats();
+      renderToday();
+      renderCueView();
+      renderScheduleView();
+      renderNotesList();
+      renderDiscoveredHosts();
+      renderConnectionDiagnostics();
+      if (res.landingUrl && bridge && bridge.enterLiveMacUrl) {
+        setTimeout(() => bridge.enterLiveMacUrl(res.landingUrl), 450);
+      }
+    }
+  };
+
+  /* ===== Pillar 4: AirDrop-Style JackYun Drop ===== */
+  let activeAirdropItem = null;
+  let recentDropList = [];
+
+  function pickAndDropFileToMac() {
+    haptic('light');
+    if (bridge && bridge.pickAndDropFileToMac) bridge.pickAndDropFileToMac();
+    else showToast('请在 JackYun Android App 中使用隔空投送');
+  }
+
+  function dropClipboardToMac() {
+    haptic('light');
+    if (bridge && bridge.dropClipboardToMac) bridge.dropClipboardToMac('');
+    else showToast('请在 JackYun Android App 中使用剪贴板投送');
+  }
+
+  function sendQuickDropText() {
+    const inp = document.getElementById('dropQuickTextInput');
+    const txt = inp.value.trim();
+    if (!txt) { showToast('请输入要投送到 Mac 的内容'); return; }
+    haptic('light');
+    if (bridge && bridge.dropClipboardToMac) {
+      bridge.dropClipboardToMac(txt);
+      inp.value = '';
+    } else showToast('请在 JackYun Android App 中使用隔空投送');
+  }
+
+  window.__onDropUploadProgress = function(info) {
+    if (!info) return;
+    const wrap = document.getElementById('dropProgressWrap');
+    const fill = document.getElementById('dropProgressFill');
+    const text = document.getElementById('dropProgressText');
+    if (!wrap || !fill || !text) return;
+    wrap.hidden = false;
+    fill.style.width = Math.max(0, Math.min(100, Number(info.percent || 0))) + '%';
+    if (info.done) {
+      text.textContent = info.ok ? `✅ 已投送到 Mac：${info.name}` : `❌ 投送失败：${info.error || '请检查 Mac 连接'}`;
+      setTimeout(() => { wrap.hidden = true; }, 3200);
+    } else {
+      text.textContent = `正在投送 ${info.name} (${info.percent || 0}%)…`;
+    }
+  };
+
+  function dismissAirdropBanner() {
+    document.getElementById('airdropBanner').hidden = true;
+    if (activeAirdropItem && activeAirdropItem.id && bridge?.ackMacDropItem) {
+      bridge.ackMacDropItem(activeAirdropItem.id);
+    }
+    activeAirdropItem = null;
+  }
+
+  function renderDropInbox() {
+    const el = document.getElementById('dropInboxList');
+    if (!el) return;
+    try {
+      if (!recentDropList.length && bridge?.getRecentDropItems) {
+        recentDropList = JSON.parse(bridge.getRecentDropItems() || '[]');
+      }
+    } catch (_) {}
+    if (!recentDropList.length) {
+      el.innerHTML = '<div class="muted" style="font-size:12px;">最近收到来自 Mac 的文件或文本会显示在这里。</div>';
+      return;
+    }
+    el.innerHTML = recentDropList.slice(0, 6).map((item, idx) => {
+      const isText = item.kind === 'text';
+      const label = isText ? (item.content || '').slice(0, 48) : (item.name || '来自 Mac 的文件');
+      return `
+        <div class="task-item">
+          <div style="flex:1;min-width:0;">
+            <div class="task-title">${isText ? '📋 ' : '📄 '}${escapeHtml(label)}</div>
+            <div class="card-meta">${escapeHtml(item.fromDevice || 'Mac')}</div>
+          </div>
+          ${isText
+            ? `<button class="btn btn-sm" data-drop-copy="${idx}">复制</button>`
+            : `<button class="btn btn-sm btn-primary" data-drop-dl="${idx}">下载</button>`}
+        </div>
+      `;
+    }).join('');
+  }
+
+  window.__onMacDropItem = function(item) {
+    if (!item) return;
+    haptic('success');
+    activeAirdropItem = item;
+    recentDropList = [item, ...recentDropList.filter(x => x.id !== item.id)].slice(0, 20);
+    renderDropInbox();
+
+    const banner = document.getElementById('airdropBanner');
+    const icon = document.getElementById('airdropBannerIcon');
+    const title = document.getElementById('airdropBannerTitle');
+    const body = document.getElementById('airdropBannerBody');
+    const actions = document.getElementById('airdropBannerActions');
+    const isText = item.kind === 'text';
+    icon.textContent = isText ? '📋' : '💻';
+    title.textContent = isText ? '收到来自 Mac 的文本' : '收到来自 Mac 的文件';
+    body.textContent = isText ? String(item.content || '').slice(0, 90) : String(item.name || '未命名文件');
+    actions.innerHTML = isText
+      ? `<button class="btn btn-sm btn-primary" onclick="copyActiveAirdrop()">📋 立即复制</button><button class="btn btn-sm" onclick="dismissAirdropBanner()">知道了</button>`
+      : `<button class="btn btn-sm btn-primary" onclick="downloadActiveAirdrop()">⬇ 立即下载 / 打开</button><button class="btn btn-sm" onclick="dismissAirdropBanner()">稍后</button>`;
+    banner.hidden = false;
+  };
+
+  function copyActiveAirdrop() {
+    if (!activeAirdropItem) return;
+    const text = String(activeAirdropItem.content || '');
+    if (bridge?.copyTextToClipboard) bridge.copyTextToClipboard(text);
+    else navigator.clipboard?.writeText?.(text).catch(() => {});
+    dismissAirdropBanner();
+  }
+
+  function downloadActiveAirdrop() {
+    if (!activeAirdropItem) return;
+    if (bridge?.downloadMacDropItem) {
+      bridge.downloadMacDropItem(activeAirdropItem.id || '', activeAirdropItem.name || 'mac-file', activeAirdropItem.downloadUrl || '');
+    }
+    dismissAirdropBanner();
   }
 
   function syncWithMac(openLive) {
@@ -1206,7 +1701,27 @@
     const button = e.target.closest('[data-subject]'); if (button) selectSubject(button.dataset.subject);
   });
   document.getElementById('discoveredHostsEl').addEventListener('click', e => {
+    const qc = e.target.closest('[data-quick-connect]');
+    if (qc) { quickConnectMac(qc.dataset.quickConnect, qc.dataset.paired === '1'); return; }
     const button = e.target.closest('[data-host]'); if (button) fillHost(button.dataset.host);
+  });
+  document.getElementById('todayDiscoveredMacList').addEventListener('click', e => {
+    const qc = e.target.closest('[data-quick-connect]');
+    if (qc) quickConnectMac(qc.dataset.quickConnect, qc.dataset.paired === '1');
+  });
+  document.getElementById('dropInboxList').addEventListener('click', e => {
+    const copyBtn = e.target.closest('[data-drop-copy]');
+    if (copyBtn) {
+      const item = recentDropList[Number(copyBtn.dataset.dropCopy)];
+      if (item && bridge?.copyTextToClipboard) bridge.copyTextToClipboard(item.content || '');
+      if (item?.id && bridge?.ackMacDropItem) bridge.ackMacDropItem(item.id);
+      return;
+    }
+    const dlBtn = e.target.closest('[data-drop-dl]');
+    if (dlBtn) {
+      const item = recentDropList[Number(dlBtn.dataset.dropDl)];
+      if (item && bridge?.downloadMacDropItem) bridge.downloadMacDropItem(item.id || '', item.name || 'mac-file', item.downloadUrl || '');
+    }
   });
   document.getElementById('notesList').addEventListener('click', e => {
     const button = e.target.closest('[data-note]'); if (button) openNote(button.dataset.note);
@@ -1238,6 +1753,9 @@
   updateHeaderStats();
   renderToday();
   renderNotesList();
+  renderDiscoveredHosts();
+  renderDropInbox();
+  updatePendingScanBadge();
   const initialTab = typeof location !== 'undefined' ? location.hash.slice(1) : '';
   if (['cue','notes','schedule','focus','mac'].includes(initialTab)) switchTab(initialTab);
   else if (initialTab === 'tasks') switchTab('today');

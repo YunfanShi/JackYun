@@ -516,6 +516,44 @@ function snapshotSqliteDatabasesBeforeUpdate(dataDir, updateId) {
   }
 }
 
+function getHealthCheckCandidateUrls(channel = getActiveReleaseChannel(), primaryHealthUrl = '') {
+  const urls = [];
+  const add = (u) => {
+    if (typeof u === 'string' && u.trim() && !urls.includes(u.trim())) {
+      urls.push(u.trim());
+    }
+  };
+  const ports = [];
+  const addPort = (p) => {
+    const n = Number(p);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535 && !ports.includes(n)) {
+      ports.push(n);
+    }
+  };
+
+  if (primaryHealthUrl) {
+    add(primaryHealthUrl);
+    try {
+      const parsed = new URL(primaryHealthUrl);
+      if (parsed.port) addPort(parsed.port);
+    } catch {}
+  }
+
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0) addPort(envPort);
+
+  const basePort = Number(channel?.localPort) || 45817;
+  for (let offset = 0; offset <= 4; offset += 1) {
+    addPort(basePort + offset);
+  }
+
+  for (const p of ports) {
+    add(`http://127.0.0.1:${p}/api/health`);
+    add(`http://127.0.0.1:${p}/__desktop/v1/health`);
+  }
+  return urls;
+}
+
 async function stageAndApplyCoreAppUpdate({
   url,
   expectedSha256,
@@ -582,6 +620,7 @@ async function stageAndApplyCoreAppUpdate({
   }
 
   const channel = getActiveReleaseChannel();
+  const healthUrls = getHealthCheckCandidateUrls(channel, healthUrl);
   const dbSnapshot = snapshotSqliteDatabasesBeforeUpdate(dataDir, updateId);
   const scriptPath = join(stageRoot, 'apply-core-update.sh');
   const script = `#!/bin/bash
@@ -592,6 +631,7 @@ BACKUP_APP=${shellQuote(backupSiblingApp)}
 STAGE_ROOT=${shellQuote(stageRoot)}
 STATUS_FILE=${shellQuote(statusFile)}
 HEALTH_URL=${shellQuote(healthUrl)}
+HEALTH_URLS=(${healthUrls.map(shellQuote).join(' ')})
 EXPECTED_BUNDLE_ID=${shellQuote(channel.bundleId)}
 DATA_DIR=${shellQuote(resolve(dataDir))}
 DB_SNAPSHOT_DIR=${shellQuote(dbSnapshot.snapDir || '')}
@@ -605,6 +645,18 @@ write_status() {
   printf '{"ok":%s,"status":"%s","version":"%s","message":"%s","updatedAt":"%s"}\n' "$ok_val" "$st" "$TARGET_VERSION" "$msg" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
 }
 
+stop_target_app() {
+  pkill -TERM -f "$TARGET_APP/Contents/MacOS" 2>/dev/null || true
+  for j in $(seq 1 10); do
+    if ! pgrep -f "$TARGET_APP/Contents/MacOS" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  pkill -KILL -f "$TARGET_APP/Contents/MacOS" 2>/dev/null || true
+  sleep 0.5
+}
+
 # 1. Wait for current desktop app to exit cleanly
 if [ "$APP_PID" -gt 1 ]; then
   for i in $(seq 1 30); do
@@ -614,9 +666,13 @@ if [ "$APP_PID" -gt 1 ]; then
     if [ "$i" -eq 16 ]; then
       kill -TERM "$APP_PID" 2>/dev/null || true
     fi
+    if [ "$i" -eq 30 ]; then
+      kill -KILL "$APP_PID" 2>/dev/null || true
+    fi
     sleep 0.5
   done
 fi
+stop_target_app
 
 # 2. Atomic swap: current -> backup, staged -> target
 rm -rf "$BACKUP_APP"
@@ -630,22 +686,24 @@ if ! mv "$STAGED_APP" "$TARGET_APP"; then
   mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
   rm -rf "$STAGE_ROOT"
   write_status false "swap_failed" "原子替换新版失败，已原地保留旧版"
-  open -n "$TARGET_APP" 2>/dev/null || true
+  open -a "$TARGET_APP" 2>/dev/null || true
   exit 1
 fi
 
-# 3. Clear quarantine and launch new version
+# 3. Clear quarantine and launch new version (use open -a, never open -n, to avoid duplicate windows)
 xattr -cr "$TARGET_APP" 2>/dev/null || true
-open -n "$TARGET_APP" 2>/dev/null || true
+open -a "$TARGET_APP" 2>/dev/null || true
 
-# 4. Health check new version (must match THIS channel's bundleId; up to 25s); auto-rollback on failure
+# 4. Health check new version across primary & fallback ports (up to 45s cold start); auto-rollback on failure
 HEALTHY=0
-for i in $(seq 1 25); do
-  HEALTH_BODY="$(curl -sf --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
-  if printf '%s' "$HEALTH_BODY" | grep -q "\"bundleId\":\"$EXPECTED_BUNDLE_ID\""; then
-    HEALTHY=1
-    break
-  fi
+for i in $(seq 1 45); do
+  for probe_url in "\${HEALTH_URLS[@]}"; do
+    HEALTH_BODY="$(curl -sf --max-time 2 "$probe_url" 2>/dev/null || true)"
+    if [ -n "$HEALTH_BODY" ] && printf '%s' "$HEALTH_BODY" | grep -Eq '"bundleId"[[:space:]]*:[[:space:]]*"'"$EXPECTED_BUNDLE_ID"'"'; then
+      HEALTHY=1
+      break 2
+    fi
+  done
   sleep 1
 done
 
@@ -656,8 +714,8 @@ if [ "$HEALTHY" -eq 1 ]; then
 fi
 
 # 5. Automatic rollback to backup .app AND pre-update SQLite database snapshot
-pkill -f "$TARGET_APP/Contents/MacOS" 2>/dev/null || true
-sleep 1
+# Ensure broken new process is fully terminated before restoring & launching backup
+stop_target_app
 rm -rf "$TARGET_APP"
 mv "$BACKUP_APP" "$TARGET_APP"
 if [ -n "$DB_SNAPSHOT_DIR" ] && [ -d "$DB_SNAPSHOT_DIR" ]; then
@@ -666,7 +724,7 @@ if [ -n "$DB_SNAPSHOT_DIR" ] && [ -d "$DB_SNAPSHOT_DIR" ]; then
 fi
 rm -rf "$STAGE_ROOT"
 write_status false "rolled_back" "新版启动健康检查超时或渠道不匹配，已自动回退应用及升级前 SQLite 数据库快照"
-open -n "$TARGET_APP" 2>/dev/null || true
+open -a "$TARGET_APP" 2>/dev/null || true
 exit 0
 `;
   await writeFile(scriptPath, script, 'utf8');
@@ -682,6 +740,7 @@ exit 0
       stagedAppPath: stagedSiblingApp,
       backupAppPath: backupSiblingApp,
       scriptPath,
+      healthUrls,
       sha256: dl.sha256,
       bytes: dl.bytes,
     };
@@ -714,6 +773,7 @@ module.exports = {
   downloadAndVerifyAsset,
   inspectTarArchiveSafety,
   downloadAndInstallRemotePackage,
+  getHealthCheckCandidateUrls,
   stageAndApplyCoreAppUpdate,
   snapshotSqliteDatabasesBeforeUpdate,
 };

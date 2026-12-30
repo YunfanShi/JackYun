@@ -5,7 +5,18 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
 const { getLiveLyricsSnapshot, runPlaybackCommand } = require('./lyrics-api.cjs');
+
+function notifyLocalDropMac(message, title = 'JackYun 隔空投送') {
+  if (process.platform !== 'darwin' || process.env.NODE_ENV === 'test') return;
+  const safeMsg = String(message || '').replace(/[\r\n\t\x00-\x1f]/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim().slice(0, 200);
+  const safeTitle = String(title || '').replace(/[\r\n\t\x00-\x1f]/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim().slice(0, 80);
+  if (!safeMsg) return;
+  try {
+    execFile('/usr/bin/osascript', ['-e', `display notification "${safeMsg}" with title "${safeTitle}" sound name "Glass"`], { timeout: 4000 }, () => {});
+  } catch {}
+}
 
 const DEFAULT_LAN_PORT = 45818;
 const MAX_LAN_BODY = 512 * 1024;
@@ -660,6 +671,10 @@ function createLanSyncHub() {
       if (removed?.filePath) fs.rmSync(removed.filePath, { force: true });
     }
     pushToPeers();
+    if (record.from !== 'Mac') {
+      const sizeStr = record.size < 1024 * 1024 ? `${(record.size / 1024).toFixed(1)} KB` : `${(record.size / (1024 * 1024)).toFixed(1)} MB`;
+      notifyLocalDropMac(`收到来自 ${record.from} 的文件：${record.name} (${sizeStr})`);
+    }
     return { id: record.id, kind: record.kind, name: record.name, size: record.size, from: record.from, createdAt: record.createdAt };
   }
 
@@ -684,6 +699,9 @@ function createLanSyncHub() {
       if (removed?.filePath) fs.rmSync(removed.filePath, { force: true });
     }
     pushToPeers();
+    if (record.from !== 'Mac') {
+      notifyLocalDropMac(`收到来自 ${record.from} 的文本：${record.text.slice(0, 60)}`);
+    }
     return { id: record.id, kind: record.kind, text: record.text, from: record.from, createdAt: record.createdAt };
   }
 

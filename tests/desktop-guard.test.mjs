@@ -27,6 +27,17 @@ test('desktop server requires its session and rejects cross-origin requests', as
     assert.match(String(output), /JACKYUN_DESKTOP_READY/);
     const base = `http://127.0.0.1:${port}`;
     assert.equal((await fetch(`${base}/api/data`)).status, 403);
+    // Unauthenticated loopback health endpoints must return 200 for atomic updater probes,
+    // while still rejecting cross-origin / cross-site / bad-host requests.
+    for (const healthPath of ['/api/health', '/__desktop/v1/health']) {
+      const hRes = await fetch(`${base}${healthPath}`);
+      assert.equal(hRes.status, 200, `${healthPath} must be reachable without session cookie on loopback`);
+      const hJson = await hRes.json();
+      assert.equal(hJson.result.ok, true);
+      assert.equal(hJson.result.bundleId, 'top.jackyun.desktop');
+      assert.equal((await fetch(`${base}${healthPath}`, { headers: { origin: 'https://evil.example' } })).status, 403);
+      assert.equal((await fetch(`${base}${healthPath}`, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+    }
     assert.equal((await fetch(`${base}/__desktop_bootstrap?token=wrong`, { redirect: 'manual' })).status, 403);
     const bootstrap = await fetch(`${base}/__desktop_bootstrap?token=${secret}`, { redirect: 'manual' });
     assert.equal(bootstrap.status, 303);

@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const {
   parseSha256Sums,
   checkGitHubRelease,
+  getHealthCheckCandidateUrls,
   stageAndApplyCoreAppUpdate,
 } = require('../src/remote-updater.cjs');
 
@@ -187,7 +188,25 @@ test('stageAndApplyCoreAppUpdate verifies SHA-256, stages sibling .app, and gene
     assert.ok(scriptContent.includes('mv "$STAGED_APP" "$TARGET_APP"'), 'Must atomically swap staged app into place');
     assert.ok(scriptContent.includes('mv "$BACKUP_APP" "$TARGET_APP"'), 'Must automatically roll back on health-check failure');
     assert.ok(scriptContent.includes('xattr -cr "$TARGET_APP"'), 'Must clear quarantine attribute');
+    assert.ok(scriptContent.includes('open -a "$TARGET_APP"'), 'Must launch with open -a to avoid duplicate windows');
+    assert.ok(!scriptContent.includes('open -n '), 'Must NEVER use open -n which spawns duplicate windows');
+    assert.ok(scriptContent.includes('seq 1 45'), 'Must allow at least 45s cold-start health check window');
+    assert.ok(scriptContent.includes('HEALTH_URLS=('), 'Must probe fallback ports & both health endpoints');
+    assert.ok(scriptContent.includes('45817/api/health') && scriptContent.includes('45821/__desktop/v1/health'), 'Must include Stable fallback ports 45817..45821');
+    assert.ok(scriptContent.includes('stop_target_app'), 'Must terminate broken process cleanly before rollback');
+    assert.ok(scriptContent.includes('rm -rf "$BACKUP_APP" "$STAGE_ROOT"'), 'Must delete .bak cleanly after healthy upgrade');
+    // Verify generated bash script has valid syntax
+    execFileSync('/bin/bash', ['-n', staged.scriptPath]);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
+});
+
+test('getHealthCheckCandidateUrls includes primary & fallback ports for both /api/health and /__desktop/v1/health', () => {
+  const urls = getHealthCheckCandidateUrls({ localPort: 45817 }, 'http://127.0.0.1:45817/api/health');
+  for (const p of [45817, 45818, 45819, 45820, 45821]) {
+    assert.ok(urls.includes(`http://127.0.0.1:${p}/api/health`), `Missing /api/health for port ${p}`);
+    assert.ok(urls.includes(`http://127.0.0.1:${p}/__desktop/v1/health`), `Missing /__desktop/v1/health for port ${p}`);
+  }
+  assert.equal(new Set(urls).size, urls.length, 'Candidate URLs must be deduplicated');
 });

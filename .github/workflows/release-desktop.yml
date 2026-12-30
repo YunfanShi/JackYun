@@ -179,14 +179,31 @@ jobs:
           APP_NAME="${{ steps.track.outputs.app_name }}"
           PREFIX="${{ steps.track.outputs.artifact_prefix }}"
           mkdir -p release-assets-macos
+          rm -rf release-assets-macos/*
           npm run pack:portal
-          PORTAL_DIR=$(ls -d dist-packages/jackyun-portal-* | head -n 1)
+          PORTAL_DIR=$(ls -dt dist-packages/jackyun-portal-* | head -n 1)
           tar -czf "release-assets-macos/$(basename "$PORTAL_DIR").tar.gz" -C dist-packages "$(basename "$PORTAL_DIR")"
-          cp dist-packages/jackyun-web-*.tar.gz release-assets-macos/
+          if [ -f "dist-packages/jackyun-web-${VERSION}.tar.gz" ]; then
+            cp "dist-packages/jackyun-web-${VERSION}.tar.gz" release-assets-macos/
+          else
+            cp "$(ls -t dist-packages/jackyun-web-*.tar.gz | head -n 1)" release-assets-macos/
+          fi
           cp dist-packages/plugins-release/plugins-registry.json release-assets-macos/
           cp dist-packages/plugins-release/plugin-*.tar.gz release-assets-macos/
-          cp website/jackyun-portal/public/downloads/jackyun-companion-v*.zip release-assets-macos/
-          cp website/jackyun-portal/public/downloads/companion-release.json release-assets-macos/
+          COMPANION_MANIFEST="website/jackyun-portal/public/downloads/companion-release.json"
+          COMPANION_ZIP_NAME=$(node -e "
+            const path = require('node:path');
+            const m = require(path.resolve(process.argv[1]));
+            const raw = m.releaseZip || m.latestZip || m.previewZip || (m.version ? 'jackyun-companion-v' + m.version + '.zip' : '');
+            const base = path.basename(String(raw || ''));
+            if (!base || !/^jackyun-companion-v[0-9A-Za-z._-]+\.zip$/.test(base)) {
+              throw new Error('Invalid companion zip in companion-release.json: ' + raw);
+            }
+            console.log(base);
+          " "$COMPANION_MANIFEST")
+          echo "Packaging single current companion archive: ${COMPANION_ZIP_NAME}"
+          cp "website/jackyun-portal/public/downloads/${COMPANION_ZIP_NAME}" release-assets-macos/
+          cp "$COMPANION_MANIFEST" release-assets-macos/
           codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/${APP_NAME}"
           tar -czf "release-assets-macos/${PREFIX}-${VERSION}-${CHANNEL}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "${APP_NAME}"
           if [ "$CHANNEL" = "stable" ]; then
@@ -296,6 +313,12 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
             TRACK_LABEL="Beta"
           fi
-          gh release view "$TAG" >/dev/null 2>&1 \
-            && gh release upload "$TAG" release-assets/* --clobber \
-            || gh release create "$TAG" release-assets/* $PRERELEASE_FLAG --title "JackYun ${TAG} [${TRACK_LABEL}] (macOS · Web · Android)" --notes-file RELEASE_NOTES.md
+          node scripts/release-manager.mjs notes --tag "$TAG" --out /tmp/release-notes-current.md
+          echo "=== Extracted Release Notes for ${TAG} ==="
+          cat /tmp/release-notes-current.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file /tmp/release-notes-current.md
+          else
+            gh release create "$TAG" release-assets/* $PRERELEASE_FLAG --title "JackYun ${TAG} [${TRACK_LABEL}] (macOS · Web · Android)" --notes-file /tmp/release-notes-current.md
+          fi

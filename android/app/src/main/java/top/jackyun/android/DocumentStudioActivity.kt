@@ -2,6 +2,7 @@ package top.jackyun.android
 
 import android.Manifest
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -13,21 +14,27 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.text.InputType
+import android.webkit.CookieManager
 import android.widget.EditText
 import android.view.View
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +46,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.hypot
@@ -85,6 +99,12 @@ class DocumentStudioActivity : AppCompatActivity() {
     private lateinit var shareBtn: Button
     private lateinit var clearBtn: Button
     private lateinit var inkColors: LinearLayout
+    private lateinit var macSyncStatus: TextView
+    private lateinit var syncMacBtn: Button
+    private lateinit var macNativeScanBtn: Button
+    private lateinit var autoSyncSwitch: Switch
+    private lateinit var syncProgressBar: ProgressBar
+    private var macSyncInFlight = false
 
     private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = pendingCamera
@@ -186,6 +206,44 @@ class DocumentStudioActivity : AppCompatActivity() {
                 }.show()
         }
         root.addView(header)
+        val macCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#181B28"))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.parseColor("#2E3552"))
+            }
+        }
+        val macTopRow = bar()
+        macSyncStatus = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#C5CEFF"))
+        }
+        macTopRow.addView(macSyncStatus, LinearLayout.LayoutParams(0, -2, 1f))
+        autoSyncSwitch = Switch(this).apply {
+            text = "自动同步"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D5DCF5"))
+            isChecked = true
+        }
+        macTopRow.addView(autoSyncSwitch)
+        macCard.addView(macTopRow)
+        val macBtnRow = scrollBar(macCard)
+        syncMacBtn = addButton(macBtnRow, "📤 同步到 Mac") {
+            if (pages.isEmpty()) toast("请先拍照或导入页面")
+            else syncPagesToMac(pages.toList(), autoTriggered = false)
+        }
+        macNativeScanBtn = addButton(macBtnRow, "📷 打开 Mac 原版随手拍") {
+            openMacNativeScanner()
+        }
+        syncProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+        }
+        macCard.addView(syncProgressBar, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(4) })
+        root.addView(macCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         val importBar = scrollBar(root)
         scanBtn = addButton(importBar, "＋拍照") { requestCamera() }
         burstBtn = addButton(importBar, "连拍") {
@@ -282,6 +340,19 @@ class DocumentStudioActivity : AppCompatActivity() {
         else "第 ${selected + 1}/${pages.size} 页 · 拖动四个角，确认后透视校正"
         listOf(scanBtn, burstBtn, galleryBtn, pdfBtn).forEach { it.isEnabled = !busy && draftReadable }
         clearBtn.isEnabled = !busy
+        val macConn = getMacConnection()
+        val pendingQueued = pendingScanQueueCount()
+        if (!macSyncInFlight) {
+            macSyncStatus.text = if (macConn != null) {
+                val host = Uri.parse(macConn.first).host ?: macConn.first
+                "● Mac 已就绪 ($host)" + if (pendingQueued > 0) " · $pendingQueued 份待传" else ""
+            } else {
+                "○ 离线模式（扫描将暂存，连 Mac 后自动同步）" + if (pendingQueued > 0) " · $pendingQueued 份待传" else ""
+            }
+        }
+        syncMacBtn.isEnabled = has && !busy && !macSyncInFlight
+        macNativeScanBtn.visibility = if (macConn != null) View.VISIBLE else View.GONE
+        macNativeScanBtn.isEnabled = macConn != null && !busy
         listOf(cropBtn, inkBtn, readerBtn, deleteBtn, exportBtn, shareBtn).forEach { it.isEnabled = has && !busy }
         cropBtn.visibility = if (has && editMode && !isPdf) View.VISIBLE else View.GONE
         autoBtn.visibility = if (has && !editMode) View.VISIBLE else View.GONE
@@ -399,7 +470,10 @@ class DocumentStudioActivity : AppCompatActivity() {
                 launchCamera()
             } else {
                 burstMode = false
-                if (added.isNotEmpty()) selectPage(selected)
+                if (added.isNotEmpty()) {
+                    selectPage(selected)
+                    if (autoSyncSwitch.isChecked) syncPagesToMac(added, autoTriggered = true)
+                }
             }
         }
     }
@@ -544,6 +618,9 @@ class DocumentStudioActivity : AppCompatActivity() {
             } finally { raw.recycle() }
         }) { file ->
             page.image = file; page.strokes.clear(); persistDraft(); selectPage(selected)
+            if (autoSyncSwitch.isChecked && getMacConnection() != null) {
+                syncPagesToMac(listOf(page), autoTriggered = true)
+            }
         }
     }
     private fun move(delta: Int) {
@@ -641,6 +718,214 @@ class DocumentStudioActivity : AppCompatActivity() {
                 }
                 startActivity(Intent.createChooser(intent, "分享 PDF（也可以选择 JackYun → 发送 Mac）"))
             } else savePdf.launch(file.name)
+        }
+    }
+
+    private fun getMacConnection(): Pair<String, String>? {
+        val prefs = getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString("mac_lan_url", "").orEmpty().trim().trimEnd('/')
+        if (raw.isEmpty()) return null
+        val cookie = try { CookieManager.getInstance().getCookie(raw).orEmpty() } catch (_: Exception) { "" }
+        if (!cookie.contains("jackyun_lan_session=")) return null
+        return Pair(raw, cookie)
+    }
+
+    private fun openMacNativeScanner() {
+        val macConn = getMacConnection()
+        if (macConn == null) {
+            toast("请先在主页连接 Mac 后再打开 Mac 原版随手拍")
+            return
+        }
+        val targetUrl = "${macConn.first}/m#scan"
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse(targetUrl)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(intent)
+        finish()
+    }
+
+    private fun pendingScanQueueCount(): Int {
+        return try {
+            val f = File(filesDir, "pending_mac_scans.json")
+            if (!f.exists()) 0 else JSONArray(f.readText(Charsets.UTF_8)).length()
+        } catch (_: Exception) { 0 }
+    }
+
+    private fun flattenPageToJpegBytes(page: Page, maxEdge: Int = 1800, quality: Int = 84): ByteArray {
+        val bmp = decodeOriented(page.image, maxEdge)
+        return try {
+            val rendered = if (page.strokes.isEmpty()) bmp else {
+                val copy = bmp.copy(Bitmap.Config.ARGB_8888, true)
+                drawStrokes(Canvas(copy), RectF(0f, 0f, copy.width.toFloat(), copy.height.toFloat()), page.strokes)
+                copy
+            }
+            try {
+                ByteArrayOutputStream().use { out ->
+                    rendered.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    out.toByteArray()
+                }
+            } finally {
+                if (rendered !== bmp) rendered.recycle()
+            }
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun queueScanOffline(title: String, jpegPages: List<ByteArray>) {
+        val dir = File(filesDir, "pending_scans").apply { mkdirs() }
+        val fileNames = JSONArray()
+        jpegPages.forEachIndexed { idx, bytes ->
+            val name = "scan_${System.currentTimeMillis()}_${idx}_${UUID.randomUUID().toString().take(6)}.jpg"
+            File(dir, name).writeBytes(bytes)
+            fileNames.put(name)
+        }
+        val queueFile = File(filesDir, "pending_mac_scans.json")
+        val arr = try {
+            if (queueFile.exists()) JSONArray(queueFile.readText(Charsets.UTF_8)) else JSONArray()
+        } catch (_: Exception) { JSONArray() }
+        arr.put(JSONObject().apply {
+            put("id", UUID.randomUUID().toString())
+            put("title", title)
+            put("createdAt", System.currentTimeMillis())
+            put("files", fileNames)
+        })
+        queueFile.writeText(arr.toString(), Charsets.UTF_8)
+    }
+
+    private fun syncPagesToMac(targetPages: List<Page>, autoTriggered: Boolean) {
+        if (targetPages.isEmpty() || macSyncInFlight) return
+        val macConn = getMacConnection()
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+        val scanTitle = "Android 扫描 $stamp (${targetPages.size}页)"
+        val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
+        macSyncInFlight = true
+        syncProgressBar.visibility = View.VISIBLE
+        syncProgressBar.progress = 10
+        macSyncStatus.text = if (macConn != null) "正在准备 ${targetPages.size} 页并同步到 Mac…" else "离线模式 · 正在加入待同步队列…"
+        syncMacBtn.isEnabled = false
+
+        worker.execute {
+            try {
+                val jpegList = mutableListOf<ByteArray>()
+                val pagesJson = JSONArray()
+                targetPages.forEachIndexed { idx, page ->
+                    val bytes = flattenPageToJpegBytes(page)
+                    jpegList.add(bytes)
+                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    pagesJson.put(JSONObject().put("dataUrl", "data:image/jpeg;base64,$b64"))
+                    val pct = 15 + ((idx + 1) * 45 / targetPages.size)
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            syncProgressBar.progress = pct
+                            macSyncStatus.text = "正在编码第 ${idx + 1}/${targetPages.size} 页…"
+                        }
+                    }
+                }
+
+                if (macConn == null) {
+                    queueScanOffline(scanTitle, jpegList)
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            macSyncInFlight = false
+                            syncProgressBar.visibility = View.GONE
+                            toast("📥 已加入离线同步队列，连接 Mac 后自动上传")
+                            refresh()
+                        }
+                    }
+                    return@execute
+                }
+
+                val (macBase, cookie) = macConn
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        syncProgressBar.progress = 70
+                        macSyncStatus.text = "正在上传到 Mac ($macBase)…"
+                    }
+                }
+
+                var uploadedOk = false
+                var statusCode = 0
+                var conn: HttpURLConnection? = null
+                try {
+                    val body = JSONObject().apply {
+                        put("title", scanTitle)
+                        put("pages", pagesJson)
+                        put("deviceName", deviceName)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    conn = (URL("$macBase/__lan/scan/upload").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        instanceFollowRedirects = false
+                        doOutput = true
+                        connectTimeout = 6000
+                        readTimeout = 25000
+                        setRequestProperty("Cookie", cookie)
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    conn.outputStream.use { it.write(body) }
+                    statusCode = conn.responseCode
+                    uploadedOk = statusCode in 200..299
+                } finally {
+                    conn?.disconnect()
+                }
+
+                // Fallback for older Mac servers that only expose /__lan_upload
+                if (!uploadedOk && statusCode == 404) {
+                    var allFallbackOk = true
+                    jpegList.forEachIndexed { idx, bytes ->
+                        var fc: HttpURLConnection? = null
+                        try {
+                            val fname = "JackYun-Scan-${System.currentTimeMillis()}-p${idx + 1}.jpg"
+                            fc = (URL("$macBase/__lan_upload").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                instanceFollowRedirects = false
+                                doOutput = true
+                                connectTimeout = 6000
+                                readTimeout = 20000
+                                setRequestProperty("Cookie", cookie)
+                                setRequestProperty("X-File-Name", URLEncoder.encode(fname, "UTF-8").replace("+", "%20"))
+                                setRequestProperty("Content-Type", "image/jpeg")
+                            }
+                            fc.outputStream.use { it.write(bytes) }
+                            if (fc.responseCode !in 200..299) allFallbackOk = false
+                        } finally {
+                            fc?.disconnect()
+                        }
+                    }
+                    uploadedOk = allFallbackOk
+                }
+
+                if (!uploadedOk) {
+                    queueScanOffline(scanTitle, jpegList)
+                }
+
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        macSyncInFlight = false
+                        syncProgressBar.progress = 100
+                        syncProgressBar.visibility = View.GONE
+                        if (uploadedOk) {
+                            toast("✅ 已同步到 Mac（${targetPages.size} 页）")
+                            macSyncStatus.text = "✅ 已同步到 Mac · $stamp"
+                        } else {
+                            toast(if (autoTriggered) "Mac 暂未响应，已加入离线队列稍后自动同步" else "上传失败（HTTP $statusCode），已暂存离线队列")
+                        }
+                        refresh()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        macSyncInFlight = false
+                        syncProgressBar.visibility = View.GONE
+                        toast("同步异常：${e.message ?: "网络不可用"}")
+                        refresh()
+                    }
+                }
+            }
         }
     }
 

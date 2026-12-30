@@ -168,6 +168,75 @@ export function renderUserReleaseNotes(data) {
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractMarkdownVersionSection(markdown, targetVersions) {
+  if (typeof markdown !== 'string' || !markdown.trim()) return null;
+  const lines = markdown.split(/\r?\n/);
+  const headingRe = /^##\s+\[?v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?=\s|·|-|\(|$)/i;
+
+  for (const ver of targetVersions) {
+    const exactRe = new RegExp(`^##\\s+\\[?v${escapeRegExp(ver)}\\]?(?=\\s|·|-|\\(|$)`, 'i');
+    const startIdx = lines.findIndex((line) => exactRe.test(line.trim()));
+    if (startIdx !== -1) {
+      let endIdx = lines.length;
+      for (let i = startIdx + 1; i < lines.length; i += 1) {
+        if (headingRe.test(lines[i].trim())) {
+          endIdx = i;
+          break;
+        }
+      }
+      return `${lines.slice(startIdx, endIdx).join('\n').trim()}\n`;
+    }
+  }
+  return null;
+}
+
+function extractFirstMarkdownVersionSection(markdown) {
+  if (typeof markdown !== 'string' || !markdown.trim()) return null;
+  const lines = markdown.split(/\r?\n/);
+  const headingRe = /^##\s+\[?v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?=\s|·|-|\(|$)/i;
+  const startIdx = lines.findIndex((line) => headingRe.test(line.trim()));
+  if (startIdx === -1) return null;
+  let endIdx = lines.length;
+  for (let i = startIdx + 1; i < lines.length; i += 1) {
+    if (headingRe.test(lines[i].trim())) {
+      endIdx = i;
+      break;
+    }
+  }
+  return `${lines.slice(startIdx, endIdx).join('\n').trim()}\n`;
+}
+
+/**
+ * Extracts ONLY the single version section matching `tag` (e.g. "v0.6.7" or "0.6.7-beta.1")
+ * from RELEASE_NOTES.md, falling back to CHANGELOG.md, then the latest section in RELEASE_NOTES.md.
+ */
+export function extractReleaseNotesForTag(tag, { releaseNotesMd = '', changelogMd = '' } = {}) {
+  const rawTag = String(tag || '').trim();
+  const stripped = rawTag.replace(/^v/i, '');
+  const baseSemverMatch = stripped.match(/^(\d+\.\d+\.\d+)/);
+  const candidates = [];
+  if (stripped) candidates.push(stripped);
+  if (baseSemverMatch && baseSemverMatch[1] !== stripped) candidates.push(baseSemverMatch[1]);
+
+  if (candidates.length > 0) {
+    const fromUserNotes = extractMarkdownVersionSection(releaseNotesMd, candidates);
+    if (fromUserNotes) return fromUserNotes;
+    const fromChangelog = extractMarkdownVersionSection(changelogMd, candidates);
+    if (fromChangelog) return fromChangelog;
+  }
+
+  const latestUser = extractFirstMarkdownVersionSection(releaseNotesMd);
+  if (latestUser) return latestUser;
+  const latestDev = extractFirstMarkdownVersionSection(changelogMd);
+  if (latestDev) return latestDev;
+
+  return `## ${rawTag || 'Release'}\n\nRelease ${rawTag || 'latest'}\n`;
+}
+
 export function renderDeveloperChangelog(data) {
   const lines = [
     '# Developer Changelog · JackYun Desktop',
@@ -424,8 +493,18 @@ function parseArgs(argv) {
       continue;
     }
     const key = arg.slice(2);
-    if (key === 'commit' || key === 'tag' || key === 'breaking') {
+    if (key === 'commit' || key === 'breaking') {
       flags[key] = true;
+      continue;
+    }
+    if (key === 'tag') {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        flags.tag = next;
+        i += 1;
+      } else {
+        flags.tag = true;
+      }
       continue;
     }
     const next = argv[i + 1];
@@ -439,7 +518,7 @@ function parseArgs(argv) {
       flags[key] = next;
     }
   }
-  return { command: positional[0] || 'status', flags };
+  return { command: positional[0] || 'status', positional, flags };
 }
 
 function parseHighlightItem(raw) {
@@ -544,7 +623,7 @@ async function runRelease(flags) {
 }
 
 async function main() {
-  const { command, flags } = parseArgs(process.argv.slice(2));
+  const { command, positional, flags } = parseArgs(process.argv.slice(2));
   if (command === 'status' || command === 'check') {
     const report = await checkStatus();
     console.log(`JackYun Desktop Version Status (source: releases.json -> v${report.currentVersion}, portal base: v${report.portalBaseVersion})`);
@@ -570,7 +649,19 @@ async function main() {
     await runRelease(flags);
     return;
   }
-  throw new Error(`Unknown command "${command}". Expected: status | check | sync | release`);
+  if (command === 'notes') {
+    const tag = (typeof flags.tag === 'string' ? flags.tag : '') || positional[1] || process.env.GITHUB_REF_NAME || '';
+    const releaseNotesMd = existsSync(USER_RELEASE_NOTES_PATH) ? await readFile(USER_RELEASE_NOTES_PATH, 'utf8') : '';
+    const changelogMd = existsSync(DEV_CHANGELOG_PATH) ? await readFile(DEV_CHANGELOG_PATH, 'utf8') : '';
+    const body = extractReleaseNotesForTag(tag, { releaseNotesMd, changelogMd });
+    if (flags.out) {
+      await writeFile(resolve(flags.out), body, 'utf8');
+    } else {
+      process.stdout.write(body);
+    }
+    return;
+  }
+  throw new Error(`Unknown command "${command}". Expected: status | check | sync | release | notes`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

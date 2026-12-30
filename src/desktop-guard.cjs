@@ -1065,6 +1065,17 @@ http.Server.prototype.emit = function (event, ...args) {
     return true;
   }
 
+  // Unauthenticated loopback health check for atomic self-updater & local readiness probes.
+  // Host/Origin/Sec-Fetch-Site are already strictly validated above; returns only non-sensitive channel/version/uptime metadata.
+  if (
+    request.method === 'GET' &&
+    request.headers['x-jackyun-remote-lan'] !== '1' &&
+    (url.pathname === '/api/health' || url.pathname === '/__desktop/v1/health')
+  ) {
+    handleHealth(request, response);
+    return true;
+  }
+
   if (isWebMode && url.pathname === '/__web_login') {
     if (!webPasscode) {
       response.writeHead(303, {
@@ -1235,6 +1246,16 @@ http.Server.prototype.emit = function (event, ...args) {
       desktopSecret: secret,
       version: resolvedDesktopVersion,
     });
+  }
+  if (url.pathname.startsWith('/__desktop/v1/drop/')) {
+    const gateway = require('./lan-host-gateway.cjs').getDefaultGateway({
+      upstreamPort: port,
+      desktopSecret: secret,
+      version: resolvedDesktopVersion,
+    });
+    if (gateway.handleDesktopDropApi(request, response, url)) {
+      return true;
+    }
   }
   if (url.pathname === '/__desktop/v1/offline-pack' || url.pathname === '/__desktop/v1/offline-pack/push') {
     const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || join(homedir(), 'Library', 'Application Support', 'JackYun Desktop');

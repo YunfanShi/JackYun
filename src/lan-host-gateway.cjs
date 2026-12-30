@@ -5,7 +5,9 @@ const https = require('node:https');
 const { sessionFingerprint, sessionProofFor, readLanTlsConfig, isSameOriginMutation } = require('./lan-security.cjs');
 const crypto = require('node:crypto');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 const { generateQrSvg } = require('./qr-svg.cjs');
 const { getActiveReleaseChannel } = require('./release-channel.cjs');
 
@@ -20,6 +22,7 @@ const REMOTE_BLOCKED_PREFIXES = [
   '/__desktop/v1/packages',
   '/__desktop/v1/updates',
   '/__desktop/v1/lan-host',
+  '/__desktop/v1/drop',
   '/__desktop/v1/companion/prepare-install',
   '/__desktop_bootstrap',
 ];
@@ -236,6 +239,151 @@ function readSmallBody(request, maxBytes = 64 * 1024) {
   });
 }
 
+function readBodyBuffer(request, maxBytes = 100 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let rejected = false;
+    request.on('data', (chunk) => {
+      if (rejected) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > maxBytes) {
+        rejected = true;
+        const err = new Error('Payload too large');
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
+        request.destroy?.();
+        return;
+      }
+      chunks.push(buf);
+    });
+    request.on('end', () => {
+      if (!rejected) resolve(Buffer.concat(chunks));
+    });
+    request.on('error', (err) => {
+      if (!rejected) {
+        rejected = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+function escapeAppleScriptString(str) {
+  return String(str || '')
+    .replace(/[\r\n\t\x00-\x1f]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .trim()
+    .slice(0, 220);
+}
+
+function sendMacOsNotification({ title = 'JackYun 隔空投送', subtitle = '', message = '', sound = 'Glass' } = {}) {
+  if (process.platform !== 'darwin' || process.env.NODE_ENV === 'test') return;
+  const safeMsg = escapeAppleScriptString(message);
+  const safeTitle = escapeAppleScriptString(title);
+  const safeSub = escapeAppleScriptString(subtitle);
+  const safeSound = escapeAppleScriptString(sound);
+  if (!safeMsg) return;
+  let script = `display notification "${safeMsg}" with title "${safeTitle}"`;
+  if (safeSub) script += ` subtitle "${safeSub}"`;
+  if (safeSound) script += ` sound name "${safeSound}"`;
+  try {
+    execFile('/usr/bin/osascript', ['-e', script], { timeout: 4000 }, () => {});
+  } catch {}
+}
+
+function formatByteSize(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extensionForMime(mime) {
+  const clean = String(mime || '').toLowerCase().split(';')[0].trim();
+  const map = {
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/png': '.png',
+    'image/webp': '.webp',
+    'image/heic': '.heic',
+    'image/gif': '.gif',
+    'application/pdf': '.pdf',
+    'text/plain': '.txt',
+    'text/markdown': '.md',
+    'application/json': '.json',
+    'application/zip': '.zip',
+  };
+  return map[clean] || '.bin';
+}
+
+function parseDataUrlOrBase64(dataUrl, base64, fallbackMime = 'application/octet-stream') {
+  if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx > 5) {
+      const header = dataUrl.slice(5, commaIdx);
+      const mime = header.split(';')[0].trim() || fallbackMime;
+      const isB64 = /;base64/i.test(header);
+      const raw = dataUrl.slice(commaIdx + 1);
+      const buffer = isB64 ? Buffer.from(raw, 'base64') : Buffer.from(decodeURIComponent(raw), 'utf8');
+      return { mime, buffer };
+    }
+  }
+  if (typeof base64 === 'string' && base64.trim()) {
+    return { mime: fallbackMime, buffer: Buffer.from(base64.trim(), 'base64') };
+  }
+  return null;
+}
+
+function parseMultipartFormData(bodyBuffer, contentType) {
+  const match = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(contentType || ''));
+  if (!match) return null;
+  const boundary = match[1] || match[2];
+  const delim = Buffer.from(`--${boundary}`);
+  const fields = {};
+  const files = [];
+
+  let pos = bodyBuffer.indexOf(delim);
+  while (pos !== -1) {
+    pos += delim.length;
+    if (bodyBuffer[pos] === 45 && bodyBuffer[pos + 1] === 45) break; // --
+    if (bodyBuffer[pos] === 13 && bodyBuffer[pos + 1] === 10) pos += 2;
+    const nextPos = bodyBuffer.indexOf(delim, pos);
+    if (nextPos === -1) break;
+    let partEnd = nextPos;
+    if (partEnd >= 2 && bodyBuffer[partEnd - 2] === 13 && bodyBuffer[partEnd - 1] === 10) {
+      partEnd -= 2;
+    }
+    const headerEnd = bodyBuffer.indexOf(Buffer.from('\r\n\r\n'), pos);
+    if (headerEnd === -1 || headerEnd >= partEnd) {
+      pos = nextPos;
+      continue;
+    }
+    const headerStr = bodyBuffer.subarray(pos, headerEnd).toString('utf8');
+    const contentBuf = bodyBuffer.subarray(headerEnd + 4, partEnd);
+    const dispMatch = /content-disposition:\s*[^\r\n]*\bname="([^"]+)"(?:[^\r\n]*\bfilename="([^"]*)")?/i.exec(headerStr);
+    const ctMatch = /content-type:\s*([^\r\n]+)/i.exec(headerStr);
+    if (dispMatch) {
+      const fieldName = dispMatch[1];
+      const fileName = dispMatch[2];
+      if (fileName !== undefined && fileName !== '') {
+        files.push({
+          fieldName,
+          fileName,
+          mime: (ctMatch ? ctMatch[1].trim() : 'application/octet-stream'),
+          buffer: Buffer.from(contentBuf),
+        });
+      } else {
+        fields[fieldName] = contentBuf.toString('utf8');
+      }
+    }
+    pos = nextPos;
+  }
+  return { fields, files };
+}
+
 function createLanHostGateway({
   upstreamPort,
   desktopSecret,
@@ -243,6 +391,11 @@ function createLanHostGateway({
   hostName = os.hostname().replace(/\.local$/i, ''),
   enableBonjour = process.platform === 'darwin',
   sessionsPath,
+  dropDir: customDropDir,
+  scanDir: customScanDir,
+  dropHistoryPath: customDropHistoryPath,
+  enableNotifications = process.platform === 'darwin' && process.env.NODE_ENV !== 'test',
+  notifyHook = null,
   tlsConfig,
   listenHost = '0.0.0.0',
 } = {}) {
@@ -265,8 +418,12 @@ function createLanHostGateway({
   const recentActivities = []; // Ring buffer (max 16) of live LAN mobile/tablet actions
   const relayItems = []; // Ring buffer (max 12) for cross-device clipboard, links & Handoff
   const recentUploads = []; // Ring buffer (max 12) for streamed LAN file transfers
+  const dropHistory = []; // Persisted ring buffer (max 40) for bidirectional JackYun Drop & Scanner Sync
+  const MAX_DROP_HISTORY = 40;
+  const MAX_DROP_BYTES = 100 * 1024 * 1024; // 100 MB cap for JackYun Drop & Scanner Sync
   let lastScanRequest = null;
   const sseClients = new Map(); // response -> paired session
+  const desktopDropSseClients = new Set(); // Mac Desktop UI SSE clients (/__desktop/v1/drop/events)
   const scannerBridge = {
     active: false,
     port: 0,
@@ -275,6 +432,14 @@ function createLanHostGateway({
     pageCount: 0,
     updatedAt: 0,
   };
+
+  function notifyMac(payload) {
+    if (typeof notifyHook === 'function') {
+      try { notifyHook(payload); } catch {}
+    }
+    if (!enableNotifications) return;
+    sendMacOsNotification(payload);
+  }
 
   function broadcastSseEvent(eventName, payload) {
     const line = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -285,6 +450,112 @@ function createLanHostGateway({
         sseClients.delete(res);
       }
     }
+  }
+
+  function broadcastDesktopDropEvent(eventName, payload) {
+    const line = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of desktopDropSseClients) {
+      try {
+        res.write(line);
+      } catch {
+        desktopDropSseClients.delete(res);
+      }
+    }
+    try {
+      const topic = String(eventName || '').replace(/:/g, '.');
+      mesh.publishEvent(topic, payload, 'lan-drop');
+    } catch {}
+  }
+
+  function getDropRootDir() {
+    const dir = customDropDir || path.join(os.homedir(), 'Downloads', 'JackYun Drop');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  function getScanInboxDir() {
+    const dir = customScanDir || path.join(getDropRootDir(), 'Scans');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  function getDropHistoryFilePath() {
+    const baseDir = String(process.env.JACKYUN_DESKTOP_DATA_DIR || process.env.JACKYUN_DATA_DIR || '').trim()
+      || path.join(os.homedir(), 'Library', 'Application Support', 'top.jackyun.desktop');
+    return customDropHistoryPath || path.join(baseDir, 'lan-drop-history.json');
+  }
+
+  function saveDropHistoryToDisk() {
+    try {
+      const filePath = getDropHistoryFilePath();
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.${process.pid}.tmp`;
+      fs.writeFileSync(
+        tmpPath,
+        JSON.stringify({ version: 1, savedAt: Date.now(), items: dropHistory.slice(0, MAX_DROP_HISTORY) }),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      fs.renameSync(tmpPath, filePath);
+    } catch {}
+  }
+
+  function loadDropHistoryFromDisk() {
+    try {
+      const filePath = getDropHistoryFilePath();
+      if (!fs.existsSync(filePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (Array.isArray(parsed?.items)) {
+        for (const item of parsed.items.slice(0, MAX_DROP_HISTORY)) {
+          if (item && typeof item.id === 'string') {
+            dropHistory.push(item);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  loadDropHistoryFromDisk();
+
+  function toPublicRemoteDropItem(item) {
+    const base = {
+      id: item.id,
+      direction: item.direction,
+      kind: item.kind,
+      name: item.name,
+      mime: item.mime || 'application/octet-stream',
+      sizeBytes: Number(item.sizeBytes || 0),
+      text: item.kind === 'text' ? String(item.text || '') : '',
+      deviceName: item.deviceName || 'Device',
+      pageCount: Number(item.pageCount || 0),
+      subject: item.subject || '',
+      acked: Boolean(item.acked),
+      ackedAt: item.ackedAt || null,
+      createdAt: item.createdAt,
+    };
+    if ((item.kind === 'file' || item.kind === 'image') && item.savedPath) {
+      base.downloadUrl = `/__lan/drop/file/${encodeURIComponent(item.id)}`;
+    }
+    if (Array.isArray(item.pages) && item.pages.length > 0) {
+      base.pages = item.pages.map(({ savedPath, ...p }) => p);
+    }
+    return base;
+  }
+
+  function toDesktopDropItem(item) {
+    return {
+      ...toPublicRemoteDropItem(item),
+      savedPath: item.savedPath || '',
+      scanDir: item.scanDir || '',
+    };
+  }
+
+  function pushDropRecord(record) {
+    dropHistory.unshift(record);
+    if (dropHistory.length > MAX_DROP_HISTORY) {
+      dropHistory.length = MAX_DROP_HISTORY;
+    }
+    saveDropHistoryToDisk();
+    return record;
   }
 
   function getScannerBridgePublicState() {
@@ -506,7 +777,15 @@ function createLanHostGateway({
     try {
       const serviceName = `JackYun (${hostName})`;
       const primaryIp = getRankedLanInterfaces()[0]?.ip || '';
-      const txtRecords = [`version=${version}`, 'path=/dashboard', `scheme=${transportScheme()}`];
+      const txtRecords = [
+        'service=jackyun-lan',
+        `hostName=${hostName}`,
+        `version=${version}`,
+        `appVersion=${version}`,
+        'features=sync,scanner,airdrop,clipboard',
+        'path=/dashboard',
+        `scheme=${transportScheme()}`,
+      ];
       if (activeTls?.host) txtRecords.push(`tlsHost=${activeTls.host}`);
       if (primaryIp) txtRecords.push(`lanIp=${primaryIp}`);
       bonjourProc = spawn(
@@ -771,6 +1050,7 @@ function createLanHostGateway({
 
     // 1. Public discovery & fast latency ping for Android/iOS Hotspot & LAN probes
     if ((pathname === '/__lan_discover' || pathname === '/__lan_ping') && request.method === 'GET') {
+      const lanIp = getRankedLanInterfaces()[0]?.ip || '';
       response.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -780,13 +1060,20 @@ function createLanHostGateway({
         JSON.stringify({
           ok: true,
           ts: Date.now(),
+          service: 'jackyun-lan',
           product: 'JackYun Desktop',
           hostName,
           version,
+          appVersion: version,
           port: listenPort,
+          lanIp,
+          lanPort: listenPort,
+          features: ['sync', 'scanner', 'airdrop', 'clipboard'],
+          pairingRequired: true,
           requiresPin: true,
           resumeProofVersion: 1,
           encrypted: Boolean(activeTls),
+          scannerActive: getScannerBridgePublicState().active,
         }),
       );
       return;
@@ -996,7 +1283,7 @@ function createLanHostGateway({
         return;
       }
       const subPath = pathname.slice('/__scan'.length) || '/';
-      const qs = urlObj.search || '';
+      const qs = parsedUrl.search || '';
       const targetPath = `${subPath}${qs}`;
       const fwdHeaders = { ...request.headers };
       delete fwdHeaders['sec-fetch-site'];
@@ -1049,7 +1336,7 @@ function createLanHostGateway({
       const rest = pathname.slice('/__svc/'.length);
       const slashIdx = rest.indexOf('/');
       const serviceId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-      const subPath = (slashIdx >= 0 ? rest.slice(slashIdx) : '/') + (urlObj.search || '');
+      const subPath = (slashIdx >= 0 ? rest.slice(slashIdx) : '/') + (parsedUrl.search || '');
       mesh.proxyServiceRequest(serviceId, subPath, request, response, { isRemoteLan: true });
       return;
     }
@@ -1057,10 +1344,472 @@ function createLanHostGateway({
     // 4a-4. Unified Platform Mesh SSE Stream (/__mesh/events?topics=...&since=...)
     if (pathname === '/__mesh/events' && request.method === 'GET') {
       mesh.attachSseClient(request, response, {
-        topics: urlObj.searchParams.get('topics') || '',
-        deviceId: urlObj.searchParams.get('deviceId') || '',
-        lastEventId: urlObj.searchParams.get('since') || '',
+        topics: parsedUrl.searchParams.get('topics') || '',
+        deviceId: parsedUrl.searchParams.get('deviceId') || '',
+        lastEventId: parsedUrl.searchParams.get('since') || '',
       });
+      return;
+    }
+
+    // 4a-5. JackYun Drop (AirDrop-style Bidirectional File / Image / Clipboard Drop)
+    // Android -> Mac: POST /__lan/drop/upload (multipart, JSON/base64/dataUrl, text, or raw binary up to 100MB)
+    if (pathname === '/__lan/drop/upload' && request.method === 'POST') {
+      const contentLen = Number(request.headers['content-length'] || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_DROP_BYTES) {
+        response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: false, error: '单次投送最大支持 100 MB' }));
+        return;
+      }
+      try {
+        const ct = String(request.headers['content-type'] || '').toLowerCase();
+        const bodyBuf = await readBodyBuffer(request, MAX_DROP_BYTES);
+        const defaultDevice = summarizeUserAgent(sess.ua);
+        let deviceName = String(request.headers['x-device-name'] || defaultDevice).trim().slice(0, 64) || defaultDevice;
+        let record = null;
+
+        if (ct.includes('multipart/form-data')) {
+          const parsed = parseMultipartFormData(bodyBuf, request.headers['content-type']);
+          if (!parsed) {
+            response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(JSON.stringify({ ok: false, error: '无法解析 multipart 表单' }));
+            return;
+          }
+          if (parsed.fields.deviceName) deviceName = String(parsed.fields.deviceName).trim().slice(0, 64) || deviceName;
+          const filePart = parsed.files[0];
+          const textField = String(parsed.fields.text || parsed.fields.content || '').trim();
+          if (filePart && filePart.buffer.length > 0) {
+            const safeName = sanitizeUploadName(filePart.fileName);
+            const dropRoot = getDropRootDir();
+            const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+            const savedPath = path.join(dropRoot, `${id}-${safeName}`);
+            fs.writeFileSync(savedPath, filePart.buffer);
+            const mime = String(filePart.mime || 'application/octet-stream').slice(0, 120);
+            record = pushDropRecord({
+              id,
+              direction: 'android-to-mac',
+              kind: mime.startsWith('image/') ? 'image' : 'file',
+              name: safeName,
+              mime,
+              sizeBytes: filePart.buffer.length,
+              text: '',
+              savedPath,
+              deviceName,
+              ip: sess.ip,
+              acked: false,
+              ackedAt: null,
+              createdAt: Date.now(),
+            });
+          } else if (textField) {
+            const cleanText = textField.slice(0, 64000);
+            const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+            record = pushDropRecord({
+              id,
+              direction: 'android-to-mac',
+              kind: 'text',
+              name: cleanText.slice(0, 48),
+              mime: 'text/plain; charset=utf-8',
+              sizeBytes: Buffer.byteLength(cleanText, 'utf8'),
+              text: cleanText,
+              savedPath: '',
+              deviceName,
+              ip: sess.ip,
+              acked: false,
+              ackedAt: null,
+              createdAt: Date.now(),
+            });
+          } else {
+            response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(JSON.stringify({ ok: false, error: '未收到文件或文本内容' }));
+            return;
+          }
+        } else if (ct.includes('application/json')) {
+          const payload = JSON.parse(bodyBuf.toString('utf8') || '{}');
+          if (payload.deviceName) deviceName = String(payload.deviceName).trim().slice(0, 64) || deviceName;
+          const decoded = parseDataUrlOrBase64(
+            payload.dataUrl,
+            payload.base64,
+            String(payload.mime || payload.contentType || 'application/octet-stream'),
+          );
+          if (decoded && decoded.buffer.length > 0) {
+            if (decoded.buffer.length > MAX_DROP_BYTES) {
+              response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+              response.end(JSON.stringify({ ok: false, error: '文件超出 100 MB 限制' }));
+              return;
+            }
+            const rawName = String(payload.name || payload.fileName || `drop-${Date.now()}${extensionForMime(decoded.mime)}`);
+            const safeName = sanitizeUploadName(rawName);
+            const dropRoot = getDropRootDir();
+            const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+            const savedPath = path.join(dropRoot, `${id}-${safeName}`);
+            fs.writeFileSync(savedPath, decoded.buffer);
+            const mime = String(payload.mime || payload.contentType || decoded.mime || 'application/octet-stream').slice(0, 120);
+            const kind = payload.kind === 'image' || mime.startsWith('image/') ? 'image' : 'file';
+            record = pushDropRecord({
+              id,
+              direction: 'android-to-mac',
+              kind,
+              name: safeName,
+              mime,
+              sizeBytes: decoded.buffer.length,
+              text: '',
+              savedPath,
+              deviceName,
+              ip: sess.ip,
+              acked: false,
+              ackedAt: null,
+              createdAt: Date.now(),
+            });
+          } else {
+            const cleanText = String(payload.text || payload.content || '').trim().slice(0, 64000);
+            if (!cleanText) {
+              response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+              response.end(JSON.stringify({ ok: false, error: '文件内容或文本不能为空' }));
+              return;
+            }
+            const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+            record = pushDropRecord({
+              id,
+              direction: 'android-to-mac',
+              kind: 'text',
+              name: String(payload.name || cleanText.slice(0, 48)).trim().slice(0, 80),
+              mime: 'text/plain; charset=utf-8',
+              sizeBytes: Buffer.byteLength(cleanText, 'utf8'),
+              text: cleanText,
+              savedPath: '',
+              deviceName,
+              ip: sess.ip,
+              acked: false,
+              ackedAt: null,
+              createdAt: Date.now(),
+            });
+          }
+        } else {
+          if (bodyBuf.length === 0) {
+            response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            response.end(JSON.stringify({ ok: false, error: '上传内容为空' }));
+            return;
+          }
+          const rawHeaderName = request.headers['x-file-name'] ? decodeURIComponent(String(request.headers['x-file-name'])) : '';
+          const rawName = parsedUrl.searchParams.get('name') || rawHeaderName || `drop-${Date.now()}${extensionForMime(ct)}`;
+          const safeName = sanitizeUploadName(rawName);
+          const dropRoot = getDropRootDir();
+          const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+          const savedPath = path.join(dropRoot, `${id}-${safeName}`);
+          fs.writeFileSync(savedPath, bodyBuf);
+          const mime = String(ct || 'application/octet-stream').split(';')[0].trim().slice(0, 120) || 'application/octet-stream';
+          record = pushDropRecord({
+            id,
+            direction: 'android-to-mac',
+            kind: mime.startsWith('image/') ? 'image' : 'file',
+            name: safeName,
+            mime,
+            sizeBytes: bodyBuf.length,
+            text: '',
+            savedPath,
+            deviceName,
+            ip: sess.ip,
+            acked: false,
+            ackedAt: null,
+            createdAt: Date.now(),
+          });
+        }
+
+        const notifMessage =
+          record.kind === 'text'
+            ? `收到来自 ${record.deviceName} 的剪贴板：${record.text.slice(0, 60)}`
+            : `收到来自 ${record.deviceName} 的文件：${record.name} (${formatByteSize(record.sizeBytes)})`;
+
+        recordLanActivity({
+          device: record.deviceName,
+          ip: sess.ip,
+          action: record.kind === 'text' ? '隔空投送文本到 Mac' : '隔空投送文件到 Mac',
+          detail: record.kind === 'text' ? record.text.slice(0, 48) : `${record.name} (${formatByteSize(record.sizeBytes)})`,
+        });
+
+        notifyMac({
+          title: 'JackYun 隔空投送',
+          message: notifMessage,
+          sound: 'Glass',
+        });
+        broadcastDesktopDropEvent('drop:incoming', toDesktopDropItem(record));
+
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, item: toPublicRemoteDropItem(record) }));
+      } catch (err) {
+        const status = err?.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+        if (!response.headersSent) {
+          response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '投送失败' }));
+        }
+      }
+      return;
+    }
+
+    // Mac -> Android: GET /__lan/drop/inbox (pending Mac->Android items)
+    if (pathname === '/__lan/drop/inbox' && request.method === 'GET') {
+      const includeAcked = parsedUrl.searchParams.get('includeAcked') === '1';
+      const items = dropHistory
+        .filter((item) => item.direction === 'mac-to-android' && (includeAcked || !item.acked))
+        .map(toPublicRemoteDropItem);
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: true, items }));
+      return;
+    }
+
+    // GET /__lan/drop/file/:id (download drop file by ID)
+    if (pathname.startsWith('/__lan/drop/file/') && request.method === 'GET') {
+      const id = decodeURIComponent(pathname.slice('/__lan/drop/file/'.length));
+      const item = dropHistory.find((d) => d.id === id && d.savedPath);
+      if (!item || !fs.existsSync(item.savedPath)) {
+        response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: false, error: '文件不存在或已过期' }));
+        return;
+      }
+      try {
+        const stat = fs.statSync(item.savedPath);
+        if (!stat.isFile()) throw new Error('missing');
+        const stream = fs.createReadStream(item.savedPath);
+        response.writeHead(200, {
+          'Content-Type': item.mime || 'application/octet-stream',
+          'Content-Length': String(stat.size),
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(item.name)}`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        stream.on('error', () => response.destroy());
+        response.on('close', () => stream.destroy());
+        stream.pipe(response);
+      } catch {
+        response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: '读取文件失败' }));
+      }
+      return;
+    }
+
+    // POST /__lan/drop/ack (Android acknowledges receipt of Mac->Android drop item(s))
+    if (pathname === '/__lan/drop/ack' && request.method === 'POST') {
+      try {
+        const raw = await readSmallBody(request, 16 * 1024);
+        const body = JSON.parse(raw || '{}');
+        const idList = Array.isArray(body.ids)
+          ? body.ids.map((x) => String(x || '').trim()).filter(Boolean)
+          : body.id
+            ? [String(body.id).trim()]
+            : [];
+        if (idList.length === 0) {
+          response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '缺少 id' }));
+          return;
+        }
+        const idSet = new Set(idList);
+        const ackedIds = [];
+        const now = Date.now();
+        for (const item of dropHistory) {
+          if (idSet.has(item.id) && item.direction === 'mac-to-android') {
+            item.acked = true;
+            item.ackedAt = now;
+            ackedIds.push(item.id);
+          }
+        }
+        if (ackedIds.length > 0) saveDropHistoryToDisk();
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, ackedIds }));
+      } catch {
+        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: '无效的确认请求' }));
+      }
+      return;
+    }
+
+    // 4a-6. Direct Android -> Mac Scanner Sync (POST /__lan/scan/upload & GET /__lan/scan/recent)
+    if (pathname === '/__lan/scan/upload' && request.method === 'POST') {
+      const contentLen = Number(request.headers['content-length'] || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_DROP_BYTES) {
+        response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: false, error: '扫描件总大小不能超过 100 MB' }));
+        return;
+      }
+      try {
+        const ct = String(request.headers['content-type'] || '').toLowerCase();
+        const bodyBuf = await readBodyBuffer(request, MAX_DROP_BYTES);
+        const defaultDevice = summarizeUserAgent(sess.ua);
+        let title = `扫描件 ${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '-')}`;
+        let subject = '';
+        let deviceName = String(request.headers['x-device-name'] || defaultDevice).trim().slice(0, 64) || defaultDevice;
+        const rawPages = [];
+
+        if (ct.includes('application/json')) {
+          const payload = JSON.parse(bodyBuf.toString('utf8') || '{}');
+          if (typeof payload.title === 'string' && payload.title.trim()) title = payload.title.trim().slice(0, 100);
+          if (typeof payload.subject === 'string' && payload.subject.trim()) subject = payload.subject.trim().slice(0, 64);
+          if (typeof payload.deviceName === 'string' && payload.deviceName.trim()) deviceName = payload.deviceName.trim().slice(0, 64);
+
+          if (Array.isArray(payload.pages) && payload.pages.length > 0) {
+            for (const p of payload.pages) {
+              const decoded = parseDataUrlOrBase64(p?.dataUrl, p?.base64, String(p?.mime || 'image/jpeg'));
+              if (decoded && decoded.buffer.length > 0) {
+                rawPages.push({
+                  buffer: decoded.buffer,
+                  mime: decoded.mime,
+                  width: Number(p?.width || 0) || 0,
+                  height: Number(p?.height || 0) || 0,
+                });
+              }
+            }
+          } else {
+            const single = parseDataUrlOrBase64(payload.dataUrl, payload.base64, String(payload.mime || 'image/jpeg'));
+            if (single && single.buffer.length > 0) {
+              rawPages.push({
+                buffer: single.buffer,
+                mime: single.mime,
+                width: Number(payload.width || 0) || 0,
+                height: Number(payload.height || 0) || 0,
+              });
+            }
+          }
+        } else if (ct.includes('multipart/form-data')) {
+          const parsed = parseMultipartFormData(bodyBuf, request.headers['content-type']);
+          if (parsed) {
+            if (parsed.fields.title) title = String(parsed.fields.title).trim().slice(0, 100) || title;
+            if (parsed.fields.subject) subject = String(parsed.fields.subject).trim().slice(0, 64);
+            if (parsed.fields.deviceName) deviceName = String(parsed.fields.deviceName).trim().slice(0, 64) || deviceName;
+            for (const f of parsed.files) {
+              if (f.buffer.length > 0) {
+                rawPages.push({ buffer: f.buffer, mime: f.mime || 'image/jpeg', width: 0, height: 0 });
+              }
+            }
+          }
+        } else if (bodyBuf.length > 0) {
+          const mime = String(ct || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
+          rawPages.push({ buffer: bodyBuf, mime, width: 0, height: 0 });
+        }
+
+        if (rawPages.length === 0) {
+          response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '未收到有效扫描页面' }));
+          return;
+        }
+
+        const totalBytes = rawPages.reduce((sum, p) => sum + p.buffer.length, 0);
+        if (totalBytes > MAX_DROP_BYTES) {
+          response.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ ok: false, error: '扫描件总大小超出 100 MB 限制' }));
+          return;
+        }
+
+        const scanId = `scan-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+        const safeFolderTitle = sanitizeUploadName(title).replace(/\s+/g, '_').slice(0, 64);
+        const targetScanDir = path.join(getScanInboxDir(), `${scanId}-${safeFolderTitle}`);
+        fs.mkdirSync(targetScanDir, { recursive: true });
+
+        const savedPages = [];
+        for (let i = 0; i < rawPages.length; i += 1) {
+          const p = rawPages[i];
+          const ext = extensionForMime(p.mime);
+          const fileName = `page-${String(i + 1).padStart(2, '0')}${ext}`;
+          const filePath = path.join(targetScanDir, fileName);
+          fs.writeFileSync(filePath, p.buffer);
+          savedPages.push({
+            index: i + 1,
+            fileName,
+            mime: p.mime,
+            sizeBytes: p.buffer.length,
+            width: p.width,
+            height: p.height,
+            savedPath: filePath,
+          });
+        }
+
+        const createdAt = Date.now();
+        const manifest = {
+          id: scanId,
+          title,
+          subject,
+          deviceName,
+          pageCount: savedPages.length,
+          sizeBytes: totalBytes,
+          createdAt,
+          pages: savedPages.map(({ savedPath, ...rest }) => rest),
+        };
+        fs.writeFileSync(path.join(targetScanDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
+        // Best-effort forward to active native JackYun Scanner sidecar if running
+        const pubScanner = getScannerBridgePublicState();
+        if (pubScanner.active && scannerBridge.port > 0 && scannerBridge.token) {
+          for (const page of rawPages) {
+            try {
+              const fwdReq = http.request({
+                hostname: '127.0.0.1',
+                port: scannerBridge.port,
+                path: '/upload',
+                method: 'POST',
+                headers: {
+                  'Content-Type': page.mime || 'image/jpeg',
+                  'Content-Length': String(page.buffer.length),
+                  'x-jy-token': scannerBridge.token,
+                },
+              });
+              fwdReq.on('error', () => {});
+              fwdReq.end(page.buffer);
+            } catch {}
+          }
+          scannerBridge.pageCount += rawPages.length;
+          scannerBridge.updatedAt = Date.now();
+        }
+
+        const record = pushDropRecord({
+          id: scanId,
+          direction: 'android-to-mac',
+          kind: 'scan',
+          name: title,
+          mime: savedPages[0]?.mime || 'image/jpeg',
+          sizeBytes: totalBytes,
+          text: '',
+          savedPath: savedPages[0]?.savedPath || targetScanDir,
+          scanDir: targetScanDir,
+          subject,
+          pageCount: savedPages.length,
+          pages: savedPages,
+          deviceName,
+          ip: sess.ip,
+          acked: false,
+          ackedAt: null,
+          createdAt,
+        });
+
+        recordLanActivity({
+          device: deviceName,
+          ip: sess.ip,
+          action: '同步扫描件到 Mac',
+          detail: `${title}（${savedPages.length} 页）`,
+        });
+
+        notifyMac({
+          title: 'JackYun 扫描同步',
+          message: `📄 收到来自 ${deviceName} 的扫描件：${title}（${savedPages.length} 页）`,
+          sound: 'Glass',
+        });
+
+        const desktopPayload = toDesktopDropItem(record);
+        broadcastDesktopDropEvent('scan:incoming', desktopPayload);
+        broadcastSseEvent('scan:incoming', toPublicRemoteDropItem(record));
+
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify({ ok: true, scan: manifest }));
+      } catch (err) {
+        const status = err?.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+        if (!response.headersSent) {
+          response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '扫描件同步失败' }));
+        }
+      }
+      return;
+    }
+
+    if (pathname === '/__lan/scan/recent' && request.method === 'GET') {
+      const scans = dropHistory.filter((item) => item.kind === 'scan').map(toPublicRemoteDropItem);
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: true, scans }));
       return;
     }
 
@@ -1149,6 +1898,27 @@ function createLanHostGateway({
             action: kind === 'handoff' ? '接力页面到 Mac' : '发送剪贴板内容',
             detail: content.slice(0, 48),
           });
+          const dropRec = pushDropRecord({
+            id: item.id,
+            direction: 'android-to-mac',
+            kind: 'text',
+            name: content.slice(0, 48),
+            mime: 'text/plain; charset=utf-8',
+            sizeBytes: Buffer.byteLength(content, 'utf8'),
+            text: content,
+            savedPath: '',
+            deviceName: device,
+            ip: sess.ip,
+            acked: false,
+            ackedAt: null,
+            createdAt: item.ts,
+          });
+          notifyMac({
+            title: 'JackYun 隔空投送',
+            message: `收到来自 ${device} 的剪贴板：${content.slice(0, 60)}`,
+            sound: 'Glass',
+          });
+          broadcastDesktopDropEvent('drop:incoming', toDesktopDropItem(dropRec));
           response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           response.end(JSON.stringify({ ok: true, item }));
         } catch {
@@ -1221,6 +1991,27 @@ function createLanHostGateway({
           action: '快传文件到 Mac',
           detail: `${safeName} (${(receivedBytes / 1024 / 1024).toFixed(2)} MB)`,
         });
+        const dropRec = pushDropRecord({
+          id: entry.id,
+          direction: 'android-to-mac',
+          kind: /\.(png|jpe?g|webp|heic|gif)$/i.test(safeName) ? 'image' : 'file',
+          name: safeName,
+          mime: 'application/octet-stream',
+          sizeBytes: receivedBytes,
+          text: '',
+          savedPath: targetPath,
+          deviceName: device,
+          ip: sess.ip,
+          acked: false,
+          ackedAt: null,
+          createdAt: entry.ts,
+        });
+        notifyMac({
+          title: 'JackYun 隔空投送',
+          message: `收到来自 ${device} 的文件：${safeName} (${formatByteSize(receivedBytes)})`,
+          sound: 'Glass',
+        });
+        broadcastDesktopDropEvent('drop:incoming', toDesktopDropItem(dropRec));
         if (!response.headersSent) {
           response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           response.end(JSON.stringify({ ok: true, file: entry }));
@@ -1388,11 +2179,209 @@ function createLanHostGateway({
     return getStatus();
   }
 
+  async function sendToAndroid(payload = {}) {
+    const deviceName = String(payload.deviceName || hostName || 'Mac').trim().slice(0, 64);
+    let record = null;
+
+    if (typeof payload.filePath === 'string' && payload.filePath.trim()) {
+      const resolved = path.resolve(payload.filePath.trim());
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) throw new Error('指定路径不是有效文件');
+      if (stat.size > MAX_DROP_BYTES) throw new Error('单次投送最大支持 100 MB');
+      const safeName = sanitizeUploadName(payload.name || path.basename(resolved));
+      const dropRoot = getDropRootDir();
+      const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+      const savedPath = path.join(dropRoot, `${id}-${safeName}`);
+      fs.copyFileSync(resolved, savedPath);
+      const mime = String(payload.mime || 'application/octet-stream').slice(0, 120);
+      record = pushDropRecord({
+        id,
+        direction: 'mac-to-android',
+        kind: mime.startsWith('image/') ? 'image' : 'file',
+        name: safeName,
+        mime,
+        sizeBytes: stat.size,
+        text: '',
+        savedPath,
+        deviceName,
+        ip: '127.0.0.1',
+        acked: false,
+        ackedAt: null,
+        createdAt: Date.now(),
+      });
+    } else {
+      const decoded = parseDataUrlOrBase64(
+        payload.dataUrl,
+        payload.base64,
+        String(payload.mime || payload.contentType || 'application/octet-stream'),
+      );
+      if (decoded && decoded.buffer.length > 0) {
+        if (decoded.buffer.length > MAX_DROP_BYTES) throw new Error('单次投送最大支持 100 MB');
+        const rawName = String(payload.name || payload.fileName || `mac-drop-${Date.now()}${extensionForMime(decoded.mime)}`);
+        const safeName = sanitizeUploadName(rawName);
+        const dropRoot = getDropRootDir();
+        const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+        const savedPath = path.join(dropRoot, `${id}-${safeName}`);
+        fs.writeFileSync(savedPath, decoded.buffer);
+        const mime = String(payload.mime || payload.contentType || decoded.mime || 'application/octet-stream').slice(0, 120);
+        record = pushDropRecord({
+          id,
+          direction: 'mac-to-android',
+          kind: payload.kind === 'image' || mime.startsWith('image/') ? 'image' : 'file',
+          name: safeName,
+          mime,
+          sizeBytes: decoded.buffer.length,
+          text: '',
+          savedPath,
+          deviceName,
+          ip: '127.0.0.1',
+          acked: false,
+          ackedAt: null,
+          createdAt: Date.now(),
+        });
+      } else {
+        const cleanText = String(payload.text || payload.content || '').trim().slice(0, 64000);
+        if (!cleanText) throw new Error('请提供要发送的文件或文本内容');
+        const id = `drop-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+        record = pushDropRecord({
+          id,
+          direction: 'mac-to-android',
+          kind: 'text',
+          name: String(payload.name || cleanText.slice(0, 48)).trim().slice(0, 80),
+          mime: 'text/plain; charset=utf-8',
+          sizeBytes: Buffer.byteLength(cleanText, 'utf8'),
+          text: cleanText,
+          savedPath: '',
+          deviceName,
+          ip: '127.0.0.1',
+          acked: false,
+          ackedAt: null,
+          createdAt: Date.now(),
+        });
+      }
+    }
+
+    const remoteItem = toPublicRemoteDropItem(record);
+    broadcastSseEvent('drop:incoming', remoteItem);
+    broadcastDesktopDropEvent('drop:sent', toDesktopDropItem(record));
+    return toDesktopDropItem(record);
+  }
+
+  function getRecentDrops({ direction = '', limit = 20 } = {}) {
+    const cap = Math.max(1, Math.min(MAX_DROP_HISTORY, Number(limit) || 20));
+    const list = direction ? dropHistory.filter((item) => item.direction === direction) : dropHistory;
+    return list.slice(0, cap).map(toDesktopDropItem);
+  }
+
+  function handleDesktopDropApi(request, response, parsedUrl) {
+    if (request.headers['x-jackyun-remote-lan'] === '1') {
+      response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: false, error: '此接口仅限 Mac 桌面端使用', remoteBlocked: true }));
+      return true;
+    }
+
+    const pathname = parsedUrl.pathname;
+
+    // 1. Desktop UI SSE stream: GET /__desktop/v1/drop/events
+    if (pathname === '/__desktop/v1/drop/events' && request.method === 'GET') {
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      response.write(`event: connected\ndata: ${JSON.stringify({ ok: true, hostName, recent: getRecentDrops({ limit: 8 }), ts: Date.now() })}\n\n`);
+      desktopDropSseClients.add(response);
+      const keepAlive = setInterval(() => {
+        try {
+          response.write(': ping\n\n');
+        } catch {
+          clearInterval(keepAlive);
+          desktopDropSseClients.delete(response);
+        }
+      }, 25000);
+      if (typeof keepAlive.unref === 'function') keepAlive.unref();
+      const cleanup = () => {
+        clearInterval(keepAlive);
+        desktopDropSseClients.delete(response);
+      };
+      request.on('close', cleanup);
+      response.on('close', cleanup);
+      return true;
+    }
+
+    // 2. Recent incoming & outgoing drops/scans: GET /__desktop/v1/drop/recent
+    if (pathname === '/__desktop/v1/drop/recent' && request.method === 'GET') {
+      const direction = String(parsedUrl.searchParams.get('direction') || '').trim();
+      const limit = Number(parsedUrl.searchParams.get('limit') || 20);
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify({ ok: true, items: getRecentDrops({ direction, limit }) }));
+      return true;
+    }
+
+    // 3. Mac -> Android send: POST /__desktop/v1/drop/send
+    if (pathname === '/__desktop/v1/drop/send' && request.method === 'POST') {
+      void (async () => {
+        try {
+          const bodyBuf = await readBodyBuffer(request, MAX_DROP_BYTES);
+          const payload = JSON.parse(bodyBuf.toString('utf8') || '{}');
+          const item = await sendToAndroid(payload);
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: true, item }));
+        } catch (err) {
+          const status = err?.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+          if (!response.headersSent) {
+            response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '发送失败' }));
+          }
+        }
+      })();
+      return true;
+    }
+
+    // 4. Open or Reveal in Finder for a recorded drop/scan: POST /__desktop/v1/drop/open
+    if (pathname === '/__desktop/v1/drop/open' && request.method === 'POST') {
+      void (async () => {
+        try {
+          const raw = await readSmallBody(request, 16 * 1024);
+          const body = JSON.parse(raw || '{}');
+          const id = String(body.id || '').trim();
+          const action = body.action === 'reveal' ? 'reveal' : 'open';
+          const record = dropHistory.find((item) => item.id === id);
+          const targetPath = record?.kind === 'scan'
+            ? (action === 'reveal' ? (record.scanDir || record.savedPath) : (record.savedPath || record.scanDir))
+            : record?.savedPath;
+          if (!targetPath || !fs.existsSync(targetPath)) {
+            response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            response.end(JSON.stringify({ ok: false, error: '文件不存在或已移动' }));
+            return;
+          }
+          if (process.platform === 'darwin') {
+            const args = action === 'reveal' ? ['-R', targetPath] : [targetPath];
+            execFile('/usr/bin/open', args, () => {});
+          }
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: true, action, path: targetPath }));
+        } catch (err) {
+          response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '打开失败' }));
+        }
+      })();
+      return true;
+    }
+
+    return false;
+  }
+
   async function stopInternal() {
     stopBonjour();
     clearInterval(networkMonitor);
     networkMonitor = null;
     closeSessionStreams();
+    for (const res of desktopDropSseClients) {
+      try { res.end(); } catch {}
+    }
+    desktopDropSseClients.clear();
     sessions.clear();
     saveSessionsToDisk();
     pin = null;
@@ -1459,6 +2448,10 @@ function createLanHostGateway({
     registerScannerBridge,
     broadcastScanRequest,
     getScannerBridgePublicState,
+    sendToAndroid,
+    getRecentDrops,
+    handleRequest: handleGatewayRequest,
+    handleDesktopDropApi,
   };
 }
 
