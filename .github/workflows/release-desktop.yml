@@ -39,12 +39,15 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Checkout portal repository into website/
         uses: actions/checkout@v4
         with:
           repository: YunfanShi/YunfanShi.github.io
           path: website
+          fetch-depth: 1
 
       - name: Setup Node.js 22 (GitHub-hosted only)
         if: runner.environment != 'self-hosted'
@@ -73,6 +76,7 @@ jobs:
 
       - name: Verify version metadata & mandatory L1-L5 release quality gate
         run: |
+          mkdir -p src-tauri/resources/portal src-tauri/resources/runtime src-tauri/resources/plugins
           npm run adapt:portal
           npm run version:check
           npm run release:gate
