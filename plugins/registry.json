@@ -33,12 +33,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-lan-music-sync-1.0.0.tar.gz",
-      "archiveSha256": "80d966fa6ca06bef43834c163e624a79c5f9264f7698b28affb69f4b602cadbb",
-      "archiveSize": 4130,
+      "archiveSha256": "b3376123cc58f20c3d64e0c635d77c94bd014da7c4e45d2fdeef4986eda4f262",
+      "archiveSize": 6308,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-lan-music-sync-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/lan-music-sync",
       "files": {
-        "index.html": "57c4a096b52af8bee2229f3621485acf0de90479a69853f6b4b06d13ea593969"
+        "index.html": "07e77ed86e845a843bd35422435f0bae92f968987d819344549bfb7f51724ede"
       }
     },
     {
@@ -68,12 +68,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-sample-notes-1.1.0.tar.gz",
-      "archiveSha256": "aee343558910e8fb8950447f69476890ae7e76603c476e5e16e1b72ffe0331d6",
-      "archiveSize": 2425,
+      "archiveSha256": "b280e076dbf6cf93f2c8a49e07de659c2a1e2d034f4b8c0e0123e2d9fda10483",
+      "archiveSize": 8528,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-sample-notes-1.1.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/sample-notes",
       "files": {
-        "index.html": "0322e7e48a1442e1cad00c4692e8bd03cf28fc18cf84fe780d04a15ef94df7c4"
+        "index.html": "7069010cd58b815758e13d0c9ec14e37cb66b863f0f9e6d9fc9b65a70b27093d"
       }
     },
     {
@@ -103,12 +103,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-bionic-reader-1.0.0.tar.gz",
-      "archiveSha256": "ae7154b48ec78f5037dcaf84ff8611d9269b265f8265173bfa0d64a5679c27bc",
-      "archiveSize": 3116,
+      "archiveSha256": "89e4f19a3bf5a9682138eb501f09f7b040897dcaee8e7b5b765df84d86058e6e",
+      "archiveSize": 7770,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-bionic-reader-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/bionic-reader",
       "files": {
-        "index.html": "313e7623be60930328b44c970a070281a1cd608f74293f66b2cc57485b42cc78"
+        "index.html": "d466051ba315fbdffa937b488b78a9b8f671d9a3cb26821aeee0f57cf454ec84"
       }
     },
     {
@@ -139,12 +139,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-class-island-1.0.0.tar.gz",
-      "archiveSha256": "a58dd64a24534b707459426e7d944af20bd8dc8c52f33c49729583468e33bf34",
-      "archiveSize": 3251,
+      "archiveSha256": "c2bb26a2b9d014566297570ed0d65fb9df98305f1cfb781bcdfa6eb500d017b5",
+      "archiveSize": 5976,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-class-island-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/class-island",
       "files": {
-        "index.html": "4b0ddcff0ff0c9a60116d12fca8086e589d833c4cb1e4d323a019531d47267f9"
+        "index.html": "3dc9d5fe1e76b8953c9f7ebf296decf602186f92f5f686d49f73cb24156f4e16"
       }
     },
     {
@@ -174,12 +174,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-cue-explorer-1.0.0.tar.gz",
-      "archiveSha256": "dd887ad38845db15f114e9ff57a90c9da8a1d4eff3139f7514171dd74a4fc171",
-      "archiveSize": 2655,
+      "archiveSha256": "6f0a2a3eaf449d6ebc6c2e21f19fe7902cec35d38e4f319bf4e5a30648fef929",
+      "archiveSize": 6796,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-cue-explorer-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/cue-explorer",
       "files": {
-        "index.html": "31713e9ce8afa3fd76942fc8ce0c60e562c964c7387b144858004fd608c86c3e"
+        "index.html": "de6331c013b696795ee5cdf4de2eb625f6ebb2ed80255d6b8b8a66d5aba93c3f"
       }
     },
     {
@@ -209,12 +209,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-deep-calmness-1.0.0.tar.gz",
-      "archiveSha256": "fac5cf8bb21233286890cdd0248e0ddd881a214511ba9812dc39ba8f1d7a825b",
-      "archiveSize": 6046,
+      "archiveSha256": "74f54fa516824af366e5adc47937ea704daa719916a41f98a5f43a5be99ea73e",
+      "archiveSize": 9014,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-deep-calmness-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/deep-calmness",
       "files": {
-        "index.html": "b8caa8e79d8e73aa74aae73c0623064e3687eb057d1b5f7d35bbf085d5b5f371"
+        "index.html": "f75c002b2dc6db1b237ebb5c6d1fc1c2a3d1edbec236271bf2d06768074145dd"
       }
     },
     {
@@ -242,8 +242,8 @@
       },
       "minDesktopVersion": "0.6.7",
       "archive": "plugin-epq-research-1.0.0.tar.gz",
-      "archiveSha256": "b16102640e976e7266be593b3ced54866072f97d93dd2687385cce7f353ee28b",
-      "archiveSize": 9155,
+      "archiveSha256": "4216282123013b2f0c0cd5b8cce0ee5771fa9f1c0ff85528b7e442060e5ae543",
+      "archiveSize": 9161,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-epq-research-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/epq-research",
       "files": {
@@ -347,8 +347,8 @@
       },
       "minDesktopVersion": "0.4.3",
       "archive": "plugin-jackyun-scanner-1.0.0.tar.gz",
-      "archiveSha256": "fe4a663e4bb1400b72d92805b4b61fbda89ea37f7497abfa1a82f5917e158aef",
-      "archiveSize": 14618,
+      "archiveSha256": "40f1a90f687b87f511fd7351f2421a91a3b3b4b062d0e889f9473ca453e95bf1",
+      "archiveSize": 14620,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-jackyun-scanner-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/jackyun-scanner",
       "files": {
@@ -382,12 +382,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-keep-awake-1.1.0.tar.gz",
-      "archiveSha256": "9bddf90b0504caa2b10e9b769e14a45723cc37fc6df8030a9a88b4dc4be7c65c",
-      "archiveSize": 4217,
+      "archiveSha256": "608c9089beaee946e4e61903202fd72d38c8c1682a3e54426e2847e368486080",
+      "archiveSize": 5662,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-keep-awake-1.1.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/keep-awake",
       "files": {
-        "index.html": "7c6508139d651ab8031278c536274a2d73cd064861c358e18378ee2af8fc242b"
+        "index.html": "fb6253196331319105f473bf247b0bc016515e7d8eab1d9ca3a769c9b558b196"
       }
     },
     {
@@ -417,12 +417,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-local-llm-studio-1.2.0.tar.gz",
-      "archiveSha256": "6246c529a0cce04db81d3a7d6650f6c6361d468036b56406d4cf55e3f74c1a91",
-      "archiveSize": 5064,
+      "archiveSha256": "00c7ae5cb8d05fb97cc88f752a1e413e256c41993d8d20be556f7ee9ea13cb36",
+      "archiveSize": 7818,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-local-llm-studio-1.2.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/local-llm-studio",
       "files": {
-        "index.html": "29a2abd7122407f26b69d23bd23c00e296e386be2b03745d2e3708093758903b"
+        "index.html": "c4fd0f075d2fc971b634106b1e2ef2730c2a793835bc7929c71904dff24408ab"
       }
     },
     {
@@ -452,12 +452,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-lan-file-drop-1.0.0.tar.gz",
-      "archiveSha256": "65f507253c1f392ce1fbea68b90ddc31fd8464733c39a74ba876324d6d86ed5e",
-      "archiveSize": 4434,
+      "archiveSha256": "599997fd63bca995fc785a0caa497486f710c8abdb95db8afbf2d6cb2ece4718",
+      "archiveSize": 7809,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-lan-file-drop-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/lan-file-drop",
       "files": {
-        "index.html": "0d9ded607fe7d8555dfeb8fd57104570959413523195470738ee779037214dc9"
+        "index.html": "64ccab6980731d95bae68d5ce83d77aa862b7a2c5055f94141886726337c64cb"
       }
     },
     {
@@ -488,12 +488,12 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-pomodoro-focus-1.1.0.tar.gz",
-      "archiveSha256": "545ec3ae7c4fe9471e4f62287bae2c1eea981748813a4e05bca6e7e303067889",
-      "archiveSize": 5273,
+      "archiveSha256": "f54bc82addc741102a4d42b5def622f4f0db80e5b3d35e9967f48016d5d54ea9",
+      "archiveSize": 6120,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-pomodoro-focus-1.1.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/pomodoro-focus",
       "files": {
-        "index.html": "71c3ea0ecc945dbc20cfda5eeacab93769e012cd4b4b07eb7cf7532957801688"
+        "index.html": "ad41fda115e1981af38bbf47feea26c9340fed761df9f541617c4d203435c8ca"
       }
     },
     {
@@ -529,13 +529,14 @@
       },
       "minDesktopVersion": "0.4.0",
       "archive": "plugin-python-study-engine-1.0.0.tar.gz",
-      "archiveSha256": "e0e479c26615cf363fb7eb2f2e185118b7cf84e3a04abf436976e22456e713a3",
-      "archiveSize": 4886,
+      "archiveSha256": "6b642405756e7e9046c3424df2645b5e1391c0f0ffcf477d0ef3f096bedbd91f",
+      "archiveSize": 15911,
       "releaseDownloadUrl": "https://github.com/YunfanShi/JackYun/releases/download/v0.6.7/plugin-python-study-engine-1.0.0.tar.gz",
       "rawBaseUrl": "https://raw.githubusercontent.com/YunfanShi/JackYun/main/plugins/python-study-engine",
       "files": {
-        "backend/server.py": "264a1c408f6d9078a183fb65887080250109b72705a55030604e9718f7e112fd",
-        "index.html": "e8ccb4c330e1b4b18407a3fbac7a095c39f2d9a4b8acc9e226f0ca32e8f05a34"
+        "backend/__pycache__/server.cpython-315.pyc": "c4e5d72514eab32b809a99405cef529e793e4d22a744f3c6aaf9697ae09ac15e",
+        "backend/server.py": "84299c52960e0e7b26f82ed1981b5cfc8a6770dbd8c7fb16949467ca3137d7df",
+        "index.html": "9d9d33e7a26d00be5c8aced4fa84a8872cc6c573c00a526f69de63dfdad59d2a"
       }
     }
   ]

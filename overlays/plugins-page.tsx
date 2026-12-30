@@ -363,7 +363,7 @@ function runtimeTags(
   if (perms.includes('island-live')) tags.push(lang === 'en' ? 'Dynamic Island' : '灵动岛联动');
   if (perms.includes('notes-vault')) tags.push(lang === 'en' ? 'Notes Vault' : '本地笔记库');
   if (perms.includes('notifications')) tags.push(lang === 'en' ? 'macOS Notify' : '原生通知');
-  if (tags.length === 0) tags.push(lang === 'en' ? 'HTML Sandbox' : 'HTML 沙箱');
+  if (tags.length === 0) tags.push(lang === 'en' ? 'Trusted Plugin' : '信任插件');
   return tags;
 }
 

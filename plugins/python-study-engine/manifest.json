@@ -34,7 +34,8 @@
   },
   "minDesktopVersion": "0.4.0",
   "files": {
-    "backend/server.py": "264a1c408f6d9078a183fb65887080250109b72705a55030604e9718f7e112fd",
-    "index.html": "e8ccb4c330e1b4b18407a3fbac7a095c39f2d9a4b8acc9e226f0ca32e8f05a34"
+    "backend/__pycache__/server.cpython-315.pyc": "c4e5d72514eab32b809a99405cef529e793e4d22a744f3c6aaf9697ae09ac15e",
+    "backend/server.py": "84299c52960e0e7b26f82ed1981b5cfc8a6770dbd8c7fb16949467ca3137d7df",
+    "index.html": "9d9d33e7a26d00be5c8aced4fa84a8872cc6c573c00a526f69de63dfdad59d2a"
   }
 }

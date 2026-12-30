@@ -3,184 +3,493 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>局域网同步音乐控制台 v1.1.0</title>
-  <script src="/__desktop/v1/sdk.js"></script>
+  <title>局域网同步音乐室</title>
   <style>
-    :root { color-scheme: light dark; }
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
-    .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
-    .pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid #4285f4; color: #4285f4; }
-    .pill.rose { border-color: #f43f5e; color: #f43f5e; }
-    .grid { display: grid; gap: 8px; margin-bottom: 10px; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    input, button { padding: 8px 11px; border-radius: 9px; border: 1px solid #8884; background: transparent; color: inherit; font-size: 13px; }
-    input { flex: 1; min-width: 140px; }
-    button { cursor: pointer; font-weight: 500; }
-    .primary { background: #4285F4; border-color: #4285F4; color: #fff; }
-    .rose-btn { background: #f43f5e; border-color: #f43f5e; color: #fff; }
-    .muted { font-size: 12px; opacity: 0.72; }
-    .card { padding: 12px 14px; border: 1px solid #8883; border-radius: 12px; margin-bottom: 10px; }
-    .lyric-preview { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: rgba(244, 63, 94, 0.08); border: 1px solid rgba(244, 63, 94, 0.22); }
-    .lyric-line { font-size: 14px; font-weight: 600; word-break: break-word; }
-    .lyric-sub { font-size: 12px; opacity: 0.78; margin-top: 2px; word-break: break-word; }
+    :root {
+      color-scheme: dark;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.08);
+      --input-bg: rgba(12, 14, 28, 0.52);
+      --border: rgba(165, 180, 252, 0.16);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
+      --emerald: #34d399;
+      --rose: #fb7185;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --input-bg: rgba(255, 255, 255, 0.92);
+      --border: rgba(30, 32, 48, 0.11);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --emerald: #059669;
+      --rose: #e11d48;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body { padding: 20px; }
+    .wrap {
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      padding: 18px 20px;
+      border-radius: 18px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 13px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(192, 132, 252, 0.26));
+      border: 1px solid rgba(129, 140, 248, 0.35);
+      color: var(--accent-2);
+      flex-shrink: 0;
+    }
+    .title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .muted { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .pill.on {
+      color: var(--emerald);
+      border-color: rgba(52, 211, 153, 0.36);
+      background: rgba(16, 185, 129, 0.1);
+    }
+    .pill.rose {
+      color: var(--rose);
+      border-color: rgba(251, 113, 133, 0.35);
+      background: rgba(244, 63, 94, 0.1);
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: currentColor;
+    }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card-alt);
+      color: var(--fg);
+      transition: transform 120ms ease, border-color 160ms ease, filter 160ms ease;
+    }
+    button:hover { border-color: rgba(129, 140, 248, 0.5); }
+    button:active { transform: scale(0.97); }
+    button.primary {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 8px 22px -8px rgba(99, 102, 241, 0.55);
+    }
+    button.primary:hover { filter: brightness(1.06); }
+    button.sm { padding: 5px 10px; font-size: 11.5px; border-radius: 9px; }
+    input, select {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 9px 12px;
+      color: var(--fg);
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: rgba(129, 140, 248, 0.6);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15);
+    }
+    .room-bar {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+    }
+    .pin {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      font-variant-numeric: tabular-nums;
+      background: linear-gradient(135deg, #818cf8, #c084fc);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .url-text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      word-break: break-all;
+    }
+    .lyric-stage {
+      margin-top: 12px;
+      padding: 16px 18px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(244, 63, 94, 0.08));
+      border: 1px solid rgba(165, 180, 252, 0.24);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .track-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .eq {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 2.5px;
+      height: 14px;
+    }
+    .eq span {
+      width: 3px;
+      border-radius: 2px;
+      background: var(--accent);
+      height: 4px;
+    }
+    .eq.playing span:nth-child(1) { animation: eqBounce 0.9s ease-in-out infinite; }
+    .eq.playing span:nth-child(2) { animation: eqBounce 0.7s ease-in-out 0.15s infinite; }
+    .eq.playing span:nth-child(3) { animation: eqBounce 1.05s ease-in-out 0.3s infinite; }
+    @keyframes eqBounce {
+      0%, 100% { height: 4px; }
+      50% { height: 14px; }
+    }
+    .lyric-line {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .lyric-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      word-break: break-word;
+    }
+    .status-line {
+      font-size: 12px;
+      color: var(--accent);
+      min-height: 18px;
+      margin-top: 8px;
+    }
+    @media (max-width: 640px) {
+      .room-bar { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
-  <div class="top">
-    <strong>局域网同步音乐控制台 · 支持网易云</strong>
-    <span class="pill" id="lanBadge">检查局域网状态...</span>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:6px">
-      <strong>网易云音乐 · 局域网实时歌词 &amp; 遥控广播</strong>
-      <span class="pill rose" id="neteaseBadge">未开启</span>
-    </div>
-    <p class="muted" style="margin:0 0 10px">
-      一键把 Mac 上正在播放的网易云曲目、逐句同步歌词（含翻译）与播放进度广播到局域网；同网络下的手机/平板打开局域网地址即可实时看完整歌词并遥控切歌。
-    </p>
-    <div class="row">
-      <button id="neteaseStartBtn" class="rose-btn" type="button">开启网易云局域网广播</button>
-      <button id="neteaseStopBtn" type="button">停止广播</button>
-      <button id="ncPrevBtn" type="button">⏮</button>
-      <button id="ncPlayBtn" type="button">⏯</button>
-      <button id="ncNextBtn" type="button">⏭</button>
-    </div>
-    <div id="neteasePreview" class="lyric-preview" style="display:none">
-      <div id="neteaseTrack" class="muted" style="margin-bottom:4px"></div>
-      <div id="neteaseLyric" class="lyric-line">等待播放网易云音乐…</div>
-      <div id="neteaseTrans" class="lyric-sub"></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <strong style="display:block;margin-bottom:8px">手动广播 / 本地音频状态同步</strong>
-    <div class="grid">
-      <div class="row">
-        <input id="titleInp" placeholder="曲目名称（如：Interstellar Main Theme）" />
-        <input id="posInp" type="number" min="0" step="0.5" value="0" style="max-width:110px" placeholder="起始秒" />
+  <div class="wrap">
+    <div class="card row">
+      <div class="brand-row">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+          </svg>
+        </div>
+        <div>
+          <div class="title">局域网同步音乐室</div>
+          <div class="muted">将本机网易云音乐歌词或本地曲目进度实时广播到同 Wi-Fi 手机与平板。</div>
+        </div>
       </div>
-      <div class="row">
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span class="pill" id="lanBadge"><span class="dot"></span><span>检测中…</span></span>
+        <button id="lanToggleBtn" class="primary" type="button">启动局域网</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="room-bar">
+        <div>
+          <div class="muted">6 位房间配对码</div>
+          <div id="pinText" class="pin">------</div>
+        </div>
+        <div>
+          <div class="muted">房间访问地址</div>
+          <div id="roomInfo" class="url-text">尚未启动局域网服务</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="copyRoomBtn" class="sm" type="button">复制地址</button>
+          <button id="refreshBtn" class="sm" type="button">刷新</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:8px;">
+        <div>
+          <div style="font-size:14px;font-weight:700;">网易云音乐 · 实时歌词 &amp; 遥控广播</div>
+          <div class="muted">自动抓取 Mac 上正在播放的网易云曲目、逐句歌词（含翻译）并推送到所有在线终端。</div>
+        </div>
+        <span class="pill rose" id="neteaseBadge">未开启</span>
+      </div>
+
+      <div class="row" style="justify-content:flex-start;margin-top:10px;">
+        <button id="neteaseStartBtn" class="primary" type="button">开启网易云广播</button>
+        <button id="neteaseStopBtn" type="button">停止广播</button>
+        <div style="display:flex;gap:6px;margin-left:auto;">
+          <button id="ncPrevBtn" type="button" title="上一曲">⏮</button>
+          <button id="ncPlayBtn" type="button" title="播放/暂停">⏯</button>
+          <button id="ncNextBtn" type="button" title="下一曲">⏭</button>
+        </div>
+      </div>
+
+      <div id="neteasePreview" class="lyric-stage" style="display:none;">
+        <div class="track-row">
+          <div id="neteaseTrack" class="muted" style="font-weight:600;"></div>
+          <div id="eqBars" class="eq" aria-hidden="true"><span></span><span></span><span></span></div>
+        </div>
+        <div id="neteaseLyric" class="lyric-line">等待播放网易云音乐…</div>
+        <div id="neteaseTrans" class="lyric-sub"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:14px;font-weight:700;margin-bottom:10px;">手动同步播放状态</div>
+      <div class="row" style="justify-content:flex-start;">
+        <input id="titleInp" style="flex:1;min-width:200px;" placeholder="曲目名称（如：Interstellar Main Theme）" />
+        <input id="posInp" type="number" min="0" step="0.5" value="0" style="width:110px;" placeholder="起始秒" />
+        <select id="rateSel" aria-label="倍速">
+          <option value="1">1.0x</option>
+          <option value="1.25">1.25x</option>
+          <option value="0.75">0.75x</option>
+        </select>
+      </div>
+      <div class="row" style="justify-content:flex-start;margin-top:10px;">
         <button id="playBtn" class="primary" type="button">▶ 广播同步播放</button>
         <button id="pauseBtn" type="button">⏸ 广播同步暂停</button>
-        <button id="refreshBtn" type="button">刷新状态</button>
       </div>
+      <div id="status" class="status-line"></div>
     </div>
-    <p id="status" class="muted" style="margin:6px 0 0">点击上方「开启网易云局域网广播」会自动启动局域网服务并生成 6 位配对码。</p>
-  </div>
-
-  <div class="card">
-    <div class="muted">当前房间地址与在线终端：</div>
-    <div id="roomInfo" style="font-size:12px;margin-top:4px;word-break:break-all">—</div>
   </div>
 
   <script>
-    const sdk = window.JackYunDesktop;
-    const badge = document.getElementById('lanBadge');
-    const neteaseBadge = document.getElementById('neteaseBadge');
-    const neteasePreview = document.getElementById('neteasePreview');
-    const neteaseTrack = document.getElementById('neteaseTrack');
-    const neteaseLyric = document.getElementById('neteaseLyric');
-    const neteaseTrans = document.getElementById('neteaseTrans');
-    const statusEl = document.getElementById('status');
-    const roomInfo = document.getElementById('roomInfo');
-    const titleInp = document.getElementById('titleInp');
-    const posInp = document.getElementById('posInp');
+    (function () {
+      var sdk = window.JackYunDesktop || window.JackYun;
+      var lanBadge = document.getElementById('lanBadge');
+      var lanToggleBtn = document.getElementById('lanToggleBtn');
+      var pinText = document.getElementById('pinText');
+      var roomInfo = document.getElementById('roomInfo');
+      var copyRoomBtn = document.getElementById('copyRoomBtn');
+      var neteaseBadge = document.getElementById('neteaseBadge');
+      var neteasePreview = document.getElementById('neteasePreview');
+      var neteaseTrack = document.getElementById('neteaseTrack');
+      var neteaseLyric = document.getElementById('neteaseLyric');
+      var neteaseTrans = document.getElementById('neteaseTrans');
+      var eqBars = document.getElementById('eqBars');
+      var statusEl = document.getElementById('status');
+      var titleInp = document.getElementById('titleInp');
+      var posInp = document.getElementById('posInp');
+      var rateSel = document.getElementById('rateSel');
 
-    async function callLan(action, extra) {
-      const res = await fetch('/__desktop/v1/lan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, ...(extra || {}) }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'LAN 请求失败');
-      return data.result;
-    }
+      var lanRunning = false;
+      var latestShareUrl = '';
 
-    async function refresh() {
-      const info = await callLan('status');
-      badge.textContent = info.running ? '局域网在线 · ' + info.peerCount + ' 台终端' : '局域网未启动';
-      neteaseBadge.textContent = info.neteaseBridge ? '网易云广播中' : '未开启';
-      roomInfo.textContent = info.running
-        ? (info.urls.join(' · ') || '127.0.0.1:' + info.port) + ' ｜ 配对码: ' + info.pin
-        : '尚未启动局域网服务（点击上方按钮可一键启动）';
+      function callLanApi(action, extra) {
+        if (!sdk || !sdk.api) return Promise.reject(new Error('Desktop SDK 未就绪'));
+        return sdk.api('/__desktop/v1/lan', {
+          method: 'POST',
+          body: Object.assign({ action: action }, extra || {}),
+        }).then(function (data) {
+          return (data && data.result !== undefined) ? data.result : data;
+        });
+      }
 
-      if (info.music && info.music.source === 'netease') {
-        neteasePreview.style.display = 'block';
-        neteaseTrack.textContent = (info.music.playing ? '▶ ' : '⏸ ') + info.music.title + (info.music.artist ? ' · ' + info.music.artist : '');
-        const lines = Array.isArray(info.music.lyrics) ? info.music.lyrics : [];
-        const pos = Number(info.music.positionSec || 0) + (info.music.playing ? Math.max(0, (Date.now() - (info.music.updatedAtMs || Date.now())) / 1000) * (info.music.playbackRate || 1) : 0);
-        let active = null;
-        for (const line of lines) {
-          if (line.timeSec <= pos + 0.15) active = line;
-          else break;
+      function renderState(info) {
+        info = info || {};
+        lanRunning = Boolean(info.running);
+        lanBadge.className = lanRunning ? 'pill on' : 'pill';
+        lanBadge.innerHTML = '<span class="dot"></span><span>' + (lanRunning ? ('局域网在线 · ' + (info.peerCount || 0) + ' 台终端') : '局域网未启动') + '</span>';
+        lanToggleBtn.textContent = lanRunning ? '停止局域网' : '启动局域网';
+        neteaseBadge.textContent = info.neteaseBridge ? '网易云广播中' : '未开启';
+        neteaseBadge.className = info.neteaseBridge ? 'pill on' : 'pill rose';
+
+        if (lanRunning) {
+          pinText.textContent = info.pin || '------';
+          var urls = Array.isArray(info.urls) && info.urls.length ? info.urls : [('http://127.0.0.1:' + (info.port || ''))];
+          roomInfo.textContent = urls.join('  ·  ');
+          latestShareUrl = urls[0] + (info.pin ? ('/?pin=' + encodeURIComponent(info.pin)) : '');
+        } else {
+          pinText.textContent = '------';
+          roomInfo.textContent = '尚未启动局域网服务（点击右上角或开启网易云广播即可自动启动）';
+          latestShareUrl = '';
         }
-        neteaseLyric.textContent = active ? active.text : (lines[0]?.text || '播放中 · 暂无滚动歌词');
-        neteaseTrans.textContent = active && active.translation ? active.translation : '';
-      } else {
-        neteasePreview.style.display = info.neteaseBridge ? 'block' : 'none';
+
+        if (info.music && info.music.source === 'netease') {
+          neteasePreview.style.display = 'flex';
+          eqBars.classList.toggle('playing', Boolean(info.music.playing));
+          neteaseTrack.textContent = (info.music.playing ? '▶ ' : '⏸ ') + info.music.title + (info.music.artist ? ' · ' + info.music.artist : '');
+          var lines = Array.isArray(info.music.lyrics) ? info.music.lyrics : [];
+          var pos = Number(info.music.positionSec || 0) + (info.music.playing
+            ? Math.max(0, (Date.now() - (info.music.updatedAtMs || Date.now())) / 1000) * (info.music.playbackRate || 1)
+            : 0);
+          var active = null;
+          for (var i = 0; i < lines.length; i++) {
+            if (lines[i].timeSec <= pos + 0.15) active = lines[i];
+            else break;
+          }
+          neteaseLyric.textContent = active ? active.text : ((lines[0] && lines[0].text) || '播放中 · 暂无滚动歌词');
+          neteaseTrans.textContent = (active && active.translation) ? active.translation : '';
+        } else {
+          eqBars.classList.remove('playing');
+          neteasePreview.style.display = info.neteaseBridge ? 'flex' : 'none';
+        }
+
+        if (info.music && info.music.title && !titleInp.value) {
+          titleInp.value = info.music.title;
+        }
       }
 
-      if (info.music && info.music.title && !titleInp.value) {
-        titleInp.value = info.music.title;
+      function refresh() {
+        if (!sdk) return Promise.resolve();
+        var req = sdk.lan ? sdk.lan.status() : callLanApi('status');
+        return req.then(renderState).catch(function (err) {
+          statusEl.textContent = err && err.message ? err.message : '读取状态失败';
+        });
       }
-    }
 
-    document.getElementById('neteaseStartBtn').onclick = async () => {
-      try {
-        statusEl.textContent = '正在启动局域网网易云实时广播…';
-        await callLan('netease-bridge-start');
-        statusEl.textContent = '已开启网易云局域网实时广播，同局域网设备打开下方地址并输入配对码即可同步歌词与遥控。';
-        await refresh();
-      } catch (err) {
-        statusEl.textContent = err.message;
+      lanToggleBtn.onclick = function () {
+        if (!sdk || !sdk.lan) return;
+        var p = lanRunning ? sdk.lan.stop() : sdk.lan.start();
+        p.then(function (st) {
+          renderState(st);
+          statusEl.textContent = lanRunning ? '局域网同步服务已启动' : '局域网同步服务已停止';
+        }).catch(function (err) {
+          statusEl.textContent = err.message;
+        });
+      };
+
+      copyRoomBtn.onclick = function () {
+        if (!latestShareUrl) {
+          statusEl.textContent = '请先启动局域网服务';
+          return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(latestShareUrl).then(function () {
+            statusEl.textContent = '已复制直连地址：' + latestShareUrl;
+          }).catch(function () {});
+        }
+      };
+
+      document.getElementById('neteaseStartBtn').onclick = function () {
+        statusEl.textContent = '正在启动网易云实时广播…';
+        callLanApi('netease-bridge-start').then(function () {
+          statusEl.textContent = '已开启网易云实时广播，同局域网设备打开房间地址即可同步歌词与遥控。';
+          return refresh();
+        }).catch(function (err) {
+          statusEl.textContent = '启动失败：' + err.message;
+        });
+      };
+
+      document.getElementById('neteaseStopBtn').onclick = function () {
+        callLanApi('netease-bridge-stop').then(function () {
+          statusEl.textContent = '已停止网易云局域网广播。';
+          return refresh();
+        }).catch(function (err) {
+          statusEl.textContent = err.message;
+        });
+      };
+
+      function controlNetease(command) {
+        if (!sdk || !sdk.api) return;
+        sdk.api('/__desktop/v1/lyrics', {
+          method: 'POST',
+          body: { action: 'control', command: command },
+        }).then(function () {
+          setTimeout(refresh, 260);
+        }).catch(function (err) {
+          statusEl.textContent = '遥控失败：' + err.message;
+        });
       }
-    };
 
-    document.getElementById('neteaseStopBtn').onclick = async () => {
-      try {
-        await callLan('netease-bridge-stop');
-        statusEl.textContent = '已停止网易云局域网广播。';
-        await refresh();
-      } catch (err) {
-        statusEl.textContent = err.message;
+      document.getElementById('ncPrevBtn').onclick = function () { controlNetease('prev'); };
+      document.getElementById('ncPlayBtn').onclick = function () { controlNetease('playpause'); };
+      document.getElementById('ncNextBtn').onclick = function () { controlNetease('next'); };
+
+      function sendMusic(playing) {
+        if (!sdk || !sdk.lan) return;
+        var title = titleInp.value.trim() || '未命名曲目';
+        var positionSec = Number(posInp.value) || 0;
+        var playbackRate = Number(rateSel.value) || 1;
+        sdk.lan.broadcast('music:sync', {
+          title: title,
+          playing: playing,
+          positionSec: positionSec,
+          playbackRate: playbackRate,
+        }).then(function () {
+          if (sdk.storage) sdk.storage.set('lastTrack', { title: title, positionSec: positionSec }).catch(function () {});
+          statusEl.textContent = (playing ? '已广播同步播放：' : '已广播同步暂停：') + title + '（' + positionSec + 's · ' + playbackRate + 'x）';
+          return refresh();
+        }).catch(function (err) {
+          statusEl.textContent = '广播失败：' + err.message;
+        });
       }
-    };
 
-    async function controlNetease(command) {
-      await fetch('/__desktop/v1/lyrics', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'control', command }),
-      }).catch(() => {});
-      setTimeout(() => void refresh(), 250);
-    }
-    document.getElementById('ncPrevBtn').onclick = () => void controlNetease('prev');
-    document.getElementById('ncPlayBtn').onclick = () => void controlNetease('playpause');
-    document.getElementById('ncNextBtn').onclick = () => void controlNetease('next');
+      document.getElementById('playBtn').onclick = function () { sendMusic(true); };
+      document.getElementById('pauseBtn').onclick = function () { sendMusic(false); };
+      document.getElementById('refreshBtn').onclick = function () { refresh(); };
 
-    async function sendMusic(playing) {
-      const title = titleInp.value.trim() || '未命名曲目';
-      const positionSec = Number(posInp.value) || 0;
-      try {
-        await sdk.lan.broadcast('music:sync', { title, playing, positionSec, playbackRate: 1 });
-        await sdk.storage.set('lastTrack', { title, positionSec });
-        statusEl.textContent = (playing ? '已广播同步播放：' : '已广播同步暂停：') + title + '（' + positionSec + 's）';
-        await refresh();
-      } catch (err) {
-        statusEl.textContent = err.message;
+      if (sdk && sdk.storage) {
+        sdk.storage.get('lastTrack').then(function (saved) {
+          if (saved && saved.value && saved.value.title) titleInp.value = saved.value.title;
+        }).catch(function () {});
       }
-    }
 
-    document.getElementById('playBtn').onclick = () => void sendMusic(true);
-    document.getElementById('pauseBtn').onclick = () => void sendMusic(false);
-    document.getElementById('refreshBtn').onclick = () => void refresh();
-    sdk.storage.get('lastTrack').then((saved) => {
-      if (saved && saved.value && saved.value.title) titleInp.value = saved.value.title;
-    }).catch(() => {});
-    refresh().catch((err) => { statusEl.textContent = err.message; });
-    setInterval(() => { void refresh().catch(() => {}); }, 2500);
+      refresh();
+      setInterval(function () { refresh(); }, 2500);
+    })();
   </script>
 </body>
 </html>

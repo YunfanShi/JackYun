@@ -617,13 +617,65 @@ function handleModuleRequest(request, response, url) {
       if (!Object.prototype.hasOwnProperty.call(active.manifest.files, normalized)) {
         return sendJson(response, 404, { error: '模块资源不存在或未在清单中声明' });
       }
-      const content = await readFile(join(active.dir, normalized));
-      const mime = MIME_TYPES[extname(normalized).toLowerCase()] || 'application/octet-stream';
+      let content = await readFile(join(active.dir, normalized));
+      const ext = extname(normalized).toLowerCase();
+      const mime = MIME_TYPES[ext] || 'application/octet-stream';
+      // Inline local relative <script src="./..."> and <link rel="stylesheet" href="./..."> declared in manifest.files
+      // so opaque-origin sandboxed iframes (without allow-same-origin) NEVER get 403/CSP-blocked on sub-resources.
+      if (ext === '.html') {
+        let html = content.toString('utf8');
+        const inlineCache = new Map();
+        const readLocalAsset = async (relRef) => {
+          const clean = normalize(String(relRef || '').split(/[?#]/)[0]).replace(/^\.\//, '').replace(/^\/+/, '');
+          if (!clean || clean.includes('..') || !Object.prototype.hasOwnProperty.call(active.manifest.files, clean)) {
+            return null;
+          }
+          if (inlineCache.has(clean)) return inlineCache.get(clean);
+          const txt = await readFile(join(active.dir, clean), 'utf8');
+          inlineCache.set(clean, txt);
+          return txt;
+        };
+        // Inline <link rel="stylesheet" href="./...">
+        const linkMatches = [...html.matchAll(/<link\b[^>]*rel=["']?stylesheet["']?[^>]*href=["'](\.?\/?[^"']+\.css(?:\?[^"']*)?)["'][^>]*>/gi)];
+        for (const m of linkMatches) {
+          const css = await readLocalAsset(m[1]);
+          if (css !== null) {
+            html = html.replace(m[0], () => `<style data-inlined-src="${m[1]}">\n${css}\n</style>`);
+          }
+        }
+        // Inline <script src="./..."></script>
+        const scriptMatches = [...html.matchAll(/<script\b[^>]*src=["'](\.?\/?[^"']+\.m?js(?:\?[^"']*)?)["'][^>]*>\s*<\/script>/gi)];
+        for (const m of scriptMatches) {
+          const js = await readLocalAsset(m[1]);
+          if (js !== null) {
+            const safeJs = js.replace(/<\/script>/gi, '<\\/script>');
+            html = html.replace(m[0], () => `<script data-inlined-src="${m[1]}">\n${safeJs}\n</script>`);
+          }
+        }
+        // Auto-inject JackYun SDK (window.JackYun + unified Indigo Glass theme sync) if not already loaded
+        if (!html.includes('__JACKYUN_SDK_INJECTED__') && !html.includes('module-sdk.js')) {
+          try {
+            const sdkPath = join(__dirname, 'module-sdk.js');
+            const sdkJs = (await readFile(sdkPath, 'utf8')).replace(/<\/script>/gi, '<\\/script>');
+            const sdkTag = `<script data-jy-sdk="1">window.__JACKYUN_SDK_INJECTED__=1;\n${sdkJs}\n</script>`;
+            if (/<head\b[^>]*>/i.test(html)) {
+              html = html.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${sdkTag}`);
+            } else if (/<body\b[^>]*>/i.test(html)) {
+              html = html.replace(/<body\b[^>]*>/i, (bodyTag) => `${sdkTag}\n${bodyTag}`);
+            } else {
+              html = `${sdkTag}\n${html}`;
+            }
+          } catch {
+            // Optional if sdk missing in minimal test
+          }
+        }
+        content = Buffer.from(html, 'utf8');
+      }
       response.writeHead(200, {
         'Content-Type': mime,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'",
+        'Content-Security-Policy': "default-src 'self' http://127.0.0.1:* http://localhost:* data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://127.0.0.1:* http://localhost:* blob:; style-src 'self' 'unsafe-inline' http://127.0.0.1:* http://localhost:*; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:*; frame-ancestors 'self' http://127.0.0.1:* http://localhost:*",
       });
       response.end(content);
     } catch (error) {

@@ -3,123 +3,628 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Bionic Reader</title>
-  <script src="/__desktop/v1/sdk.js"></script>
+  <title>Bionic Reading Studio</title>
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: dark;
+      --bg: transparent;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.08);
+      --input-bg: rgba(12, 14, 28, 0.52);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --border: rgba(165, 180, 252, 0.16);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
+      --accent-soft: rgba(99, 102, 241, 0.22);
+      --reader-dim: rgba(226, 232, 255, 0.72);
+      --reader-bold: #ffffff;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --input-bg: rgba(255, 255, 255, 0.92);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --border: rgba(30, 32, 48, 0.11);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --accent-soft: rgba(79, 70, 229, 0.14);
+      --reader-dim: rgba(24, 26, 36, 0.72);
+      --reader-bold: #0f111a;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
+    }
     * { box-sizing: border-box; }
-    body {
-      margin: 0; padding: 24px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
-      background: #09090b; color: #f4f4f5;
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-    .bar {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 14px 18px; border-radius: 16px;
-      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+    body { padding: 18px; }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
     }
-    .seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: #09090b; border: 1px solid rgba(255,255,255,0.08); }
+    .glass {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
+    }
+    .header {
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: -0.03em;
+      box-shadow: 0 8px 20px -8px rgba(99, 102, 241, 0.65);
+      flex-shrink: 0;
+    }
+    .title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .toolbar {
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .ctrl-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .slider-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 12px;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .slider-pill strong {
+      color: var(--fg);
+      font-variant-numeric: tabular-nums;
+      min-width: 34px;
+      text-align: right;
+    }
+    input[type="range"] {
+      width: 96px;
+      accent-color: #6366f1;
+      cursor: pointer;
+    }
+    .seg {
+      display: inline-flex;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 12px;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+    }
     button {
-      border: 0; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 500;
-      cursor: pointer; background: transparent; color: #8b8b94;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card-alt);
+      color: var(--fg);
+      transition: transform 0.14s ease, border-color 0.16s ease, background-color 0.16s ease, opacity 0.16s ease;
     }
-    button.active, button.primary { background: #f4f4f5; color: #09090b; font-weight: 600; }
-    button.ghost { border: 1px solid rgba(255,255,255,0.1); color: #e4e4e7; }
-    .grid { display: grid; gap: 16px; grid-template-columns: 1fr 1.25fr; }
-    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+    button:hover { border-color: rgba(129, 140, 248, 0.45); }
+    button:active { transform: scale(0.97); }
+    .seg button {
+      border: 1px solid transparent;
+      padding: 5px 10px;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--muted);
+    }
+    .seg button.active {
+      background: var(--accent-soft);
+      border-color: rgba(129, 140, 248, 0.5);
+      color: var(--fg);
+    }
+    button.primary {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 8px 20px -8px rgba(99, 102, 241, 0.6);
+    }
+    .stats-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 4px;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .chip b { color: var(--fg); font-weight: 600; }
+    .grid {
+      display: grid;
+      gap: 14px;
+      grid-template-columns: 1fr 1.28fr;
+    }
+    .grid.focus-only { grid-template-columns: 1fr; }
+    .grid.focus-only .editor-pane { display: none; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .pane-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+    .mini-btn {
+      padding: 4px 9px;
+      font-size: 11px;
+      border-radius: 8px;
+    }
     textarea {
-      width: 100%; min-height: 440px; border-radius: 16px; padding: 18px;
-      background: #111113; border: 1px solid rgba(255,255,255,0.08);
-      color: #e4e4e7; font-size: 14px; line-height: 1.7; resize: vertical; outline: none;
+      width: 100%;
+      min-height: 430px;
+      flex: 1;
+      border: 0;
+      border-radius: 0 0 18px 18px;
+      padding: 18px 20px;
+      background: transparent;
+      color: var(--fg);
+      font-size: 14px;
+      line-height: 1.75;
+      font-family: inherit;
+      resize: vertical;
+      outline: none;
     }
-    textarea:focus { border-color: rgba(255,255,255,0.24); }
     .reader {
-      min-height: 440px; border-radius: 16px; padding: 26px 28px;
-      background: #111113; border: 1px solid rgba(255,255,255,0.08);
-      color: #a1a1aa; line-height: 1.85; font-size: 17px; white-space: pre-wrap;
+      min-height: 430px;
+      flex: 1;
+      padding: 24px 28px;
+      color: var(--reader-dim);
+      line-height: 1.88;
+      font-size: 17px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-y: auto;
+      transition: font-size 0.15s ease, line-height 0.15s ease;
     }
-    .reader b { color: #f4f4f5; font-weight: 700; }
+    .reader b {
+      color: var(--reader-bold);
+      font-weight: 700;
+    }
+    .empty {
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+      padding: 64px 20px;
+    }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      padding: 9px 14px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: 0 10px 26px -8px rgba(99, 102, 241, 0.7);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="bar">
-      <div>
-        <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Bionic Reading Studio</div>
-        <div style="font-size:11px;color:#8b8b94;margin-top:2px;">替代 Bionic · 雅思阅读与 A-Level 英文文献仿生速读工作台</div>
+    <div class="glass header">
+      <div class="brand">
+        <div class="brand-icon">Bi</div>
+        <div>
+          <div class="title" id="titleEl">Bionic Reading Studio</div>
+          <div class="sub" id="subEl">雅思阅读与 A-Level 英文文献仿生速读工作台 · 本地实时渲染</div>
+        </div>
       </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-        <div class="seg" id="strengthSeg">
-          <button type="button" data-s="0.35">轻度</button>
-          <button type="button" data-s="0.48" class="active">标准</button>
-          <button type="button" data-s="0.62">强效</button>
-        </div>
-        <div class="seg" id="sizeSeg">
-          <button type="button" data-sz="15">小</button>
-          <button type="button" data-sz="17" class="active">中</button>
-          <button type="button" data-sz="20">大</button>
-        </div>
-        <button id="saveBtn" class="ghost" type="button">保存到本地</button>
+      <div class="actions">
+        <button id="focusModeBtn" type="button">专注阅读视图</button>
+        <button id="copyBtn" type="button">复制文本</button>
+        <button id="exportBtn" type="button">导出 HTML</button>
+        <button id="saveBtn" class="primary" type="button">保存到本地</button>
       </div>
     </div>
-    <div class="grid">
-      <textarea id="input" placeholder="粘贴任意英文文章、IELTS Reading 真题或 A-Level 讲义…"></textarea>
-      <div id="output" class="reader"></div>
+
+    <div class="glass toolbar">
+      <div class="ctrl-group">
+        <label class="slider-pill">
+          <span id="fixLabel">锚点强度</span>
+          <input id="strengthRange" type="range" min="25" max="68" step="1" value="48" />
+          <strong id="strengthVal">48%</strong>
+        </label>
+        <label class="slider-pill">
+          <span id="sizeLabel">字号</span>
+          <input id="sizeRange" type="range" min="14" max="24" step="1" value="17" />
+          <strong id="sizeVal">17px</strong>
+        </label>
+        <div class="seg" id="spacingSeg">
+          <button type="button" data-lh="1.65">紧凑</button>
+          <button type="button" data-lh="1.88" class="active">舒适</button>
+          <button type="button" data-lh="2.15">宽松</button>
+        </div>
+      </div>
+      <div class="seg" id="sampleSeg">
+        <button type="button" data-sample="ielts" class="active">IELTS 示例</button>
+        <button type="button" data-sample="physics">A-Level 物理</button>
+        <button type="button" data-sample="cs">CS 文献</button>
+      </div>
+    </div>
+
+    <div class="stats-bar">
+      <div class="stat-chips">
+        <span class="chip"><span id="wordsLabel">词数</span> <b id="wordCount">0</b></span>
+        <span class="chip"><span id="charsLabel">字符</span> <b id="charCount">0</b></span>
+        <span class="chip"><span id="normalTimeLabel">常规阅读</span> <b id="normalTime">0m</b></span>
+        <span class="chip"><span id="bionicTimeLabel">仿生速读</span> <b id="bionicTime">0m</b></span>
+      </div>
+      <span id="saveState">已自动同步本地存储</span>
+    </div>
+
+    <div id="grid" class="grid">
+      <div class="glass pane editor-pane">
+        <div class="pane-head">
+          <span id="srcHead">原文输入</span>
+          <div class="pane-tools">
+            <button id="pasteBtn" class="mini-btn" type="button">粘贴</button>
+            <button id="clearBtn" class="mini-btn" type="button">清空</button>
+          </div>
+        </div>
+        <textarea id="input" placeholder="粘贴任意英文文章、IELTS Reading 真题或 A-Level 讲义…"></textarea>
+      </div>
+
+      <div class="glass pane">
+        <div class="pane-head">
+          <span id="outHead">仿生速读预览</span>
+          <span id="fixHint" style="font-weight:500;font-size:11px;">首字母视觉锚定</span>
+        </div>
+        <div id="output" class="reader"></div>
+      </div>
     </div>
   </div>
+  <div id="toast" class="toast"></div>
+
   <script>
     (function () {
+      var sdk = window.JackYunDesktop || window.JackYun;
+      var lang = (sdk && sdk.i18n && sdk.i18n.isEn()) ? 'en' : 'zh';
+      var SAMPLES = {
+        ielts: "Bionic Reading guides the eyes through text with artificial fixation points. As a result, the reader focuses only on the highlighted initial letters while the brain automatically completes the rest of each word.\n\nIn high-pressure IELTS Academic Reading passages, scanning dense paragraphs for key arguments and counter-evidence becomes significantly faster when visual saccades lock onto consistent anchors across every line.",
+        physics: "Simple harmonic motion occurs whenever the restoring acceleration of an oscillating body is directly proportional to its displacement from a fixed equilibrium position and always directed towards that equilibrium point.\n\nIn an ideal undamped oscillator, total mechanical energy remains conserved as kinetic energy and elastic potential energy exchange continuously with a phase difference of half a cycle.",
+        cs: "Modern operating systems isolate untrusted extensions inside sandboxed execution contexts while providing structured inter-process message channels for controlled persistence and hardware acceleration.\n\nBy minimizing synchronous layout thrashing and batching state mutations, interactive study workspaces remain responsive even under heavy local computation."
+      };
+
       var input = document.getElementById('input');
       var output = document.getElementById('output');
-      var saveBtn = document.getElementById('saveBtn');
+      var grid = document.getElementById('grid');
+      var strengthRange = document.getElementById('strengthRange');
+      var strengthVal = document.getElementById('strengthVal');
+      var sizeRange = document.getElementById('sizeRange');
+      var sizeVal = document.getElementById('sizeVal');
+      var wordCountEl = document.getElementById('wordCount');
+      var charCountEl = document.getElementById('charCount');
+      var normalTimeEl = document.getElementById('normalTime');
+      var bionicTimeEl = document.getElementById('bionicTime');
+      var saveStateEl = document.getElementById('saveState');
+      var focusModeBtn = document.getElementById('focusModeBtn');
+      var toastEl = document.getElementById('toast');
+
       var strength = 0.48;
-      var sample = "Bionic Reading guides the eyes through text with artificial fixation points. As a result, the reader is only focusing on the highlighted initial letters and lets the brain center complete the word.\n\nPaste your IELTS Reading passage or A-Level Physics / Computer Science notes on the left to start deep-focus speed reading immediately.";
+      var fontSize = 17;
+      var lineHeight = 1.88;
+      var focusOnly = false;
+      var toastTimer = null;
+      var autoSaveTimer = null;
+
+      function t(zh, en) { return lang === 'en' ? en : zh; }
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
+      }
 
       function escapeHtml(str) {
-        return str.replace(/[&<>"]/g, function (c) {
+        return String(str || '').replace(/[&<>"]/g, function (c) {
           return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
         });
       }
 
-      function renderBionic() {
-        var text = input.value || sample;
-        var html = escapeHtml(text).replace(/\b([A-Za-z]{2,})\b/g, function (word) {
+      function toBionicHtml(text) {
+        return escapeHtml(text).replace(/\b([A-Za-z]{2,})\b/g, function (word) {
           var boldLen = Math.max(1, Math.min(word.length - 1, Math.ceil(word.length * strength)));
           return '<b>' + word.slice(0, boldLen) + '</b>' + word.slice(boldLen);
         });
-        output.innerHTML = html;
       }
 
-      input.addEventListener('input', renderBionic);
-      document.querySelectorAll('#strengthSeg button').forEach(function (btn) {
-        btn.onclick = function () {
-          strength = Number(btn.getAttribute('data-s'));
-          document.querySelectorAll('#strengthSeg button').forEach(function (b) { b.classList.toggle('active', b === btn); });
-          renderBionic();
-        };
-      });
-      document.querySelectorAll('#sizeSeg button').forEach(function (btn) {
-        btn.onclick = function () {
-          output.style.fontSize = btn.getAttribute('data-sz') + 'px';
-          document.querySelectorAll('#sizeSeg button').forEach(function (b) { b.classList.toggle('active', b === btn); });
-        };
-      });
-      saveBtn.onclick = function () {
-        window.JackYunDesktop.storage.set('last_article', input.value).then(function () {
-          saveBtn.textContent = '已保存';
-          setTimeout(function () { saveBtn.textContent = '保存到本地'; }, 1400);
-        });
-      };
+      function formatDuration(words, wpm) {
+        if (!words) return '0s';
+        var sec = Math.max(1, Math.round((words / wpm) * 60));
+        if (sec < 60) return sec + 's';
+        var m = Math.floor(sec / 60);
+        var s = sec % 60;
+        return s ? (m + 'm ' + s + 's') : (m + 'm');
+      }
 
-      window.JackYunDesktop.storage.get('last_article').then(function (res) {
-        if (res && typeof res.value === 'string' && res.value.trim()) input.value = res.value;
-        else input.value = sample;
+      function renderBionic() {
+        var text = input.value || '';
+        var trimmed = text.trim();
+        var words = trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
+        wordCountEl.textContent = String(words);
+        charCountEl.textContent = String(text.length);
+        normalTimeEl.textContent = formatDuration(words, 220);
+        bionicTimeEl.textContent = formatDuration(words, 320);
+
+        output.style.fontSize = fontSize + 'px';
+        output.style.lineHeight = String(lineHeight);
+
+        if (!trimmed) {
+          output.innerHTML = '<div class="empty">' + escapeHtml(t('在左侧粘贴或输入英文内容，或点击上方示例即可开始仿生速读。', 'Paste or type English text on the left, or pick a sample above to start Bionic Reading.')) + '</div>';
+          return;
+        }
+        output.innerHTML = toBionicHtml(text);
+      }
+
+      function applyI18n() {
+        document.getElementById('subEl').textContent = t('雅思阅读与 A-Level 英文文献仿生速读工作台 · 本地实时渲染', 'Speed-reading studio for IELTS & A-Level texts · Instant local rendering');
+        focusModeBtn.textContent = focusOnly ? t('分栏编辑视图', 'Split View') : t('专注阅读视图', 'Focus Reader');
+        document.getElementById('copyBtn').textContent = t('复制文本', 'Copy Text');
+        document.getElementById('exportBtn').textContent = t('导出 HTML', 'Export HTML');
+        document.getElementById('saveBtn').textContent = t('保存到本地', 'Save Locally');
+        document.getElementById('fixLabel').textContent = t('锚点强度', 'Fixation');
+        document.getElementById('sizeLabel').textContent = t('字号', 'Size');
+        document.getElementById('wordsLabel').textContent = t('词数', 'Words');
+        document.getElementById('charsLabel').textContent = t('字符', 'Chars');
+        document.getElementById('normalTimeLabel').textContent = t('常规阅读', 'Standard');
+        document.getElementById('bionicTimeLabel').textContent = t('仿生速读', 'Bionic');
+        document.getElementById('srcHead').textContent = t('原文输入', 'Source Text');
+        document.getElementById('outHead').textContent = t('仿生速读预览', 'Bionic Preview');
+        document.getElementById('fixHint').textContent = t('首字母视觉锚定', 'Visual fixation anchors');
+        document.getElementById('pasteBtn').textContent = t('粘贴', 'Paste');
+        document.getElementById('clearBtn').textContent = t('清空', 'Clear');
+        input.placeholder = t('粘贴任意英文文章、IELTS Reading 真题或 A-Level 讲义…', 'Paste any English article, IELTS Reading passage, or A-Level notes…');
         renderBionic();
-      }).catch(function () {
-        input.value = sample;
+      }
+
+      function persistState(silent) {
+        if (!sdk || !sdk.storage) {
+          if (!silent) showToast(t('当前为离线预览模式', 'Offline preview mode'));
+          return;
+        }
+        var payload = { text: input.value, strength: strength, fontSize: fontSize, lineHeight: lineHeight };
+        Promise.all([
+          sdk.storage.set('bionic_state_v2', payload),
+          sdk.storage.set('last_article', input.value)
+        ]).then(function () {
+          saveStateEl.textContent = t('已保存到本机 SQLite', 'Saved to local SQLite');
+          if (!silent) showToast(t('✓ 已保存到本地', '✓ Saved locally'));
+        }).catch(function () {
+          if (!silent) showToast(t('保存失败', 'Save failed'));
+        });
+      }
+
+      function scheduleAutoSave() {
+        saveStateEl.textContent = t('编辑中…', 'Editing…');
+        if (autoSaveTimer) clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(function () { persistState(true); }, 900);
+      }
+
+      input.addEventListener('input', function () {
         renderBionic();
+        scheduleAutoSave();
       });
+
+      strengthRange.addEventListener('input', function () {
+        var pct = Number(strengthRange.value);
+        strength = pct / 100;
+        strengthVal.textContent = pct + '%';
+        renderBionic();
+        scheduleAutoSave();
+      });
+
+      sizeRange.addEventListener('input', function () {
+        fontSize = Number(sizeRange.value);
+        sizeVal.textContent = fontSize + 'px';
+        renderBionic();
+        scheduleAutoSave();
+      });
+
+      document.querySelectorAll('#spacingSeg button').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          lineHeight = Number(btn.getAttribute('data-lh'));
+          document.querySelectorAll('#spacingSeg button').forEach(function (b) { b.classList.toggle('active', b === btn); });
+          renderBionic();
+          scheduleAutoSave();
+        });
+      });
+
+      document.querySelectorAll('#sampleSeg button').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var key = btn.getAttribute('data-sample');
+          if (!SAMPLES[key]) return;
+          document.querySelectorAll('#sampleSeg button').forEach(function (b) { b.classList.toggle('active', b === btn); });
+          input.value = SAMPLES[key];
+          renderBionic();
+          scheduleAutoSave();
+        });
+      });
+
+      focusModeBtn.addEventListener('click', function () {
+        focusOnly = !focusOnly;
+        grid.classList.toggle('focus-only', focusOnly);
+        focusModeBtn.classList.toggle('active', focusOnly);
+        focusModeBtn.textContent = focusOnly ? t('分栏编辑视图', 'Split View') : t('专注阅读视图', 'Focus Reader');
+      });
+
+      document.getElementById('pasteBtn').addEventListener('click', function () {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          navigator.clipboard.readText().then(function (clip) {
+            if (clip) {
+              input.value = clip;
+              renderBionic();
+              scheduleAutoSave();
+              showToast(t('已粘贴剪贴板内容', 'Pasted from clipboard'));
+            }
+          }).catch(function () {
+            showToast(t('请直接在输入框中按 ⌘V / Ctrl+V 粘贴', 'Press ⌘V / Ctrl+V inside the editor'));
+          });
+        } else {
+          showToast(t('请直接在输入框中按 ⌘V / Ctrl+V 粘贴', 'Press ⌘V / Ctrl+V inside the editor'));
+        }
+      });
+
+      document.getElementById('clearBtn').addEventListener('click', function () {
+        input.value = '';
+        renderBionic();
+        scheduleAutoSave();
+      });
+
+      document.getElementById('copyBtn').addEventListener('click', function () {
+        var text = input.value.trim();
+        if (!text) return showToast(t('没有可复制的内容', 'Nothing to copy'));
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            showToast(t('✓ 已复制原文', '✓ Copied text'));
+          }).catch(function () { showToast(t('复制失败', 'Copy failed')); });
+        }
+      });
+
+      document.getElementById('exportBtn').addEventListener('click', function () {
+        var text = input.value.trim();
+        if (!text) return showToast(t('请先输入文章内容', 'Enter text first'));
+        var htmlDoc = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bionic Reading Export</title><style>body{max-width:760px;margin:48px auto;padding:0 24px;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;font-size:' + fontSize + 'px;line-height:' + lineHeight + ';color:#334155;white-space:pre-wrap;}b{color:#0f172a;font-weight:700;}</style></head><body>' + toBionicHtml(text) + '</body></html>';
+        var blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'bionic-reading.html';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        showToast(t('✓ 已导出 HTML 文件', '✓ Exported HTML file'));
+      });
+
+      document.getElementById('saveBtn').addEventListener('click', function () { persistState(false); });
+
+      if (sdk && sdk.i18n && sdk.i18n.onChange) {
+        sdk.i18n.onChange(function (next) {
+          lang = next === 'en' ? 'en' : 'zh';
+          applyI18n();
+        });
+      }
+
+      function hydrate() {
+        if (!sdk || !sdk.storage) {
+          input.value = SAMPLES.ielts;
+          applyI18n();
+          return;
+        }
+        sdk.storage.get('bionic_state_v2').then(function (res) {
+          if (res && res.value && typeof res.value === 'object') {
+            var v = res.value;
+            input.value = typeof v.text === 'string' && v.text.trim() ? v.text : SAMPLES.ielts;
+            if (typeof v.strength === 'number') {
+              strength = Math.max(0.25, Math.min(0.68, v.strength));
+              strengthRange.value = String(Math.round(strength * 100));
+              strengthVal.textContent = Math.round(strength * 100) + '%';
+            }
+            if (typeof v.fontSize === 'number') {
+              fontSize = Math.max(14, Math.min(24, v.fontSize));
+              sizeRange.value = String(fontSize);
+              sizeVal.textContent = fontSize + 'px';
+            }
+            if (typeof v.lineHeight === 'number') {
+              lineHeight = v.lineHeight;
+              document.querySelectorAll('#spacingSeg button').forEach(function (b) {
+                b.classList.toggle('active', Math.abs(Number(b.getAttribute('data-lh')) - lineHeight) < 0.05);
+              });
+            }
+            applyI18n();
+            return;
+          }
+          return sdk.storage.get('last_article').then(function (legacy) {
+            input.value = (legacy && typeof legacy.value === 'string' && legacy.value.trim()) ? legacy.value : SAMPLES.ielts;
+            applyI18n();
+          });
+        }).catch(function () {
+          input.value = SAMPLES.ielts;
+          applyI18n();
+        });
+      }
+
+      hydrate();
     })();
   </script>
 </body>

@@ -4,159 +4,335 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Keep Awake</title>
-  <script src="/__desktop/v1/sdk.js"></script>
   <style>
     :root {
       color-scheme: dark;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.08);
+      --border: rgba(165, 180, 252, 0.16);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
       --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.16);
-      --bg: #09090b;
-      --card: rgba(255, 255, 255, 0.045);
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #f4f4f5;
-      --muted: #8b8b94;
+      --amber-glow: rgba(245, 158, 11, 0.32);
+      --ring-track: rgba(165, 180, 252, 0.14);
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --border: rgba(30, 32, 48, 0.11);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --amber: #d97706;
+      --amber-glow: rgba(217, 119, 6, 0.22);
+      --ring-track: rgba(79, 70, 229, 0.12);
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      padding: 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
-      background: radial-gradient(120% 70% at 50% 0%, rgba(255,255,255,0.04) 0%, var(--bg) 60%);
-      color: var(--text);
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
       user-select: none;
+    }
+    body {
       min-height: 100vh;
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .shell {
+      width: 100%;
+      max-width: 420px;
+      padding: 18px;
+      border-radius: 20px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
       display: flex;
       flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      -webkit-font-smoothing: antialiased;
-      transition: background 300ms ease;
+      gap: 8px;
     }
-    body.awake {
-      background: radial-gradient(120% 70% at 50% 0%, var(--amber-soft) 0%, var(--bg) 62%);
-    }
-    .header { display: flex; align-items: center; justify-content: space-between; }
     .pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 10px; border-radius: 999px;
-      background: var(--card); border: 1px solid var(--border);
-      font-size: 11px; font-weight: 600; color: #e4e4e7;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--fg);
     }
-    .dot { width: 6px; height: 6px; border-radius: 999px; background: #71717a; }
-    .dot.on { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
-    .engine { font-size: 10.5px; color: #71717a; font-family: ui-monospace, SFMono-Regular, monospace; }
-    .orb-stage {
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--muted);
+      transition: all 240ms ease;
+    }
+    .dot.on {
+      background: var(--amber);
+      box-shadow: 0 0 10px var(--amber);
+    }
+    .engine {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 4px 8px;
+      border-radius: 8px;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+    }
+    .ring-stage {
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 10px;
-      padding: 10px 0;
+      padding: 6px 0 2px;
     }
-    .orb {
-      width: 78px;
-      height: 78px;
-      border-radius: 999px;
+    .ring-wrap {
+      position: relative;
+      width: 148px;
+      height: 148px;
       display: grid;
       place-items: center;
-      background: rgba(255, 255, 255, 0.04);
+    }
+    .ring-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+    }
+    .ring-track {
+      fill: none;
+      stroke: var(--ring-track);
+      stroke-width: 7;
+    }
+    .ring-progress {
+      fill: none;
+      stroke: url(#awakeGrad);
+      stroke-width: 7;
+      stroke-linecap: round;
+      stroke-dasharray: 389.56;
+      stroke-dashoffset: 389.56;
+      transition: stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+      opacity: 0.35;
+    }
+    body.awake .ring-progress {
+      opacity: 1;
+      filter: drop-shadow(0 0 8px rgba(129, 140, 248, 0.5));
+    }
+    body.awake.indef .ring-progress {
+      stroke-dashoffset: 0;
+      animation: ringBreath 2.6s ease-in-out infinite;
+    }
+    @keyframes ringBreath {
+      0%, 100% { opacity: 0.72; }
+      50% { opacity: 1; }
+    }
+    .ring-core {
+      width: 112px;
+      height: 112px;
+      border-radius: 999px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      background: var(--card-alt);
       border: 1px solid var(--border);
-      font-size: 30px;
-      color: #71717a;
-      transition: all 280ms cubic-bezier(0.32, 0.72, 0, 1);
+      transition: all 280ms cubic-bezier(0.22, 1, 0.36, 1);
     }
-    body.awake .orb {
-      background: radial-gradient(circle at 35% 30%, #fde68a 0%, #f59e0b 52%, #b45309 100%);
-      border-color: rgba(253, 230, 138, 0.6);
-      color: #09090b;
-      box-shadow: 0 0 32px rgba(245, 158, 11, 0.45), inset 0 1px 2px rgba(255,255,255,0.6);
-      animation: awakePulse 2.4s ease-in-out infinite;
+    body.awake .ring-core {
+      background: radial-gradient(circle at 30% 25%, rgba(129, 140, 248, 0.24), rgba(139, 92, 246, 0.08) 70%);
+      border-color: rgba(129, 140, 248, 0.45);
+      box-shadow: 0 0 28px rgba(99, 102, 241, 0.24);
     }
-    @keyframes awakePulse {
-      0%, 100% { transform: scale(1); }
-      50% { transform: scale(1.045); }
+    .bolt-icon {
+      width: 24px;
+      height: 24px;
+      color: var(--muted);
+      transition: color 240ms ease, transform 240ms ease;
+    }
+    body.awake .bolt-icon {
+      color: var(--amber);
+      transform: scale(1.08);
+      filter: drop-shadow(0 0 8px var(--amber-glow));
     }
     .state {
-      font-size: 30px;
-      font-weight: 600;
+      font-size: 22px;
+      font-weight: 700;
       letter-spacing: -0.03em;
       font-variant-numeric: tabular-nums;
       line-height: 1.1;
     }
-    .sub { text-align: center; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
-    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .sub {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+      max-width: 300px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
     button {
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 8px;
-      font-size: 11.5px;
+      border-radius: 12px;
+      padding: 9px 8px;
+      font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      background: var(--card);
-      color: #e4e4e7;
-      transition: transform 140ms ease, border-color 160ms ease, background-color 160ms ease;
+      background: var(--card-alt);
+      color: var(--fg);
+      transition: transform 120ms ease, border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
     }
-    button:hover { border-color: rgba(255,255,255,0.24); color: #fff; }
-    button:active { transform: scale(0.97); }
-    .controls { display: flex; gap: 8px; }
+    button:hover {
+      border-color: rgba(129, 140, 248, 0.5);
+    }
+    button:active {
+      transform: scale(0.97);
+    }
+    button.preset-active {
+      background: rgba(99, 102, 241, 0.2);
+      border-color: rgba(129, 140, 248, 0.65);
+      color: var(--fg);
+      box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.16);
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+    }
     .primary {
       flex: 1;
-      background: #f4f4f5;
-      color: #09090b;
-      border-color: #f4f4f5;
-      padding: 10px;
-      font-size: 12.5px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 8px 22px -8px rgba(99, 102, 241, 0.55);
+      padding: 11px 14px;
+      font-size: 13px;
     }
-    body.awake .primary {
-      background: rgba(245, 158, 11, 0.18);
-      color: #fde68a;
-      border-color: rgba(245, 158, 11, 0.45);
+    .primary:hover {
+      filter: brightness(1.06);
+    }
+    .stop-btn {
+      flex: 1;
+      background: rgba(245, 158, 11, 0.16);
+      color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      padding: 11px 14px;
+      font-size: 13px;
+    }
+    .stop-btn:hover {
+      background: rgba(245, 158, 11, 0.24);
+    }
+    .island-btn {
+      padding: 11px 13px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .err {
+      font-size: 11.5px;
+      color: #f87171;
+      text-align: center;
+      min-height: 16px;
     }
   </style>
 </head>
 <body>
-  <div class="header">
-    <span class="pill"><span id="dot" class="dot"></span><span id="statusLabel">待机</span></span>
-    <span class="engine">macOS caffeinate</span>
-  </div>
+  <div class="shell">
+    <div class="header">
+      <span class="pill"><span id="dot" class="dot"></span><span id="statusLabel">待机</span></span>
+      <span class="engine">macOS caffeinate</span>
+    </div>
 
-  <div class="orb-stage">
-    <div id="orb" class="orb">⚡</div>
-    <div id="state" class="state">已关闭</div>
-    <div id="sub" class="sub">防止学习、模型下载或长任务时息屏休眠</div>
-  </div>
+    <div class="ring-stage">
+      <div class="ring-wrap">
+        <svg class="ring-svg" viewBox="0 0 140 140" aria-hidden="true">
+          <defs>
+            <linearGradient id="awakeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#6366f1" />
+              <stop offset="55%" stop-color="#8b5cf6" />
+              <stop offset="100%" stop-color="#f59e0b" />
+            </linearGradient>
+          </defs>
+          <circle class="ring-track" cx="70" cy="70" r="62"></circle>
+          <circle id="ringProgress" class="ring-progress" cx="70" cy="70" r="62"></circle>
+        </svg>
+        <div class="ring-core">
+          <svg class="bolt-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M13 2L4.5 13.5h6L9.5 22l9-11.5h-6L13 2z" />
+          </svg>
+          <div id="state" class="state">已关闭</div>
+        </div>
+      </div>
+      <div id="sub" class="sub">防止学习、模型下载或长任务时息屏休眠</div>
+    </div>
 
-  <div class="grid">
-    <button type="button" data-min="30">30m</button>
-    <button type="button" data-min="60">1h</button>
-    <button type="button" data-min="120">2h</button>
-    <button type="button" data-min="0" id="indefBtn">无限</button>
-  </div>
+    <div class="grid" id="presetGrid">
+      <button type="button" data-min="30">30m</button>
+      <button type="button" data-min="60">1h</button>
+      <button type="button" data-min="120">2h</button>
+      <button type="button" data-min="0" id="indefBtn">无限</button>
+    </div>
 
-  <div class="controls">
-    <button id="toggleBtn" class="primary" type="button">开启防休眠</button>
-    <button id="islandBtn" type="button">灵动岛</button>
+    <div class="controls">
+      <button id="toggleBtn" class="primary" type="button">开启防休眠</button>
+      <button id="islandBtn" class="island-btn" type="button">灵动岛</button>
+    </div>
+
+    <div id="errEl" class="err"></div>
   </div>
 
   <script>
     (function () {
-      var sdk = window.JackYunDesktop;
-      var lang = (new URLSearchParams(location.search).get('lang') === 'en') ? 'en' : 'zh';
-      var info = { active: false, remainingSec: null, indefinite: false };
+      var sdk = window.JackYunDesktop || window.JackYun;
+      var CIRC = 2 * Math.PI * 62;
+      var lang = (sdk && sdk.i18n && sdk.i18n.getLang) ? sdk.i18n.getLang() : ((new URLSearchParams(location.search).get('lang') === 'en') ? 'en' : 'zh');
+      var info = { active: false, remainingSec: null, indefinite: false, startedAtMs: null, expiresAtMs: null };
+      var selectedMin = 60;
 
       var dot = document.getElementById('dot');
       var statusLabel = document.getElementById('statusLabel');
       var stateEl = document.getElementById('state');
       var subEl = document.getElementById('sub');
+      var errEl = document.getElementById('errEl');
       var toggleBtn = document.getElementById('toggleBtn');
       var islandBtn = document.getElementById('islandBtn');
       var indefBtn = document.getElementById('indefBtn');
+      var ringProgress = document.getElementById('ringProgress');
+      var presetBtns = Array.prototype.slice.call(document.querySelectorAll('button[data-min]'));
 
       function fmt(sec) {
-        var h = Math.floor(sec / 3600);
-        var m = Math.floor((sec % 3600) / 60);
-        var s = sec % 60;
-        if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
-        return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+        var s = Math.max(0, Math.floor(sec));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var rem = s % 60;
+        if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(rem).padStart(2, '0');
+        return String(m).padStart(2, '0') + ':' + String(rem).padStart(2, '0');
       }
 
       function syncIsland(summonNow) {
@@ -172,76 +348,133 @@
           source: 'custom',
           label: label,
           subtitle: 'macOS caffeinate',
-          accent: '#f59e0b',
+          accent: '#818cf8',
           icon: 'bolt',
           path: '/plugins?open=keep-awake',
           summon: Boolean(summonNow),
         }).catch(function () {});
       }
 
+      function updateRing() {
+        if (!info.active) {
+          ringProgress.style.strokeDashoffset = String(CIRC);
+          return;
+        }
+        if (info.indefinite || info.remainingSec === null) {
+          ringProgress.style.strokeDashoffset = '0';
+          return;
+        }
+        var totalSec = (info.startedAtMs && info.expiresAtMs && info.expiresAtMs > info.startedAtMs)
+          ? Math.max(1, Math.round((info.expiresAtMs - info.startedAtMs) / 1000))
+          : Math.max(1, selectedMin * 60 || 3600);
+        var ratio = Math.max(0, Math.min(1, info.remainingSec / totalSec));
+        ringProgress.style.strokeDashoffset = String(CIRC * (1 - ratio));
+      }
+
+      function updatePresetHighlights() {
+        var activeMin = null;
+        if (info.active) {
+          if (info.indefinite || info.remainingSec === null) {
+            activeMin = 0;
+          } else if (info.startedAtMs && info.expiresAtMs) {
+            activeMin = Math.round((info.expiresAtMs - info.startedAtMs) / 60000);
+          } else {
+            activeMin = selectedMin;
+          }
+        }
+        presetBtns.forEach(function (btn) {
+          var min = Number(btn.getAttribute('data-min') || 0);
+          btn.classList.toggle('preset-active', activeMin !== null && activeMin === min);
+        });
+      }
+
       function render() {
         var en = lang === 'en';
-        document.body.classList.toggle('awake', Boolean(info.active));
-        dot.className = 'dot' + (info.active ? ' on' : '');
-        statusLabel.textContent = info.active ? (en ? 'Awake' : '防休眠中') : (en ? 'Standby' : '待机');
+        var isAwake = Boolean(info.active);
+        var isIndef = isAwake && (info.indefinite || info.remainingSec === null);
+        document.body.classList.toggle('awake', isAwake);
+        document.body.classList.toggle('indef', isIndef);
+        dot.className = 'dot' + (isAwake ? ' on' : '');
+        statusLabel.textContent = isAwake ? (en ? 'Awake' : '防休眠中') : (en ? 'Standby' : '待机');
         indefBtn.textContent = en ? '∞' : '无限';
         islandBtn.textContent = en ? 'Island' : '灵动岛';
         subEl.textContent = en
           ? 'Prevents Mac display & system sleep during study or downloads'
           : '防止学习、模型下载或长任务时息屏休眠';
 
-        if (!info.active) {
+        if (!isAwake) {
           stateEl.textContent = en ? 'Off' : '已关闭';
+          toggleBtn.className = 'primary';
           toggleBtn.textContent = en ? 'Keep Mac Awake (∞)' : '开启防休眠（无限）';
           window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Awake Off', running: false }, '*');
-        } else if (info.indefinite || info.remainingSec === null) {
-          stateEl.textContent = en ? '∞ Awake' : '∞ 常亮中';
+        } else if (isIndef) {
+          stateEl.textContent = '∞';
+          toggleBtn.className = 'stop-btn';
           toggleBtn.textContent = en ? 'Stop Keep Awake' : '停止防休眠';
           window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Awake ∞', running: true }, '*');
         } else {
           var t = fmt(info.remainingSec);
           stateEl.textContent = t;
+          toggleBtn.className = 'stop-btn';
           toggleBtn.textContent = en ? 'Stop Keep Awake' : '停止防休眠';
           window.parent.postMessage({ type: 'jackyun-widget-badge', text: t + ' Awake', running: true }, '*');
         }
+
+        updateRing();
+        updatePresetHighlights();
       }
 
       function refresh() {
+        if (!sdk || !sdk.power) {
+          errEl.textContent = 'JackYun Desktop SDK 未就绪';
+          return;
+        }
         sdk.power.status().then(function (res) {
+          errEl.textContent = '';
           info = res || { active: false };
           render();
           syncIsland(false);
         }).catch(function (e) {
-          subEl.textContent = e.message;
+          errEl.textContent = e && e.message ? e.message : '读取状态失败';
         });
       }
 
-      document.querySelectorAll('button[data-min]').forEach(function (btn) {
+      presetBtns.forEach(function (btn) {
         btn.onclick = function () {
+          if (!sdk || !sdk.power) return;
           var min = Number(btn.getAttribute('data-min') || 0);
+          selectedMin = min;
+          errEl.textContent = '';
           sdk.power.start(min).then(function (res) {
-            info = res;
+            info = res || { active: true };
             render();
             syncIsland(true);
             if (sdk.system && sdk.system.notify) {
               sdk.system.notify(
                 lang === 'en' ? 'Keep Awake Enabled' : '防休眠已开启',
-                min > 0 ? (lang === 'en' ? ('Staying awake for ' + min + ' minutes.') : ('保持屏幕常亮 ' + min + ' 分钟。'))
-                        : (lang === 'en' ? 'Staying awake until stopped.' : '持续防休眠直到手动停止。')
+                min > 0
+                  ? (lang === 'en' ? ('Staying awake for ' + min + ' minutes.') : ('保持屏幕常亮 ' + min + ' 分钟。'))
+                  : (lang === 'en' ? 'Staying awake until stopped.' : '持续防休眠直到手动停止。')
               ).catch(function () {});
             }
-          }).catch(function (e) { subEl.textContent = e.message; });
+          }).catch(function (e) {
+            errEl.textContent = e && e.message ? e.message : '启动防休眠失败';
+          });
         };
       });
 
       toggleBtn.onclick = function () {
+        if (!sdk || !sdk.power) return;
         var wasActive = Boolean(info.active);
+        errEl.textContent = '';
         var p = wasActive ? sdk.power.stop() : sdk.power.start(0);
         p.then(function (res) {
-          info = res;
+          info = res || { active: !wasActive };
           render();
           syncIsland(!wasActive);
-        }).catch(function (e) { subEl.textContent = e.message; });
+        }).catch(function (e) {
+          errEl.textContent = e && e.message ? e.message : '切换失败';
+        });
       };
 
       islandBtn.onclick = function () {

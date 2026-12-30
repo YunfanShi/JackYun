@@ -4,63 +4,300 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Python Study Engine</title>
-  <script src="/__desktop/v1/sdk.js"></script>
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: dark;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.08);
+      --input-bg: rgba(12, 14, 28, 0.52);
+      --code-bg: rgba(9, 11, 24, 0.72);
+      --border: rgba(165, 180, 252, 0.16);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
+      --emerald: #34d399;
+      --rose: #fb7185;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --input-bg: rgba(255, 255, 255, 0.92);
+      --code-bg: rgba(15, 23, 42, 0.045);
+      --border: rgba(30, 32, 48, 0.11);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --emerald: #059669;
+      --rose: #e11d48;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
+    }
     * { box-sizing: border-box; }
-    body {
-      margin: 0; padding: 20px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
-      background: #09090b; color: #f4f4f5;
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    body { padding: 18px; }
+    .wrap {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
     .card {
-      padding: 18px; border-radius: 16px;
-      background: #111113; border: 1px solid rgba(255,255,255,0.08);
+      padding: 16px 18px;
+      border-radius: 18px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
     }
-    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(251, 146, 60, 0.24));
+      border: 1px solid rgba(129, 140, 248, 0.35);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+    .title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.02em; }
+    .muted { font-size: 12px; color: var(--muted); line-height: 1.45; }
     .badge {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 10px; border-radius: 999px; font-size: 11px;
-      background: #18181b; border: 1px solid rgba(255,255,255,0.08); color: #a1a1aa;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
     }
-    .badge.on { color: #34d399; border-color: rgba(52,211,153,0.35); background: rgba(16,185,129,0.08); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
-    label { display: block; font-size: 11px; color: #a1a1aa; margin-bottom: 6px; }
-    input, select {
-      width: 100%; background: #18181b; border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 10px; padding: 8px 10px; color: #f4f4f5; font-size: 13px; outline: none;
+    .badge.on {
+      color: var(--emerald);
+      border-color: rgba(52, 211, 153, 0.38);
+      background: rgba(16, 185, 129, 0.1);
     }
+    .badge.err {
+      color: var(--rose);
+      border-color: rgba(251, 113, 133, 0.38);
+      background: rgba(244, 63, 94, 0.1);
+    }
+    .dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
     button {
-      border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
-      padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
-      background: #1c1c21; color: #f4f4f5;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 7px 13px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card-alt);
+      color: var(--fg);
+      transition: transform 120ms ease, border-color 160ms ease, filter 160ms ease;
     }
-    button.primary { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
-    pre {
-      margin: 12px 0 0; padding: 12px; border-radius: 12px;
-      background: #0b0b0d; border: 1px solid rgba(255,255,255,0.06);
-      font-size: 12px; color: #d4d4d8; overflow-x: auto;
+    button:hover { border-color: rgba(129, 140, 248, 0.5); }
+    button:active { transform: scale(0.97); }
+    button.primary {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 8px 22px -8px rgba(99, 102, 241, 0.55);
+    }
+    button.primary:hover { filter: brightness(1.06); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .tabs, .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .pill-btn {
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--card-alt);
+      color: var(--muted);
+    }
+    .pill-btn.active {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      border-color: transparent;
+    }
+    .ide-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.85fr;
+      gap: 14px;
+    }
+    @media (max-width: 820px) {
+      .ide-grid { grid-template-columns: 1fr; }
+    }
+    textarea.code-editor {
+      width: 100%;
+      min-height: 330px;
+      resize: vertical;
+      margin-top: 10px;
+      padding: 14px;
+      border-radius: 14px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.6;
+      tab-size: 4;
+      outline: none;
+    }
+    textarea.code-editor:focus {
+      border-color: rgba(129, 140, 248, 0.6);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.14);
+    }
+    .terminal {
+      margin-top: 10px;
+      min-height: 330px;
+      max-height: 460px;
+      overflow: auto;
+      padding: 14px;
+      border-radius: 14px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .out-stdout { color: var(--fg); }
+    .out-stderr {
+      color: var(--rose);
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed rgba(251, 113, 133, 0.35);
+    }
+    .tools-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+    }
+    label {
+      display: block;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    input {
+      width: 100%;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 8px 11px;
+      color: var(--fg);
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus {
+      border-color: rgba(129, 140, 248, 0.6);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.14);
+    }
+    pre.tool-out {
+      margin: 12px 0 0;
+      padding: 12px;
+      border-radius: 12px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--fg);
+      overflow-x: auto;
     }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card row">
-      <div>
-        <div style="font-size:15px;font-weight:600;">Python Study Engine · 原生后端引擎</div>
-        <div id="info" style="font-size:12px;color:#8b8b94;margin-top:4px;">由 JackYun Sidecar 兼容层按需拉起独立 Python 3 进程</div>
+      <div class="brand-row">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+        </div>
+        <div>
+          <div class="title">Python Study Engine · 原生科学计算台</div>
+          <div id="info" class="muted">由 JackYun Sidecar 按需拉起独立 Python 3 进程 · 支持 AP / A-Level 数学与 CS 实时实验</div>
+        </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <span id="stateBadge" class="badge">待启动</span>
-        <button id="startBtn" class="primary" type="button">启动后端</button>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span id="stateBadge" class="badge"><span class="dot"></span><span>检测中…</span></span>
+        <button id="startBtn" class="primary" type="button">启动引擎</button>
         <button id="stopBtn" type="button">停止</button>
       </div>
     </div>
 
-    <div class="grid">
+    <div class="row">
+      <div class="tabs" id="modeTabs">
+        <button type="button" class="pill-btn active" data-view="lab">代码实验室（Python 3）</button>
+        <button type="button" class="pill-btn" data-view="tools">SM-2 与成绩统计工具</button>
+      </div>
+      <div class="presets" id="presetBar">
+        <button type="button" class="pill-btn active" data-preset="calculus">微积分 · 导数与积分</button>
+        <button type="button" class="pill-btn" data-preset="matrix">线性代数 · 矩阵运算</button>
+        <button type="button" class="pill-btn" data-preset="sorting">CS 算法 · 排序对比</button>
+        <button type="button" class="pill-btn" data-preset="stats">概率统计 · 正态分布</button>
+      </div>
+    </div>
+
+    <div id="labView" class="ide-grid">
       <div class="card">
-        <div style="font-size:14px;font-weight:600;margin-bottom:12px;">SM-2 遗忘曲线计算（Python 后端）</div>
+        <div class="row">
+          <div style="font-size:13.5px;font-weight:700;">Python 脚本编辑器</div>
+          <div style="display:flex;gap:6px;">
+            <button id="clearCodeBtn" type="button">清空</button>
+            <button id="runBtn" class="primary" type="button">▶ 运行 (⌘↵)</button>
+          </div>
+        </div>
+        <textarea id="codeEditor" class="code-editor" spellcheck="false"></textarea>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <div style="font-size:13.5px;font-weight:700;">终端输出</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span id="execMeta" class="badge">就绪</span>
+            <button id="copyOutBtn" type="button">复制输出</button>
+          </div>
+        </div>
+        <div id="terminal" class="terminal"><span class="muted">点击「▶ 运行」或按 ⌘+Enter 执行 Python 代码…</span></div>
+      </div>
+    </div>
+
+    <div id="toolsView" class="tools-grid" style="display:none;">
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;margin-bottom:12px;">SM-2 遗忘曲线计算</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
           <div><label>记忆评分 (0-5)</label><input id="quality" type="number" min="0" max="5" value="4" /></div>
           <div><label>已复习次数</label><input id="reps" type="number" min="0" value="2" /></div>
@@ -68,51 +305,266 @@
           <div><label>上次间隔 (天)</label><input id="interval" type="number" min="1" value="6" /></div>
         </div>
         <button id="calcSm2" class="primary" type="button" style="margin-top:12px;">调用 Python 计算</button>
-        <pre id="sm2Out">等待调用…</pre>
+        <pre id="sm2Out" class="tool-out">等待调用…</pre>
       </div>
 
       <div class="card">
-        <div style="font-size:14px;font-weight:600;margin-bottom:12px;">成绩分布统计（Python 后端）</div>
+        <div style="font-size:14px;font-weight:700;margin-bottom:12px;">成绩分布统计</div>
         <label>输入成绩（英文逗号分隔）</label>
         <input id="scores" value="88, 92, 79, 95, 84, 91" />
         <button id="calcStats" class="primary" type="button" style="margin-top:12px;">计算均值与标准差</button>
-        <pre id="statsOut">等待调用…</pre>
+        <pre id="statsOut" class="tool-out">等待调用…</pre>
       </div>
     </div>
   </div>
+
   <script>
     (function () {
+      var sdk = window.JackYunDesktop || window.JackYun;
       var badge = document.getElementById('stateBadge');
       var info = document.getElementById('info');
+      var codeEditor = document.getElementById('codeEditor');
+      var terminal = document.getElementById('terminal');
+      var execMeta = document.getElementById('execMeta');
+      var runBtn = document.getElementById('runBtn');
+      var labView = document.getElementById('labView');
+      var toolsView = document.getElementById('toolsView');
+      var presetBar = document.getElementById('presetBar');
       var sm2Out = document.getElementById('sm2Out');
       var statsOut = document.getElementById('statsOut');
+      var lastPlainOutput = '';
+
+      var PRESETS = {
+        calculus: [
+          '# AP / A-Level Calculus: 数值求导与辛普森定积分',
+          'import math',
+          '',
+          'f = lambda x: math.sin(x) + 0.5 * x**2',
+          '',
+          'def derivative(fn, x, h=1e-6):',
+          '    return (fn(x + h) - fn(x - h)) / (2 * h)',
+          '',
+          'def simpson_integral(fn, a, b, n=200):',
+          '    h = (b - a) / n',
+          '    s = fn(a) + fn(b)',
+          '    for i in range(1, n):',
+          '        s += (4 if i % 2 else 2) * fn(a + i * h)',
+          '    return s * h / 3',
+          '',
+          'x0 = math.pi / 3',
+          'print(f"f(pi/3)      = {f(x0):.6f}")',
+          'print(f"f\'(pi/3)     = {derivative(f, x0):.6f}  (解析值: {math.cos(x0) + x0:.6f})")',
+          'area = simpson_integral(f, 0, math.pi)',
+          'exact = 2 + (math.pi**3) / 6',
+          'print(f"∫[0,pi] f(x) = {area:.6f}  (解析值: {exact:.6f})")',
+        ].join('\n'),
+        matrix: [
+          '# Further Maths: 矩阵乘法与 3x3 行列式',
+          'A = [[2, 1, 3], [0, -1, 4], [5, 2, 0]]',
+          'B = [[1, 0, 2], [3, 4, -1], [2, 1, 1]]',
+          '',
+          'def matmul(X, Y):',
+          '    return [[sum(a * b for a, b in zip(row, col)) for col in zip(*Y)] for row in X]',
+          '',
+          'def det3(M):',
+          '    a, b, c = M[0]',
+          '    d, e, f = M[1]',
+          '    g, h, i = M[2]',
+          '    return a*(e*i - f*h) - b*(d*i - f*g) + c*(d*h - e*g)',
+          '',
+          'C = matmul(A, B)',
+          'print("A × B =")',
+          'for row in C:',
+          '    print(" ", row)',
+          'print(f"\\ndet(A) = {det3(A)}, det(B) = {det3(B)}, det(A×B) = {det3(C)}")',
+        ].join('\n'),
+        sorting: [
+          '# AP CSA / A-Level CS: QuickSort vs MergeSort 性能对比',
+          'import random, time',
+          '',
+          'def quicksort(arr):',
+          '    if len(arr) <= 1:',
+          '        return arr',
+          '    pivot = arr[len(arr) // 2]',
+          '    return quicksort([x for x in arr if x < pivot]) + [x for x in arr if x == pivot] + quicksort([x for x in arr if x > pivot])',
+          '',
+          'def mergesort(arr):',
+          '    if len(arr) <= 1:',
+          '        return arr',
+          '    mid = len(arr) // 2',
+          '    L, R = mergesort(arr[:mid]), mergesort(arr[mid:])',
+          '    out, i, j = [], 0, 0',
+          '    while i < len(L) and j < len(R):',
+          '        if L[i] <= R[j]: out.append(L[i]); i += 1',
+          '        else: out.append(R[j]); j += 1',
+          '    return out + L[i:] + R[j:]',
+          '',
+          'data = [random.randint(1, 10000) for _ in range(3000)]',
+          'for name, fn in [("QuickSort", quicksort), ("MergeSort", mergesort), ("Timsort(内置)", sorted)]:',
+          '    t0 = time.perf_counter()',
+          '    res = fn(data)',
+          '    dt = (time.perf_counter() - t0) * 1000',
+          '    print(f"{name:<14} -> {dt:6.2f} ms | 有序验证: {res == sorted(data)}")',
+        ].join('\n'),
+        stats: [
+          '# A-Level Statistics: 成绩分布、Z-Score 与终端直方图',
+          'import math',
+          '',
+          'scores = [72, 78, 81, 84, 85, 88, 90, 91, 92, 95, 97, 86, 89, 83, 76]',
+          'n = len(scores)',
+          'mean = sum(scores) / n',
+          'std = math.sqrt(sum((x - mean) ** 2 for x in scores) / n)',
+          'print(f"样本数 n = {n} | 均值 μ = {mean:.2f} | 标准差 σ = {std:.2f}")',
+          'print(f"最高分 = {max(scores)} (z = {(max(scores)-mean)/std:+.2f}) | 最低分 = {min(scores)} (z = {(min(scores)-mean)/std:+.2f})\\n")',
+          '',
+          'print("分数段分布:")',
+          'for lo in range(70, 100, 5):',
+          '    cnt = sum(1 for s in scores if lo <= s < lo + 5)',
+          '    print(f"  [{lo:2d}, {lo+5:2d}): {\'█\' * (cnt * 3)} ({cnt})")',
+        ].join('\n'),
+      };
 
       function refreshStatus() {
-        return window.JackYunDesktop.backend.status().then(function (st) {
+        if (!sdk || !sdk.backend) return Promise.resolve();
+        return sdk.backend.status().then(function (st) {
           if (st && st.running) {
             badge.className = 'badge on';
-            badge.textContent = 'Python3 运行中 :' + st.port;
-            return window.JackYunDesktop.backend.fetch('/info').then(function (res) {
+            badge.innerHTML = '<span class="dot"></span><span>Python 3 运行中 :' + st.port + '</span>';
+            return sdk.backend.fetch('/info').then(function (res) {
               var d = res && res.data;
               if (d) info.textContent = 'Python ' + d.pythonVersion + ' · PID ' + d.pid + ' · ' + d.platform;
-            });
+            }).catch(function () {});
           } else {
             badge.className = 'badge';
-            badge.textContent = '未运行（按需启动）';
+            badge.innerHTML = '<span class="dot"></span><span>未运行（运行代码时自动启动）</span>';
           }
         }).catch(function (err) {
-          info.textContent = err.message;
+          info.textContent = err && err.message ? err.message : '状态检查失败';
+        });
+      }
+
+      function renderOutput(data) {
+        terminal.innerHTML = '';
+        var stdout = (data && data.stdout) ? String(data.stdout) : '';
+        var stderr = (data && data.stderr) ? String(data.stderr) : '';
+        lastPlainOutput = [stdout, stderr].filter(Boolean).join('\n');
+
+        if (stdout) {
+          var outEl = document.createElement('div');
+          outEl.className = 'out-stdout';
+          outEl.textContent = stdout;
+          terminal.appendChild(outEl);
+        }
+        if (stderr) {
+          var errEl = document.createElement('div');
+          errEl.className = 'out-stderr';
+          errEl.textContent = stderr;
+          terminal.appendChild(errEl);
+        }
+        if (!stdout && !stderr) {
+          var empty = document.createElement('div');
+          empty.className = 'muted';
+          empty.textContent = '(无输出 · 脚本执行完成)';
+          terminal.appendChild(empty);
+        }
+
+        var ok = Boolean(data && data.ok);
+        execMeta.className = ok ? 'badge on' : 'badge err';
+        execMeta.textContent = (ok ? 'Exit 0' : ('Exit ' + (data && data.exitCode !== undefined ? data.exitCode : 1)))
+          + (data && data.durationMs !== undefined ? (' · ' + data.durationMs + ' ms') : '');
+      }
+
+      function runCode() {
+        if (!sdk || !sdk.backend) return;
+        var code = codeEditor.value;
+        if (!code.trim()) return;
+        runBtn.disabled = true;
+        execMeta.className = 'badge';
+        execMeta.textContent = '执行中…';
+        terminal.innerHTML = '<span class="muted">正在调用本机 Python 3 执行…</span>';
+
+        if (sdk.storage) {
+          sdk.storage.set('py_lab_code_v1', { code: code }).catch(function () {});
+        }
+
+        sdk.backend.fetch('/exec', {
+          method: 'POST',
+          body: { code: code, timeout: 8 },
+        }).then(function (res) {
+          var d = res && res.data;
+          if (d && d.error) {
+            renderOutput({ ok: false, exitCode: 1, stdout: '', stderr: d.error });
+          } else {
+            renderOutput(d || { ok: false, exitCode: 1, stderr: '后端未返回结果' });
+          }
+          refreshStatus();
+        }).catch(function (err) {
+          renderOutput({ ok: false, exitCode: -1, stdout: '', stderr: err && err.message ? err.message : '执行失败' });
+        }).finally(function () {
+          runBtn.disabled = false;
         });
       }
 
       document.getElementById('startBtn').onclick = function () {
-        window.JackYunDesktop.backend.start().then(refreshStatus);
+        if (!sdk || !sdk.backend) return;
+        sdk.backend.start().then(refreshStatus).catch(function (e) { info.textContent = e.message; });
       };
       document.getElementById('stopBtn').onclick = function () {
-        window.JackYunDesktop.backend.stop().then(refreshStatus);
+        if (!sdk || !sdk.backend) return;
+        sdk.backend.stop().then(refreshStatus).catch(function (e) { info.textContent = e.message; });
       };
+      runBtn.onclick = runCode;
+      document.getElementById('clearCodeBtn').onclick = function () {
+        codeEditor.value = '';
+        codeEditor.focus();
+      };
+      document.getElementById('copyOutBtn').onclick = function () {
+        if (lastPlainOutput && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(lastPlainOutput);
+        }
+      };
+
+      codeEditor.addEventListener('keydown', function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          runCode();
+          return;
+        }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          var start = codeEditor.selectionStart;
+          var end = codeEditor.selectionEnd;
+          codeEditor.value = codeEditor.value.slice(0, start) + '    ' + codeEditor.value.slice(end);
+          codeEditor.selectionStart = codeEditor.selectionEnd = start + 4;
+        }
+      });
+
+      document.querySelectorAll('#modeTabs .pill-btn').forEach(function (btn) {
+        btn.onclick = function () {
+          var view = btn.getAttribute('data-view');
+          document.querySelectorAll('#modeTabs .pill-btn').forEach(function (b) {
+            b.classList.toggle('active', b === btn);
+          });
+          labView.style.display = view === 'lab' ? 'grid' : 'none';
+          presetBar.style.display = view === 'lab' ? 'flex' : 'none';
+          toolsView.style.display = view === 'tools' ? 'grid' : 'none';
+        };
+      });
+
+      document.querySelectorAll('#presetBar .pill-btn').forEach(function (btn) {
+        btn.onclick = function () {
+          var key = btn.getAttribute('data-preset');
+          if (!PRESETS[key]) return;
+          document.querySelectorAll('#presetBar .pill-btn').forEach(function (b) {
+            b.classList.toggle('active', b === btn);
+          });
+          codeEditor.value = PRESETS[key];
+        };
+      });
+
       document.getElementById('calcSm2').onclick = function () {
-        window.JackYunDesktop.backend.fetch('/sm2', {
+        if (!sdk || !sdk.backend) return;
+        sdk.backend.fetch('/sm2', {
           method: 'POST',
           body: {
             quality: Number(document.getElementById('quality').value),
@@ -127,9 +579,14 @@
           sm2Out.textContent = '错误: ' + err.message;
         });
       };
+
       document.getElementById('calcStats').onclick = function () {
-        var nums = document.getElementById('scores').value.split(',').map(function (s) { return Number(s.trim()); }).filter(function (n) { return !isNaN(n); });
-        window.JackYunDesktop.backend.fetch('/stats', {
+        if (!sdk || !sdk.backend) return;
+        var nums = document.getElementById('scores').value
+          .split(',')
+          .map(function (s) { return Number(s.trim()); })
+          .filter(function (n) { return !isNaN(n); });
+        sdk.backend.fetch('/stats', {
           method: 'POST',
           body: { scores: nums },
         }).then(function (res) {
@@ -139,6 +596,15 @@
           statsOut.textContent = '错误: ' + err.message;
         });
       };
+
+      codeEditor.value = PRESETS.calculus;
+      if (sdk && sdk.storage) {
+        sdk.storage.get('py_lab_code_v1').then(function (res) {
+          if (res && res.value && typeof res.value.code === 'string' && res.value.code.trim()) {
+            codeEditor.value = res.value.code;
+          }
+        }).catch(function () {});
+      }
 
       refreshStatus();
     })();

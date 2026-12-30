@@ -4,36 +4,58 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Pomodoro Focus</title>
-  <script src="/__desktop/v1/sdk.js"></script>
   <style>
     :root {
       color-scheme: dark;
-      --accent: #fb7185;
-      --accent-soft: rgba(251, 113, 133, 0.16);
-      --bg: #09090b;
-      --card: rgba(255, 255, 255, 0.045);
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #f4f4f5;
-      --muted: #8b8b94;
+      --bg: transparent;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.085);
+      --input-bg: rgba(12, 14, 28, 0.52);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --border: rgba(165, 180, 252, 0.16);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
+      --accent-soft: rgba(99, 102, 241, 0.22);
+      --ring-track: rgba(165, 180, 252, 0.14);
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --input-bg: rgba(255, 255, 255, 0.92);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --border: rgba(30, 32, 48, 0.11);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --accent-soft: rgba(79, 70, 229, 0.14);
+      --ring-track: rgba(79, 70, 229, 0.12);
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
     }
     body.break-mode {
       --accent: #34d399;
-      --accent-soft: rgba(52, 211, 153, 0.16);
+      --accent-2: #10b981;
+      --accent-soft: rgba(52, 211, 153, 0.18);
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      padding: 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
-      background: radial-gradient(120% 70% at 50% 0%, var(--accent-soft) 0%, var(--bg) 62%);
-      color: var(--text);
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      padding: 14px;
       user-select: none;
       min-height: 100vh;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 12px;
-      -webkit-font-smoothing: antialiased;
+      gap: 10px;
     }
     .header {
       display: flex;
@@ -49,32 +71,54 @@
       border-radius: 999px;
       background: var(--card);
       border: 1px solid var(--border);
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 600;
-      letter-spacing: 0.02em;
-      color: #e4e4e7;
+      letter-spacing: 0.01em;
+      color: var(--fg);
     }
     .dot {
-      width: 6px;
-      height: 6px;
+      width: 7px;
+      height: 7px;
       border-radius: 999px;
-      background: #71717a;
+      background: var(--muted);
       transition: background-color 200ms ease, box-shadow 200ms ease;
     }
     .dot.active {
       background: var(--accent);
-      box-shadow: 0 0 8px var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .stats {
       font-size: 11px;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
+    .sound-btn {
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 999px;
+    }
+    .ring-card {
+      padding: 12px 10px;
+      border-radius: 20px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
     .ring-wrap {
       position: relative;
-      width: 174px;
-      height: 174px;
-      margin: 2px auto;
+      width: 172px;
+      height: 172px;
       display: grid;
       place-items: center;
     }
@@ -82,19 +126,22 @@
       position: absolute;
       inset: 0;
       transform: rotate(-90deg);
-      filter: drop-shadow(0 0 12px var(--accent-soft));
+      filter: drop-shadow(0 0 14px var(--accent-soft));
     }
     .ring-track {
       fill: none;
-      stroke: rgba(255, 255, 255, 0.08);
-      stroke-width: 7;
+      stroke: var(--ring-track);
+      stroke-width: 7.5;
     }
     .ring-progress {
       fill: none;
-      stroke: var(--accent);
-      stroke-width: 7;
+      stroke: url(#focusGrad);
+      stroke-width: 7.5;
       stroke-linecap: round;
-      transition: stroke-dashoffset 450ms cubic-bezier(0.32, 0.72, 0, 1), stroke 250ms ease;
+      transition: stroke-dashoffset 450ms cubic-bezier(0.32, 0.72, 0, 1);
+    }
+    body.break-mode .ring-progress {
+      stroke: url(#breakGrad);
     }
     .ring-center {
       position: relative;
@@ -106,31 +153,44 @@
     }
     .clock {
       font-size: 38px;
-      font-weight: 600;
+      font-weight: 700;
       letter-spacing: -0.04em;
       font-variant-numeric: tabular-nums;
       line-height: 1;
     }
     .sub-status {
       font-size: 10.5px;
+      font-weight: 600;
       color: var(--muted);
-      letter-spacing: 0.04em;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
+    }
+    .nudge-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .nudge-btn {
+      padding: 3px 9px;
+      font-size: 11px;
+      border-radius: 999px;
     }
     .task-input {
       width: 100%;
       border: 1px solid var(--border);
-      background: var(--card);
-      border-radius: 11px;
-      padding: 8px 11px;
+      background: var(--input-bg);
+      border-radius: 12px;
+      padding: 8px 12px;
       font-size: 12px;
-      color: var(--text);
+      color: var(--fg);
       outline: none;
       text-align: center;
-      transition: border-color 160ms ease;
+      transition: border-color 160ms ease, box-shadow 160ms ease;
     }
-    .task-input::placeholder { color: #63636e; }
-    .task-input:focus { border-color: var(--accent); }
+    .task-input:focus {
+      border-color: rgba(129, 140, 248, 0.6);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.16);
+    }
     .presets {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -138,56 +198,79 @@
     }
     button {
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 11px;
       padding: 8px 10px;
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
-      background: var(--card);
-      color: #d4d4d8;
+      background: var(--card-alt);
+      color: var(--fg);
       transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease, color 160ms ease;
     }
-    button:hover { border-color: rgba(255, 255, 255, 0.22); color: #fff; }
+    button:hover { border-color: rgba(129, 140, 248, 0.45); }
     button:active { transform: scale(0.97); }
     .preset.active {
       background: var(--accent-soft);
-      border-color: var(--accent);
-      color: #fff;
+      border-color: rgba(129, 140, 248, 0.55);
+      color: var(--accent);
+    }
+    body.break-mode .preset.active {
+      border-color: rgba(52, 211, 153, 0.55);
+      color: var(--accent);
     }
     .controls {
       display: flex;
-      gap: 8px;
+      gap: 7px;
     }
     .primary {
       flex: 1;
-      background: #f4f4f5;
-      color: #09090b;
-      border-color: #f4f4f5;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
       padding: 10px 14px;
       font-size: 12.5px;
+      box-shadow: 0 8px 22px -8px rgba(99, 102, 241, 0.6);
     }
-    .primary:hover { background: #fff; color: #09090b; }
     .island-btn {
-      padding: 10px 12px;
+      padding: 10px 11px;
       color: var(--accent);
-      border-color: var(--accent-soft);
+      border-color: rgba(129, 140, 248, 0.35);
     }
   </style>
 </head>
 <body>
   <div class="header">
     <span class="pill"><span id="dot" class="dot"></span><span id="modeLabel">专注</span></span>
-    <span id="sessions" class="stats">今日 0 轮 · 0m</span>
+    <div class="header-right">
+      <span id="sessions" class="stats">今日 0 轮 · 0m</span>
+      <button id="soundBtn" class="sound-btn active" type="button" title="提示音开关">🔔</button>
+    </div>
   </div>
 
-  <div class="ring-wrap">
-    <svg class="ring-svg" width="174" height="174" viewBox="0 0 174 174">
-      <circle class="ring-track" cx="87" cy="87" r="78" />
-      <circle id="ringProgress" class="ring-progress" cx="87" cy="87" r="78" />
-    </svg>
-    <div class="ring-center">
-      <div id="clock" class="clock">25:00</div>
-      <div id="subStatus" class="sub-status">READY</div>
+  <div class="ring-card">
+    <div class="ring-wrap">
+      <svg class="ring-svg" width="172" height="172" viewBox="0 0 172 172">
+        <defs>
+          <linearGradient id="focusGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#6366f1" />
+            <stop offset="100%" stop-color="#a78bfa" />
+          </linearGradient>
+          <linearGradient id="breakGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#10b981" />
+            <stop offset="100%" stop-color="#34d399" />
+          </linearGradient>
+        </defs>
+        <circle class="ring-track" cx="86" cy="86" r="76" />
+        <circle id="ringProgress" class="ring-progress" cx="86" cy="86" r="76" />
+      </svg>
+      <div class="ring-center">
+        <div id="clock" class="clock">25:00</div>
+        <div id="subStatus" class="sub-status">READY</div>
+        <div class="nudge-row">
+          <button id="minusBtn" class="nudge-btn" type="button">-5m</button>
+          <button id="plusBtn" class="nudge-btn" type="button">+5m</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -203,19 +286,21 @@
   <div class="controls">
     <button id="toggleBtn" class="primary" type="button">开始专注</button>
     <button id="resetBtn" type="button">重置</button>
-    <button id="islandBtn" class="island-btn" type="button" title="唤出顶部灵动岛">岛</button>
+    <button id="islandBtn" class="island-btn" type="button" title="唤出顶部灵动岛">灵动岛</button>
   </div>
 
   <script>
     (function () {
-      var sdk = window.JackYunDesktop;
-      var CIRCUMFERENCE = 2 * Math.PI * 78;
-      var lang = (new URLSearchParams(location.search).get('lang') === 'en') ? 'en' : 'zh';
+      var sdk = window.JackYunDesktop || window.JackYun;
+      var CIRCUMFERENCE = 2 * Math.PI * 76;
+      var lang = (sdk && sdk.i18n && sdk.i18n.isEn()) ? 'en' : ((new URLSearchParams(location.search).get('lang') === 'en') ? 'en' : 'zh');
       var mode = 'focus';
       var durationSec = 25 * 60;
       var remainingSec = durationSec;
       var running = false;
+      var soundEnabled = true;
       var timer = null;
+      var sharedAudioCtx = null;
       var completed = 0;
       var totalMinutes = 0;
 
@@ -227,6 +312,9 @@
       var toggleBtn = document.getElementById('toggleBtn');
       var resetBtn = document.getElementById('resetBtn');
       var islandBtn = document.getElementById('islandBtn');
+      var soundBtn = document.getElementById('soundBtn');
+      var minusBtn = document.getElementById('minusBtn');
+      var plusBtn = document.getElementById('plusBtn');
       var taskInput = document.getElementById('taskInput');
       var ringEl = document.getElementById('ringProgress');
       var presetBtns = Array.prototype.slice.call(document.querySelectorAll('.preset'));
@@ -240,22 +328,25 @@
       }
 
       function playChime() {
+        if (!soundEnabled) return;
         try {
           var Ctx = window.AudioContext || window.webkitAudioContext;
           if (!Ctx) return;
-          var ctx = new Ctx();
-          [523.25, 659.25, 783.99].forEach(function (freq, idx) {
-            var osc = ctx.createOscillator();
-            var gain = ctx.createGain();
+          if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
+          if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+          var base = sharedAudioCtx.currentTime;
+          [523.25, 659.25, 783.99, 1046.5].forEach(function (freq, idx) {
+            var osc = sharedAudioCtx.createOscillator();
+            var gain = sharedAudioCtx.createGain();
             osc.type = 'sine';
             osc.frequency.value = freq;
-            gain.gain.setValueAtTime(0.0001, ctx.currentTime + idx * 0.14);
-            gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + idx * 0.14 + 0.03);
-            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + idx * 0.14 + 0.55);
+            gain.gain.setValueAtTime(0.0001, base + idx * 0.13);
+            gain.gain.exponentialRampToValueAtTime(0.11, base + idx * 0.13 + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.0001, base + idx * 0.13 + 0.55);
             osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(ctx.currentTime + idx * 0.14);
-            osc.stop(ctx.currentTime + idx * 0.14 + 0.58);
+            gain.connect(sharedAudioCtx.destination);
+            osc.start(base + idx * 0.13);
+            osc.stop(base + idx * 0.13 + 0.58);
           });
         } catch (e) {}
       }
@@ -274,10 +365,10 @@
           label: fmt(remainingSec) + ' · ' + title,
           subtitle: mode === 'focus' ? (lang === 'en' ? 'Pomodoro Focus' : '番茄钟专注') : (lang === 'en' ? 'Break' : '短暂休息'),
           pct: pct,
-          accent: mode === 'focus' ? '#fb7185' : '#34d399',
+          accent: mode === 'focus' ? '#818cf8' : '#34d399',
           icon: 'timer',
           path: '/plugins?open=pomodoro-focus',
-          summon: Boolean(summonNow),
+          summon: Boolean(summonNow)
         }).catch(function () {});
       }
 
@@ -289,7 +380,7 @@
         subStatus.textContent = running ? (en ? 'IN PROGRESS' : '计时中') : (en ? 'READY' : '就绪');
         dotEl.className = 'dot' + (running ? ' active' : '');
         toggleBtn.textContent = running
-          ? (en ? 'Pause' : '暂停')
+          ? (en ? 'Pause' : '暂停专注')
           : (mode === 'focus' ? (en ? 'Start Focus' : '开始专注') : (en ? 'Start Break' : '开始休息'));
         resetBtn.textContent = en ? 'Reset' : '重置';
         islandBtn.textContent = en ? 'Island' : '灵动岛';
@@ -298,6 +389,9 @@
           ? ('Today ' + completed + ' · ' + totalMinutes + 'm')
           : ('今日 ' + completed + ' 轮 · ' + totalMinutes + 'm');
 
+        minusBtn.style.visibility = running ? 'hidden' : 'visible';
+        plusBtn.style.visibility = running ? 'hidden' : 'visible';
+
         var progress = durationSec > 0 ? (durationSec - remainingSec) / durationSec : 0;
         ringEl.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, progress))));
 
@@ -305,7 +399,7 @@
           window.parent.postMessage({
             type: 'jackyun-widget-badge',
             text: fmt(remainingSec) + (mode === 'focus' ? ' Focus' : ' Break'),
-            running: running,
+            running: running
           }, '*');
         } catch (e) {}
       }
@@ -383,6 +477,24 @@
         if (sdk && sdk.island) sdk.island.summon().catch(function () {});
       });
 
+      soundBtn.addEventListener('click', function () {
+        soundEnabled = !soundEnabled;
+        soundBtn.classList.toggle('active', soundEnabled);
+        soundBtn.textContent = soundEnabled ? '🔔' : '🔕';
+      });
+
+      function nudge(deltaMin) {
+        if (running) return;
+        var nextMin = Math.max(5, Math.min(90, Math.round(durationSec / 60) + deltaMin));
+        durationSec = nextMin * 60;
+        remainingSec = durationSec;
+        presetBtns.forEach(function (b) { b.classList.remove('active'); });
+        render();
+      }
+
+      minusBtn.addEventListener('click', function () { nudge(-5); });
+      plusBtn.addEventListener('click', function () { nudge(5); });
+
       presetBtns.forEach(function (btn) {
         btn.addEventListener('click', function () {
           clearInterval(timer);
@@ -417,6 +529,7 @@
 
       window.addEventListener('beforeunload', function () {
         if (sdk && sdk.island) sdk.island.clear('pomodoro').catch(function () {});
+        if (sharedAudioCtx && sharedAudioCtx.close) sharedAudioCtx.close().catch(function () {});
       });
 
       render();

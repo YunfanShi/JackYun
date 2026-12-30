@@ -3,93 +3,577 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CUE SQL 检索器 v1.0.0</title>
-  <script src="/__desktop/v1/sdk.js"></script>
+  <title>CUE SQL Explorer</title>
   <style>
-    :root { color-scheme: light dark; }
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
-    .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    input, select, button { padding: 8px 10px; border-radius: 8px; border: 1px solid #8884; background: transparent; color: inherit; }
-    input { flex: 1; min-width: 180px; }
-    button { cursor: pointer; }
-    .meta { font-size: 12px; opacity: 0.7; margin-bottom: 10px; }
-    ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
-    li { padding: 10px 12px; border: 1px solid #8883; border-radius: 10px; }
-    .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; opacity: 0.75; }
+    :root {
+      color-scheme: dark;
+      --bg: transparent;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.085);
+      --input-bg: rgba(12, 14, 28, 0.52);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --border: rgba(165, 180, 252, 0.16);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
+      --accent-soft: rgba(99, 102, 241, 0.22);
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.15);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.16);
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --input-bg: rgba(255, 255, 255, 0.92);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --border: rgba(30, 32, 48, 0.11);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --accent-soft: rgba(79, 70, 229, 0.14);
+      --ok: #059669;
+      --ok-soft: rgba(16, 185, 129, 0.12);
+      --warn: #d97706;
+      --warn-soft: rgba(245, 158, 11, 0.14);
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body { padding: 18px; }
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .glass {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
+    }
+    .hero {
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 13px;
+      box-shadow: 0 8px 20px -8px rgba(99, 102, 241, 0.65);
+      flex-shrink: 0;
+    }
+    .title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .hero-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 680px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+    .kpi-val {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+    }
+    .search-bar {
+      padding: 12px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    input, select {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 9px 12px;
+      color: var(--fg);
+      font-size: 13px;
+      outline: none;
+    }
+    input { flex: 1; min-width: 200px; }
+    select { min-width: 132px; }
+    input:focus, select:focus {
+      border-color: rgba(129, 140, 248, 0.6);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.16);
+    }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 8px 13px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card-alt);
+      color: var(--fg);
+      transition: transform 0.14s ease, border-color 0.16s ease, background-color 0.16s ease;
+    }
+    button:hover { border-color: rgba(129, 140, 248, 0.45); }
+    button:active { transform: scale(0.97); }
+    button.primary {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 8px 20px -8px rgba(99, 102, 241, 0.6);
+    }
+    button.active {
+      background: var(--accent-soft);
+      border-color: rgba(129, 140, 248, 0.55);
+      color: var(--accent);
+    }
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 12px;
+    }
+    .cue-item {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: transform 0.16s ease, border-color 0.18s ease;
+    }
+    .cue-item:hover {
+      transform: translateY(-1px);
+      border-color: rgba(129, 140, 248, 0.36);
+    }
+    .cue-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cue-tags {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .tag.unit {
+      background: var(--card-alt);
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .star-btn {
+      padding: 4px 9px;
+      font-size: 11.5px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .star-btn.active {
+      background: var(--warn-soft);
+      border-color: rgba(251, 191, 36, 0.45);
+      color: var(--warn);
+    }
+    .cue-prompt {
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .cue-answer {
+      padding: 11px 13px;
+      border-radius: 12px;
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--fg);
+      white-space: pre-wrap;
+      word-break: break-word;
+      display: none;
+    }
+    .cue-answer.open { display: block; }
+    .cue-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 4px;
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .cue-actions { display: flex; gap: 6px; }
+    .mini { padding: 4px 9px; font-size: 11px; border-radius: 8px; }
+    mark {
+      background: var(--accent-soft);
+      color: inherit;
+      padding: 0 2px;
+      border-radius: 4px;
+    }
+    .empty {
+      grid-column: 1 / -1;
+      padding: 48px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
   </style>
 </head>
 <body>
-  <div class="head" style="margin-bottom:8px;opacity:1;">
-    <strong>CUE SQL 检索器（SDK 扩展模块）</strong>
-    <span>v1.0.0 · SDK <span id="sdkVer"></span></span>
+  <div class="wrap">
+    <div class="glass hero">
+      <div class="brand">
+        <div class="brand-icon">SQL</div>
+        <div>
+          <div class="title" id="titleEl">CUE SQL 检索器</div>
+          <div class="sub" id="subEl">毫秒级检索本地 SQLite 错题与记忆卡片，支持答案翻转预览与收藏</div>
+        </div>
+      </div>
+      <div class="hero-right">
+        <span id="dbBadge" class="badge ok">SQLite · Ready</span>
+        <button id="revealAllBtn" type="button">展开全部答案</button>
+        <button id="openCuesBtn" type="button">打开 CUE 主库</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="glass kpi"><span class="kpi-label" id="k1">CUE 总数</span><span id="kpiTotal" class="kpi-val">—</span></div>
+      <div class="glass kpi"><span class="kpi-label" id="k2">累计复习</span><span id="kpiReviews" class="kpi-val">—</span></div>
+      <div class="glass kpi"><span class="kpi-label" id="k3">学科覆盖</span><span id="kpiSubjects" class="kpi-val">—</span></div>
+      <div class="glass kpi"><span class="kpi-label" id="k4">已收藏</span><span id="kpiSaved" class="kpi-val">0</span></div>
+    </div>
+
+    <div class="glass search-bar">
+      <select id="subjectSel"><option value="">全部学科</option></select>
+      <select id="statusSel">
+        <option value="">全部状态</option>
+        <option value="active">复习中 (Active)</option>
+        <option value="mastered">已掌握 (Mastered)</option>
+        <option value="suspended">已暂停 (Suspended)</option>
+      </select>
+      <input id="queryInp" placeholder="按题干、答案或章节关键字检索…" />
+      <button id="favOnlyBtn" type="button">★ 仅看收藏</button>
+      <button id="searchBtn" class="primary" type="button">检索</button>
+    </div>
+
+    <div class="meta-row">
+      <span id="status">正在连接桌面 SQL 引擎…</span>
+      <span id="sdkInfo">SDK —</span>
+    </div>
+
+    <div id="results" class="cards"></div>
   </div>
-  <div class="bar">
-    <select id="subjectSel"><option value="">全部学科</option></select>
-    <input id="queryInp" placeholder="按关键字检索 SQL 主库中的 CUE..." />
-    <button id="searchBtn" type="button">检索</button>
-  </div>
-  <p id="status" class="meta">正在连接桌面 SQL 引擎...</p>
-  <ul id="results"></ul>
+
   <script>
-    const sdk = window.JackYunDesktop;
-    document.getElementById('sdkVer').textContent = sdk ? sdk.sdkVersion : 'N/A';
-    const subjectSel = document.getElementById('subjectSel');
-    const queryInp = document.getElementById('queryInp');
-    const statusEl = document.getElementById('status');
-    const resultsEl = document.getElementById('results');
-    let bookmarks = new Set();
+    (function () {
+      var sdk = window.JackYunDesktop || window.JackYun;
+      var lang = (sdk && sdk.i18n && sdk.i18n.isEn()) ? 'en' : 'zh';
+      var subjectSel = document.getElementById('subjectSel');
+      var statusSel = document.getElementById('statusSel');
+      var queryInp = document.getElementById('queryInp');
+      var favOnlyBtn = document.getElementById('favOnlyBtn');
+      var revealAllBtn = document.getElementById('revealAllBtn');
+      var statusEl = document.getElementById('status');
+      var resultsEl = document.getElementById('results');
+      var dbBadge = document.getElementById('dbBadge');
 
-    async function loadBookmarks() {
-      const saved = await sdk.storage.get('bookmarks');
-      bookmarks = new Set(Array.isArray(saved && saved.value) ? saved.value : []);
-    }
+      document.getElementById('sdkInfo').textContent = 'SDK ' + (sdk && sdk.sdkVersion ? sdk.sdkVersion : 'local');
 
-    async function toggleBookmark(cueId) {
-      if (bookmarks.has(cueId)) bookmarks.delete(cueId);
-      else bookmarks.add(cueId);
-      await sdk.storage.set('bookmarks', Array.from(bookmarks));
-      await runSearch();
-    }
+      var bookmarks = new Set();
+      var favOnly = false;
+      var revealAll = false;
+      var lastItems = [];
+      var lastTotal = 0;
+      var debounceTimer = null;
 
-    async function loadSubjects() {
-      const stats = await sdk.cues.stats();
-      subjectSel.innerHTML = '<option value="">全部学科 (' + stats.totalCues + ')</option>';
-      for (const s of stats.subjects) {
-        const opt = document.createElement('option');
-        opt.value = s.subject;
-        opt.textContent = s.subject + ' (' + s.count + ')';
-        subjectSel.appendChild(opt);
+      function t(zh, en) { return lang === 'en' ? en : zh; }
+
+      function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"]/g, function (c) {
+          return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+        });
       }
-    }
 
-    async function runSearch() {
-      const res = await sdk.cues.search({ subject: subjectSel.value, query: queryInp.value, limit: 50 });
-      statusEl.textContent = '命中 ' + res.total + ' 条 CUE（当前显示 ' + res.items.length + ' 条）';
-      resultsEl.innerHTML = '';
-      for (const item of res.items) {
-        const li = document.createElement('li');
-        const head = document.createElement('div');
-        head.className = 'head';
-        const meta = document.createElement('span');
-        meta.textContent = item.subjectName + (item.unit ? ' · ' + item.unit : '');
-        const star = document.createElement('button');
-        star.type = 'button';
-        star.textContent = bookmarks.has(item.id) ? '★ 已收藏' : '☆ 收藏';
-        star.onclick = () => void toggleBookmark(item.id);
-        head.append(meta, star);
-        const prompt = document.createElement('div');
-        prompt.style.marginTop = '4px';
-        prompt.textContent = item.prompt || '(无题干)';
-        li.append(head, prompt);
-        resultsEl.appendChild(li);
+      function highlight(text, q) {
+        var safe = escapeHtml(text || '');
+        if (!q) return safe;
+        var escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return safe.replace(new RegExp('(' + escapedQ + ')', 'gi'), '<mark>$1</mark>');
       }
-    }
 
-    document.getElementById('searchBtn').onclick = () => void runSearch();
-    subjectSel.onchange = () => void runSearch();
-    Promise.all([loadBookmarks(), loadSubjects()])
-      .then(runSearch)
-      .catch((err) => { statusEl.textContent = err.message; });
+      function updateI18n() {
+        document.getElementById('titleEl').textContent = t('CUE SQL 检索器', 'CUE SQL Explorer');
+        document.getElementById('subEl').textContent = t('毫秒级检索本地 SQLite 错题与记忆卡片，支持答案翻转预览与收藏', 'Instant search across local SQLite CUE cards with answer flip & bookmarks');
+        document.getElementById('k1').textContent = t('CUE 总数', 'Total CUEs');
+        document.getElementById('k2').textContent = t('累计复习', 'Total Reviews');
+        document.getElementById('k3').textContent = t('学科覆盖', 'Subjects');
+        document.getElementById('k4').textContent = t('已收藏', 'Bookmarked');
+        queryInp.placeholder = t('按题干、答案或章节关键字检索…', 'Search prompts, answers, or units…');
+        favOnlyBtn.textContent = t('★ 仅看收藏', '★ Bookmarked');
+        document.getElementById('searchBtn').textContent = t('检索', 'Search');
+        document.getElementById('openCuesBtn').textContent = t('打开 CUE 主库', 'Open CUE Studio');
+        revealAllBtn.textContent = revealAll ? t('收起全部答案', 'Hide Answers') : t('展开全部答案', 'Reveal Answers');
+      }
+
+      async function loadBookmarks() {
+        if (!sdk || !sdk.storage) return;
+        try {
+          var saved = await sdk.storage.get('bookmarks');
+          bookmarks = new Set(Array.isArray(saved && saved.value) ? saved.value : []);
+        } catch (e) {}
+        document.getElementById('kpiSaved').textContent = String(bookmarks.size);
+      }
+
+      async function toggleBookmark(cueId) {
+        if (bookmarks.has(cueId)) bookmarks.delete(cueId);
+        else bookmarks.add(cueId);
+        document.getElementById('kpiSaved').textContent = String(bookmarks.size);
+        if (sdk && sdk.storage) {
+          await sdk.storage.set('bookmarks', Array.from(bookmarks)).catch(function () {});
+        }
+        renderList();
+      }
+
+      async function loadSubjects() {
+        if (!sdk || !sdk.cues) throw new Error(t('未检测到桌面 SDK CUE 接口', 'Desktop SDK CUE API unavailable'));
+        var stats = await sdk.cues.stats();
+        document.getElementById('kpiTotal').textContent = String(stats.totalCues || 0);
+        document.getElementById('kpiReviews').textContent = String(stats.totalReviews || 0);
+        document.getElementById('kpiSubjects').textContent = String(Array.isArray(stats.subjects) ? stats.subjects.length : 0);
+        dbBadge.textContent = stats.integrityOk ? 'SQLite · Verified' : 'SQLite · Active';
+
+        var prev = subjectSel.value;
+        subjectSel.innerHTML = '<option value="">' + escapeHtml(t('全部学科', 'All Subjects')) + ' (' + (stats.totalCues || 0) + ')</option>';
+        (stats.subjects || []).forEach(function (s) {
+          var opt = document.createElement('option');
+          opt.value = s.subject;
+          opt.textContent = s.subject + ' (' + s.count + ')';
+          subjectSel.appendChild(opt);
+        });
+        subjectSel.value = prev;
+      }
+
+      function renderList() {
+        var q = queryInp.value.trim();
+        var items = favOnly ? lastItems.filter(function (it) { return bookmarks.has(it.id); }) : lastItems;
+        statusEl.textContent = t(
+          '命中 ' + lastTotal + ' 条 CUE · 当前显示 ' + items.length + ' 条',
+          'Matched ' + lastTotal + ' CUEs · Showing ' + items.length
+        );
+        resultsEl.innerHTML = '';
+
+        if (!items.length) {
+          var empty = document.createElement('div');
+          empty.className = 'glass empty';
+          empty.innerHTML =
+            '<div style="font-size:15px;font-weight:600;color:var(--fg);">' +
+              escapeHtml(favOnly ? t('暂无收藏的 CUE 卡片', 'No bookmarked CUEs yet') : t('未找到匹配的 CUE 卡片', 'No matching CUE cards')) +
+            '</div>' +
+            '<div>' +
+              escapeHtml(favOnly ? t('点击卡片右上角星标即可收藏重点错题。', 'Star any card to pin it here.') : t('尝试切换学科筛选或清空关键字，或先在主站 CUE 空间添加错题。', 'Try clearing filters or adding cards in the main CUE workspace.')) +
+            '</div>';
+          resultsEl.appendChild(empty);
+          return;
+        }
+
+        items.forEach(function (item) {
+          var card = document.createElement('div');
+          card.className = 'glass cue-item';
+
+          var head = document.createElement('div');
+          head.className = 'cue-head';
+          var tags = document.createElement('div');
+          tags.className = 'cue-tags';
+          tags.innerHTML =
+            '<span class="tag">' + escapeHtml(item.subjectName || t('未分类', 'General')) + '</span>' +
+            (item.unit ? '<span class="tag unit">' + escapeHtml(item.unit) + '</span>' : '');
+
+          var isFav = bookmarks.has(item.id);
+          var star = document.createElement('button');
+          star.type = 'button';
+          star.className = 'star-btn' + (isFav ? ' active' : '');
+          star.textContent = isFav ? t('★ 已收藏', '★ Saved') : t('☆ 收藏', '☆ Save');
+          star.onclick = function () { void toggleBookmark(item.id); };
+          head.append(tags, star);
+
+          var promptEl = document.createElement('div');
+          promptEl.className = 'cue-prompt';
+          promptEl.innerHTML = highlight(item.prompt || t('(无题干)', '(Empty prompt)'), q);
+
+          var ansEl = document.createElement('div');
+          ansEl.className = 'cue-answer' + (revealAll ? ' open' : '');
+          ansEl.innerHTML = highlight(item.answer || t('(暂无解析)', '(No answer recorded)'), q);
+
+          var foot = document.createElement('div');
+          foot.className = 'cue-foot';
+          var meta = document.createElement('span');
+          meta.textContent = item.nextReviewDate
+            ? (t('下次复习 ', 'Next: ') + item.nextReviewDate)
+            : (item.status || 'active');
+
+          var act = document.createElement('div');
+          act.className = 'cue-actions';
+          var flipBtn = document.createElement('button');
+          flipBtn.type = 'button';
+          flipBtn.className = 'mini';
+          flipBtn.textContent = revealAll ? t('隐藏答案', 'Hide') : t('查看答案', 'Reveal');
+          flipBtn.onclick = function () {
+            var open = ansEl.classList.toggle('open');
+            flipBtn.textContent = open ? t('隐藏答案', 'Hide') : t('查看答案', 'Reveal');
+          };
+
+          var copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'mini';
+          copyBtn.textContent = t('复制', 'Copy');
+          copyBtn.onclick = function () {
+            var txt = (item.prompt || '') + (item.answer ? '\n\n---\n' + item.answer : '');
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(txt).then(function () {
+                copyBtn.textContent = '✓';
+                setTimeout(function () { copyBtn.textContent = t('复制', 'Copy'); }, 1200);
+              }).catch(function () {});
+            }
+          };
+
+          act.append(flipBtn, copyBtn);
+          foot.append(meta, act);
+          card.append(head, promptEl, ansEl, foot);
+          resultsEl.appendChild(card);
+        });
+      }
+
+      async function runSearch() {
+        if (!sdk || !sdk.cues) return;
+        statusEl.textContent = t('正在检索…', 'Searching…');
+        try {
+          var res = await sdk.cues.search({
+            subject: subjectSel.value,
+            status: statusSel.value,
+            query: queryInp.value,
+            limit: 100
+          });
+          lastTotal = res.total || 0;
+          lastItems = Array.isArray(res.items) ? res.items : [];
+          renderList();
+        } catch (err) {
+          statusEl.textContent = err && err.message ? err.message : t('检索失败', 'Search failed');
+        }
+      }
+
+      document.getElementById('searchBtn').addEventListener('click', function () { void runSearch(); });
+      subjectSel.addEventListener('change', function () { void runSearch(); });
+      statusSel.addEventListener('change', function () { void runSearch(); });
+      queryInp.addEventListener('input', function () {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(function () { void runSearch(); }, 220);
+      });
+      queryInp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          void runSearch();
+        }
+      });
+
+      favOnlyBtn.addEventListener('click', function () {
+        favOnly = !favOnly;
+        favOnlyBtn.classList.toggle('active', favOnly);
+        renderList();
+      });
+
+      revealAllBtn.addEventListener('click', function () {
+        revealAll = !revealAll;
+        revealAllBtn.classList.toggle('active', revealAll);
+        revealAllBtn.textContent = revealAll ? t('收起全部答案', 'Hide Answers') : t('展开全部答案', 'Reveal Answers');
+        renderList();
+      });
+
+      document.getElementById('openCuesBtn').addEventListener('click', function () {
+        if (sdk && sdk.host && sdk.host.openRoute) {
+          sdk.host.openRoute('/cues').catch(function () {});
+        }
+      });
+
+      if (sdk && sdk.i18n && sdk.i18n.onChange) {
+        sdk.i18n.onChange(function (next) {
+          lang = next === 'en' ? 'en' : 'zh';
+          updateI18n();
+          renderList();
+        });
+      }
+
+      updateI18n();
+      Promise.all([loadBookmarks(), loadSubjects()])
+        .then(runSearch)
+        .catch(function (err) {
+          dbBadge.textContent = 'SQLite · Offline';
+          dbBadge.classList.remove('ok');
+          statusEl.textContent = err && err.message ? err.message : t('无法连接 CUE 数据库', 'Unable to reach CUE DB');
+        });
+    })();
   </script>
 </body>
 </html>

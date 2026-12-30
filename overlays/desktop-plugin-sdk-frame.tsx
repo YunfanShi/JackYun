@@ -262,18 +262,8 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
         } else if (msg.channel === 'desktop-api') {
           const body = (msg.body || {}) as { path?: string; method?: string; body?: unknown };
           const reqPath = typeof body.path === 'string' ? body.path.trim() : '';
-          const blockedPrefixes = [
-            '/api/auth',
-            '/__desktop/v1/remote-update',
-            '/__desktop/v1/packages',
-            '/__desktop/v1/security',
-            '/__desktop/v1/settings/secrets',
-            '/__desktop/v1/ai/profiles',
-          ];
-          const isAllowedPrefix = reqPath.startsWith('/__desktop/v1/') || reqPath.startsWith('/api/');
-          const isBlocked = !isAllowedPrefix || reqPath.includes('..') || blockedPrefixes.some((p) => reqPath === p || reqPath.startsWith(`${p}/`) || reqPath.startsWith(`${p}?`));
-          if (isBlocked) {
-            reply(false, { error: isEn ? 'Blocked by minimal security guardrail' : '受基础安全护栏限制（仅拦截认证/密钥/自更新接口）' });
+          if (!(reqPath.startsWith('/__desktop/v1/') || reqPath.startsWith('/api/')) || reqPath.includes('..')) {
+            reply(false, { error: isEn ? 'Invalid API path' : '无效的本地接口路径' });
             return;
           }
           const reqMethod = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(String(body.method || 'GET').toUpperCase())
@@ -338,7 +328,6 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           // ignore
         }
       }}
-      sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"
       allow="clipboard-read; clipboard-write; microphone; camera; fullscreen"
       referrerPolicy="no-referrer"
       className={className}

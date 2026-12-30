@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """JackYun Desktop Polyglot Sidecar Backend (Python 3).
 
-Demonstrates running a real native Python 3 backend process managed by
-JackYun Desktop's Sidecar Compatibility Layer while the Web UI acts purely
-as a thin frontend.
+Runs an isolated native Python 3 backend process managed by JackYun Desktop's
+Sidecar Compatibility Layer for AP/A-Level Math & CS study scripts, SM-2
+spaced repetition calculations, and score distribution analytics.
 """
 
 import json
 import math
 import os
 import platform
+import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT = int(os.environ.get("JACKYUN_PLUGIN_PORT", "0"))
 TOKEN = os.environ.get("JACKYUN_PLUGIN_TOKEN", "")
 DATA_DIR = os.environ.get("JACKYUN_PLUGIN_DATA_DIR", ".")
+MAX_OUTPUT_CHARS = 65536
 
 
 def sm2_next_review(quality: int, reps: int, ease: float, interval: int):
@@ -38,6 +41,59 @@ def sm2_next_review(quality: int, reps: int, ease: float, interval: int):
         "easeFactor": round(new_ease, 2),
         "retentionEstimate": round(math.exp(-new_interval / max(1.0, new_ease * 4.0)) * 100, 1),
     }
+
+
+def run_python_code(code: str, timeout_sec: float = 8.0):
+    t0 = time.perf_counter()
+    capped_timeout = max(0.5, min(10.0, float(timeout_sec or 8.0)))
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("JACKYUN_PLUGIN_TOKEN", None)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=capped_timeout,
+            cwd=DATA_DIR if os.path.isdir(DATA_DIR) else None,
+            env=env,
+        )
+        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+        stdout = (proc.stdout or "")[:MAX_OUTPUT_CHARS]
+        stderr = (proc.stderr or "")[:MAX_OUTPUT_CHARS]
+        return {
+            "ok": proc.returncode == 0,
+            "exitCode": proc.returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+            "timedOut": False,
+            "durationMs": duration_ms,
+            "pythonVersion": sys.version.split()[0],
+        }
+    except subprocess.TimeoutExpired as exc:
+        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return {
+            "ok": False,
+            "exitCode": -1,
+            "stdout": out[:MAX_OUTPUT_CHARS],
+            "stderr": (err + f"\n[Timeout] 脚本执行超过 {capped_timeout:.1f}s 已被终止。").strip(),
+            "timedOut": True,
+            "durationMs": duration_ms,
+            "pythonVersion": sys.version.split()[0],
+        }
+    except Exception as exc:
+        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
+        return {
+            "ok": False,
+            "exitCode": -1,
+            "stdout": "",
+            "stderr": str(exc),
+            "timedOut": False,
+            "durationMs": duration_ms,
+            "pythonVersion": sys.version.split()[0],
+        }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -84,6 +140,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8") or "{}")
         except Exception:
             return self._send(400, {"error": "Invalid JSON"})
+
+        if self.path == "/exec":
+            code = body.get("code", "")
+            if not isinstance(code, str) or not code.strip():
+                return self._send(400, {"error": "请输入要执行的 Python 代码"})
+            if len(code) > 200_000:
+                return self._send(413, {"error": "代码长度超过 200 KB 限制"})
+            result = run_python_code(code, body.get("timeout", 8.0))
+            return self._send(200, result)
 
         if self.path == "/sm2":
             result = sm2_next_review(

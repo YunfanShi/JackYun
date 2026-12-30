@@ -4,141 +4,539 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Class Island</title>
-  <script src="/__desktop/v1/sdk.js"></script>
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: dark;
+      --bg: transparent;
+      --card: rgba(255, 255, 255, 0.048);
+      --card-alt: rgba(255, 255, 255, 0.085);
+      --input-bg: rgba(12, 14, 28, 0.52);
+      --fg: #f4f5fa;
+      --muted: rgba(226, 232, 255, 0.64);
+      --border: rgba(165, 180, 252, 0.16);
+      --accent: #818cf8;
+      --accent-2: #a78bfa;
+      --accent-soft: rgba(99, 102, 241, 0.22);
+      --ok: #34d399;
+      --danger: #f87171;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px -18px rgba(8, 9, 24, 0.68);
+    }
+    :root[data-jy-theme="light"] {
+      color-scheme: light;
+      --card: rgba(255, 255, 255, 0.82);
+      --card-alt: rgba(99, 102, 241, 0.075);
+      --input-bg: rgba(255, 255, 255, 0.92);
+      --fg: #181a24;
+      --muted: rgba(30, 32, 48, 0.62);
+      --border: rgba(30, 32, 48, 0.11);
+      --accent: #4f46e5;
+      --accent-2: #7c3aed;
+      --accent-soft: rgba(79, 70, 229, 0.14);
+      --ok: #059669;
+      --danger: #dc2626;
+      --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 26px -14px rgba(15, 23, 42, 0.12);
+    }
     * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
     body {
-      margin: 0; padding: 14px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
-      background: transparent; color: #f4f4f5; user-select: none;
+      padding: 14px;
+      user-select: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 100vh;
     }
-    .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    .tag { font-size: 11px; color: #8b8b94; }
-    .now {
-      padding: 10px 12px; border-radius: 12px;
-      background: #18181b; border: 1px solid rgba(255,255,255,0.08);
-      margin-bottom: 10px;
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
-    .now-title { font-size: 14px; font-weight: 600; letter-spacing: -0.02em; }
-    .now-sub { font-size: 11px; color: #8b8b94; margin-top: 2px; }
-    .list { max-height: 82px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
-    .item {
-      display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      padding: 5px 8px; border-radius: 8px; background: rgba(255,255,255,0.04); font-size: 11px;
+    .head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
     }
-    .del { border: 0; background: transparent; color: #71717a; cursor: pointer; font-size: 12px; padding: 0 4px; }
-    .del:hover { color: #f87171; }
-    form { display: flex; gap: 5px; }
-    input {
-      min-width: 0; background: #18181b; border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 8px; padding: 5px 7px; color: #f4f4f5; font-size: 11px; outline: none;
+    .pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--muted);
+      transition: background-color 0.2s ease, box-shadow 0.2s ease;
     }
-    button.add {
-      border: 0; border-radius: 8px; padding: 5px 10px; font-size: 11px; font-weight: 600;
-      background: #f4f4f5; color: #09090b; cursor: pointer; shrink: 0;
+    .pulse.live {
+      background: var(--ok);
+      box-shadow: 0 0 10px var(--ok);
     }
+    .head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .clock {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .now-card {
+      padding: 13px 14px;
+      border-radius: 16px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      box-shadow: var(--glass-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .now-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .now-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      letter-spacing: 0.02em;
+    }
+    .now-countdown {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .now-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    .now-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-track {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--card-alt);
+      overflow: hidden;
+      margin-top: 2px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #6366f1, #a78bfa);
+      transition: width 0.5s ease;
+    }
+    .list {
+      flex: 1;
+      max-height: 170px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 2px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      transition: border-color 0.16s ease, background-color 0.16s ease;
+    }
+    .row.current {
+      border-color: rgba(129, 140, 248, 0.55);
+      background: var(--accent-soft);
+    }
+    .row.done { opacity: 0.55; }
+    .row-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .row-time {
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+    .row-name {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row-dur {
+      font-size: 10.5px;
+      color: var(--muted);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .del-btn {
+      border: 0 !important;
+      background: transparent !important;
+      color: var(--muted) !important;
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+      padding: 2px 5px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .del-btn:hover { color: var(--danger) !important; }
+    .empty {
+      text-align: center;
+      padding: 18px 10px;
+      font-size: 11.5px;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+    form {
+      display: grid;
+      grid-template-columns: 78px 56px 1fr auto;
+      gap: 6px;
+      align-items: center;
+    }
+    input, select {
+      min-width: 0;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 8px;
+      color: var(--fg);
+      font-size: 11.5px;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: rgba(129, 140, 248, 0.6);
+    }
+    button.pill-btn {
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--card-alt);
+      color: var(--fg);
+    }
+    button.pill-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(129, 140, 248, 0.55);
+      color: var(--accent);
+    }
+    button.primary {
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 10px;
+      padding: 7px 12px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    button.primary:active { transform: scale(0.97); }
   </style>
 </head>
 <body>
   <div class="head">
-    <span style="font-size:12px;font-weight:600;">今日课表</span>
-    <span id="clock" class="tag">--:--</span>
+    <div class="head-left">
+      <span id="pulse" class="pulse"></span>
+      <span id="titleEl">今日课表</span>
+    </div>
+    <div class="head-right">
+      <button id="islandBtn" class="pill-btn active" type="button" title="同步到灵动岛">灵动岛</button>
+      <span id="clock" class="clock">--:--:--</span>
+    </div>
   </div>
-  <div class="now">
+
+  <div class="now-card">
+    <div class="now-top">
+      <span id="statusBadge" class="now-badge">待机</span>
+      <span id="countdown" class="now-countdown"></span>
+    </div>
     <div id="nowTitle" class="now-title">暂无课程</div>
     <div id="nowSub" class="now-sub">在下方添加课程与时间</div>
+    <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
   </div>
+
   <div id="list" class="list"></div>
+
   <form id="form">
-    <input id="time" type="time" value="09:00" style="width:74px" required />
-    <input id="name" placeholder="课程名（如 Physics）" style="flex:1" required />
-    <button class="add" type="submit">添加</button>
+    <input id="time" type="time" value="09:00" required />
+    <select id="dur" title="课时长度">
+      <option value="40">40m</option>
+      <option value="45" selected>45m</option>
+      <option value="60">60m</option>
+      <option value="90">90m</option>
+    </select>
+    <input id="name" placeholder="课程名（如 Physics）" maxlength="28" required />
+    <button id="addBtn" class="primary" type="submit">添加</button>
   </form>
+
   <script>
     (function () {
+      var sdk = window.JackYunDesktop || window.JackYun;
+      var lang = (sdk && sdk.i18n && sdk.i18n.isEn()) ? 'en' : 'zh';
       var items = [
         { time: '08:30', duration: 45, name: 'Mathematics' },
         { time: '09:30', duration: 45, name: 'Physics' },
         { time: '10:30', duration: 45, name: 'Computer Science' }
       ];
+      var syncIslandEnabled = true;
+
+      var pulseEl = document.getElementById('pulse');
+      var titleEl = document.getElementById('titleEl');
+      var islandBtn = document.getElementById('islandBtn');
       var clockEl = document.getElementById('clock');
+      var statusBadge = document.getElementById('statusBadge');
+      var countdownEl = document.getElementById('countdown');
       var nowTitle = document.getElementById('nowTitle');
       var nowSub = document.getElementById('nowSub');
+      var progressFill = document.getElementById('progressFill');
       var listEl = document.getElementById('list');
       var formEl = document.getElementById('form');
       var timeEl = document.getElementById('time');
+      var durEl = document.getElementById('dur');
       var nameEl = document.getElementById('name');
+      var addBtn = document.getElementById('addBtn');
 
-      function toMin(hhmm) {
+      function t(zh, en) { return lang === 'en' ? en : zh; }
+
+      function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"]/g, function (c) {
+          return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+        });
+      }
+
+      function toSec(hhmm) {
         var p = String(hhmm || '00:00').split(':');
-        return Number(p[0] || 0) * 60 + Number(p[1] || 0);
+        return (Number(p[0] || 0) * 60 + Number(p[1] || 0)) * 60;
+      }
+
+      function fmtEndTime(hhmm, durMin) {
+        var totalMin = Math.floor(toSec(hhmm) / 60) + (Number(durMin) || 45);
+        var h = Math.floor(totalMin / 60) % 24;
+        var m = totalMin % 60;
+        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+      }
+
+      function fmtRemain(sec) {
+        var s = Math.max(0, Math.floor(sec));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var r = s % 60;
+        if (h > 0) return h + 'h ' + String(m).padStart(2, '0') + 'm';
+        return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
       }
 
       function save() {
-        window.JackYunDesktop.storage.set('timetable', items).catch(function () {});
+        if (sdk && sdk.storage) {
+          sdk.storage.set('timetable', items).catch(function () {});
+        }
       }
 
-      function render() {
-        items.sort(function (a, b) { return toMin(a.time) - toMin(b.time); });
+      var lastIslandKey = '';
+      function pushIsland(payload) {
+        if (!sdk || !sdk.island) return;
+        if (!syncIslandEnabled || !payload) {
+          if (lastIslandKey !== 'CLEARED') {
+            lastIslandKey = 'CLEARED';
+            sdk.island.clear('custom').catch(function () {});
+          }
+          return;
+        }
+        var key = payload.label + '|' + payload.pct;
+        if (key === lastIslandKey) return;
+        lastIslandKey = key;
+        sdk.island.publish(payload).catch(function () {});
+      }
+
+      function render(updateList) {
+        titleEl.textContent = t('今日课表', "Today's Timetable");
+        islandBtn.textContent = t('灵动岛', 'Island');
+        nameEl.placeholder = t('课程名（如 Physics）', 'Course (e.g. Physics)');
+        addBtn.textContent = t('添加', 'Add');
+
+        items.sort(function (a, b) { return toSec(a.time) - toSec(b.time); });
         var now = new Date();
-        var curMin = now.getHours() * 60 + now.getMinutes();
-        clockEl.textContent = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+        var curSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+        clockEl.textContent =
+          String(now.getHours()).padStart(2, '0') + ':' +
+          String(now.getMinutes()).padStart(2, '0') + ':' +
+          String(now.getSeconds()).padStart(2, '0');
 
         var current = null;
         var next = null;
         for (var i = 0; i < items.length; i++) {
-          var start = toMin(items[i].time);
-          var end = start + (items[i].duration || 45);
-          if (curMin >= start && curMin < end) { current = { item: items[i], left: end - curMin }; break; }
-          if (curMin < start && !next) { next = { item: items[i], until: start - curMin }; }
+          var start = toSec(items[i].time);
+          var durSec = (Number(items[i].duration) || 45) * 60;
+          var end = start + durSec;
+          if (curSec >= start && curSec < end) {
+            current = { item: items[i], leftSec: end - curSec, pct: Math.round(((curSec - start) / durSec) * 100), endStr: fmtEndTime(items[i].time, items[i].duration) };
+            break;
+          }
+          if (curSec < start && !next) {
+            next = { item: items[i], untilSec: start - curSec };
+          }
         }
 
         if (current) {
+          pulseEl.className = 'pulse live';
+          statusBadge.textContent = t('上课中', 'In Class');
+          countdownEl.textContent = '-' + fmtRemain(current.leftSec);
           nowTitle.textContent = current.item.name;
-          nowSub.textContent = '上课中 · 距下课 ' + current.left + ' 分钟';
-          window.parent.postMessage({ type: 'jackyun-widget-badge', text: current.item.name + ' · ' + current.left + 'm', running: true }, '*');
+          nowSub.textContent = current.item.time + ' – ' + current.endStr + ' · ' + t('距下课 ', 'Ends in ') + Math.ceil(current.leftSec / 60) + t(' 分钟', 'm');
+          progressFill.style.width = current.pct + '%';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: current.item.name + ' · ' + Math.ceil(current.leftSec / 60) + 'm', running: true }, '*');
+          pushIsland({
+            source: 'custom',
+            label: current.item.name + ' · ' + Math.ceil(current.leftSec / 60) + 'm',
+            subtitle: t('Class Island 上课中', 'Class Island · Live'),
+            pct: current.pct,
+            accent: '#818cf8',
+            icon: 'event',
+            path: '/plugins?open=class-island'
+          });
         } else if (next) {
-          nowTitle.textContent = '下一节：' + next.item.name;
-          nowSub.textContent = next.item.time + ' 开始（' + next.until + ' 分钟后）';
+          pulseEl.className = 'pulse';
+          statusBadge.textContent = t('下一节', 'Up Next');
+          countdownEl.textContent = fmtRemain(next.untilSec);
+          nowTitle.textContent = next.item.name;
+          nowSub.textContent = next.item.time + ' ' + t('开始', 'starts') + ' · ' + (next.item.duration || 45) + 'm';
+          progressFill.style.width = '0%';
           window.parent.postMessage({ type: 'jackyun-widget-badge', text: next.item.time + ' ' + next.item.name, running: false }, '*');
+          pushIsland({
+            source: 'custom',
+            label: next.item.time + ' ' + next.item.name,
+            subtitle: t('下一节课程', 'Next Class'),
+            pct: 0,
+            accent: '#818cf8',
+            icon: 'event',
+            path: '/plugins?open=class-island'
+          });
         } else {
-          nowTitle.textContent = '今日课程已结束';
-          nowSub.textContent = items.length ? '共 ' + items.length + ' 节课' : '在下方添加今日课程';
-          window.parent.postMessage({ type: 'jackyun-widget-badge', text: 'Class Done', running: false }, '*');
+          pulseEl.className = 'pulse';
+          statusBadge.textContent = items.length ? t('已完成', 'Done') : t('空闲', 'Empty');
+          countdownEl.textContent = '';
+          nowTitle.textContent = items.length ? t('今日课程已结束', 'All Classes Finished') : t('暂无课程', 'No Classes');
+          nowSub.textContent = items.length ? t('今日共 ' + items.length + ' 节课', items.length + ' classes today') : t('在下方添加今日课程', 'Add classes below');
+          progressFill.style.width = items.length ? '100%' : '0%';
+          window.parent.postMessage({ type: 'jackyun-widget-badge', text: items.length ? 'Class Done' : 'No Class', running: false }, '*');
+          pushIsland(null);
         }
 
-        listEl.innerHTML = '';
-        items.forEach(function (it, idx) {
-          var row = document.createElement('div');
-          row.className = 'item';
-          row.innerHTML = '<span><strong style="margin-right:6px;font-variant-numeric:tabular-nums">' + it.time + '</strong>' + it.name.replace(/</g, '&lt;') + '</span>';
-          var del = document.createElement('button');
-          del.type = 'button';
-          del.className = 'del';
-          del.textContent = '×';
-          del.onclick = function () { items.splice(idx, 1); save(); render(); };
-          row.appendChild(del);
-          listEl.appendChild(row);
+        if (updateList !== false) {
+          listEl.innerHTML = '';
+          if (!items.length) {
+            listEl.innerHTML = '<div class="empty">' + escapeHtml(t('还没有安排课程，在下方添加第一节课吧', 'No classes scheduled yet. Add one below.')) + '</div>';
+            return;
+          }
+          items.forEach(function (it, idx) {
+            var start = toSec(it.time);
+            var end = start + (Number(it.duration) || 45) * 60;
+            var isCur = curSec >= start && curSec < end;
+            var isDone = curSec >= end;
+            var row = document.createElement('div');
+            row.className = 'row' + (isCur ? ' current' : isDone ? ' done' : '');
+            row.innerHTML =
+              '<div class="row-main">' +
+                '<span class="row-time">' + escapeHtml(it.time) + '</span>' +
+                '<span class="row-name">' + escapeHtml(it.name) + '</span>' +
+                '<span class="row-dur">' + (Number(it.duration) || 45) + 'm</span>' +
+              '</div>';
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'del-btn accent-danger';
+            del.textContent = '×';
+            del.title = t('删除课程', 'Remove');
+            del.onclick = function () {
+              items.splice(idx, 1);
+              save();
+              render(true);
+            };
+            row.appendChild(del);
+            listEl.appendChild(row);
+          });
+        }
+      }
+
+      islandBtn.addEventListener('click', function () {
+        syncIslandEnabled = !syncIslandEnabled;
+        islandBtn.classList.toggle('active', syncIslandEnabled);
+        if (syncIslandEnabled && sdk && sdk.island) {
+          lastIslandKey = '';
+          render(false);
+          sdk.island.summon().catch(function () {});
+        } else {
+          pushIsland(null);
+        }
+      });
+
+      formEl.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var tm = timeEl.value;
+        var nm = nameEl.value.trim();
+        var du = Number(durEl.value) || 45;
+        if (!tm || !nm) return;
+        items.push({ time: tm, duration: du, name: nm.slice(0, 28) });
+        nameEl.value = '';
+        save();
+        render(true);
+      });
+
+      if (sdk && sdk.i18n && sdk.i18n.onChange) {
+        sdk.i18n.onChange(function (nextLang) {
+          lang = nextLang === 'en' ? 'en' : 'zh';
+          render(true);
         });
       }
 
-      formEl.onsubmit = function (e) {
-        e.preventDefault();
-        var t = timeEl.value;
-        var n = nameEl.value.trim();
-        if (!t || !n) return;
-        items.push({ time: t, duration: 45, name: n.slice(0, 24) });
-        nameEl.value = '';
-        save();
-        render();
-      };
+      window.addEventListener('beforeunload', function () {
+        if (sdk && sdk.island) sdk.island.clear('custom').catch(function () {});
+      });
 
-      window.JackYunDesktop.storage.get('timetable').then(function (r) {
-        if (r && Array.isArray(r.value)) items = r.value;
-        render();
-      }).catch(render);
-      setInterval(render, 15000);
+      if (sdk && sdk.storage) {
+        sdk.storage.get('timetable').then(function (r) {
+          if (r && Array.isArray(r.value)) items = r.value;
+          render(true);
+        }).catch(function () { render(true); });
+      } else {
+        render(true);
+      }
+
+      var tickCount = 0;
+      setInterval(function () {
+        tickCount += 1;
+        render(tickCount % 30 === 0);
+      }, 1000);
     })();
   </script>
 </body>
