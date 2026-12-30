@@ -1,0 +1,54 @@
+// Relative path assumes same origin. Replace request() with JackYun authenticated transport.
+const url='/__desktop/v1/epq/screening'
+async function request(payload){
+ const r=await fetch(url,{method:payload?'PUT':'GET',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:payload?JSON.stringify(payload):undefined,signal:AbortSignal.timeout(10000)})
+ if(!r.ok)throw Error(String(r.status))
+ const x=await r.json()
+ if(!Number.isSafeInteger(x.revision))throw Error('invalid revision')
+ return x
+}
+let revision=0,pending=false,writing=false,blocked=false,timer
+function save(){
+ update();pending=true
+ if(blocked)return
+ $('status').textContent='未保存';clearTimeout(timer);timer=setTimeout(flush,500)
+}
+async function flush(){
+ if(blocked||writing||!pending)return
+ writing=true;pending=false
+ try{
+  const x=await request({revision,data:d})
+  if(x.revision!==revision+1)throw Error('revision')
+  revision=x.revision
+  $('status').textContent=pending?'未保存':'已写入数据库 · v'+revision
+ }catch(e){
+  pending=blocked=true
+  $('status').textContent=(e.message==='409'?'版本冲突':'写入失败')+'，已暂停写入。请备份 JSON，重新打开后核对。'
+ }finally{writing=false;if(pending&&!blocked)flush()}
+}
+window.addEventListener('beforeunload',e=>{if(pending||writing){e.preventDefault();e.returnValue=''}})
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flush()})
+async function init(){
+ try{
+  const x=await request()
+  if(x.revision>0){checkShape(x.data);d=x.data}
+  revision=x.revision
+  show(Math.max(0,rows.findIndex((_,j)=>!filled(j))))
+  $('status').textContent='数据库已连接 · v'+revision
+  $('app').inert=false
+ }catch{document.getElementById('loading').textContent='未连接 JackYun 数据库。请通过桌面端入口打开，检查服务与权限。';return}
+ $('loading').hidden=true
+}
+function checkShape(x){
+ if(!x||typeof x.budget!=='string'||!Array.isArray(x.models)||!Array.isArray(x.runs)||x.runs.length!==20||x.models.length!==5||Object.keys(x).some(k=>!['budget','runs','models'].includes(k))||new Blob([JSON.stringify(x)]).size>1048576)throw Error()
+ for(const [list,keys] of [[x.models,['c0','c1','api','cost']],[x.runs,['version','reply','note','effort','a','f','r']]]){
+  for(const r of list){
+   if(!r||typeof r!=='object'||Array.isArray(r))throw Error()
+   for(const [k,v] of Object.entries(r)){
+    if(!keys.includes(k)||typeof v!=='string')throw Error()
+    if(['a','f','r','c0','c1','api','cost'].includes(k)&&!['','0','1'].includes(v)&&!(v==='N/A'&&k==='a')&&!(v==='2'&&['api','cost'].includes(k)))throw Error()
+   }
+  }
+ }
+}
+init()

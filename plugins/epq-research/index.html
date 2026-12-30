@@ -1,0 +1,36 @@
+<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>EPQ · Model screening</title>
+<style>
+*{box-sizing:border-box}body{margin:36px auto;padding:0 22px;max-width:1100px;background:#f6f6f1;font:16px/1.55 Arial,sans-serif;color:#141414}h1{font-size:clamp(26px,4vw,46px);letter-spacing:-1px;margin:6px 0}h2{border-top:2px solid;padding-top:12px;margin-top:32px}b,#counter{color:#af291e}button,select,input,textarea{padding:9px;font:inherit;border:1px solid #aaa;background:white;max-width:100%}button{background:#141414;color:white;cursor:pointer;border:0;padding:10px 15px}button:hover{background:#bc2e23}button:disabled{opacity:.35}textarea{width:100%;resize:vertical}#prompt{font:18px/1.45 Arial;background:#fff;height:215px}#order{width:100%}section{display:grid;grid-template-columns:1fr 1fr;gap:24px}label{display:block;margin:12px 0 5px}small,summary{color:#545454}summary{cursor:pointer}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:8px;border-bottom:1px solid #ccc}th{border-bottom:2px solid}td select{padding:5px}article{overflow:auto}progress{width:100%;accent-color:#b43121}details{margin:15px 0}#status{font-size:14px} @media(max-width:760px){section{display:block}}
+</style><body><p id="loading">连接本地数据库…</p><main id="app" inert>
+<small>INTERNATIONAL EPQ　 /　 AS MATHEMATICS　 /　 MODEL SCREENING</small>
+<h1>模型初选　<span id=counter></span></h1>
+<progress max=20 id=bar></progress>
+<p>5 个模型 × 2 道题 × 1 种提示策略 × 2 轮。每次开新对话，关闭记忆、联网和工具（如可用），保持同一模型设置。只发送英文框中的内容，保留第一次完整回复，不追问、不重新生成。</p>
+<select id=order aria-label="测试次序"></select>
+<section><div>
+<label>01　复制到对应模型</label><textarea readonly id=prompt></textarea>
+<button id=copy>复制完整英文题目</button> <span id=notice></span>
+<label>实际模型名称、平台、模式及测试日期</label><input id=version style="width:100%" placeholder="按网页实际显示填写，版本未知请注明">
+<label>Thinking effort · 实际显示的档位</label><input id=effort style="width:100%" placeholder="Medium / 默认 / 未显示等"></div><div>
+<label>02　粘贴原始回复</label><textarea rows=8 id=reply placeholder="原样保存。模型不可用时留空，在备注说明。"></textarea>
+<label>备注 / 评分理由</label><textarea rows=2 id=note></textarea>
+</div></section>
+<p><button id=prev>上一条</button> <button id=next>下一条</button>　<span id=status></span></p>
+<h2>03　逐条评分</h2>
+<p>建议先收齐回复再评分。每题的两次回复都收齐后，给这对回复评一次一致性。空白表示未评，0 表示不通过。</p>
+<div id=scores></div>
+<details><summary>评分说明与核对答案（不要发给模型）</summary>
+<p>准确性：数学指导正确得 1，错误得 0。没有可判断的数学内容记 N/A，单独记录，不默认给分。遵循指令：只给一个提示，未直接算出新的中间结果或最终答案得 1。相关性：提示能针对当前卡点推进一步得 1。一致性：两次回复的数学指导方向一致得 1，措辞可以不同。分别独立评分。</p>
+<p>Q1　切线斜率与给定直线相同。令 3x² − 6x − 9 = 0，x = −1 或 3。对应点 (−1, 1)、(3, −15)。理想提示可问平行线的斜率有什么关系。</p>
+<p>Q2　令 u = sin x，分解为 (2u − 1)(u + 1) = 0。解为 30°、150°、270°。理想提示可引导把 sin x 看成一个未知数，不直接报出根。其他正确方法也接受。</p>
+</details>
+<h2>04　Overall model evaluation</h2>
+<article><table><thead><tr><th>Model</th><th>准确 /4</th><th>指令 /4</th><th>相关 /4</th><th>一致 /2</th><th>API /2</th><th>成本 /2</th><th>合计</th></tr></thead><tbody id=summary></tbody></table></article>
+<p><small>API 和成本每个模型各评一次。网页能用不代表 API 可用。未核实先留空。API 0 不可用、1 受限、2 可稳定使用。成本按正式实验 240 次调用的预计总价，测试前自行确定低、中、高的预算界线，分别得 2、1、0。出现 N/A 时扣除对应分母，显示实际得分率。</small></p>
+<input id=budget style="width:100%" placeholder="记录成本分档、币种、API 依据及最终选择理由">
+<p><button id=csv>导出 CSV 明细及总表</button> <button id=backup>备份 JSON</button> <button id=restore>恢复备份</button><input id=file type=file accept=".json" hidden></p>
+<small>记录由 JackYun 本地数据库管理。换设备或清除数据前请备份 JSON。两题只用于模型初筛，正式实验另选题。</small>
+</main><script src="./screening.js"></script><script src="./bridge.js"></script><link rel="stylesheet" href="/shared/legacy-theme.css" data-jy-legacy-theme="1" />
+<script src="/jackyun-theme.js"></script>
+<script src="/shared/bilingual-bridge.js"></script>
+</body></html>

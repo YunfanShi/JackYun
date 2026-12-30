@@ -63,6 +63,17 @@ const PLUGIN_DEFAULTS = {
     ui: { title: 'Keep Awake', entry: 'index.html', surface: 'widget', icon: 'bolt', accent: '#fbbf24', category: 'system' },
     minDesktopVersion: '0.4.0',
   },
+  'epq-research': {
+    id: 'epq-research',
+    name: 'EPQ Research 实验研究台',
+    description: 'EPQ 数学 AI 提示策略实验扩展：内置 Model Screening 20 条记录管理、Thinking Effort 控制变量、六维 18 分制/N/A 自动汇总、独立 SQLite 乐观锁持久化（409 冲突保护）、JSON 备份与 CSV 导出。',
+    version: '1.0.0',
+    platforms: ['macos'],
+    capabilities: ['ui', 'storage'],
+    permissions: ['module-storage'],
+    ui: { title: 'EPQ Research', entry: 'index.html', surface: 'workspace', icon: 'science', accent: '#c084fc', category: 'study' },
+    minDesktopVersion: '0.6.7',
+  },
   'bionic-reader': {
     id: 'bionic-reader',
     name: 'Bionic Reading 仿生速读台',

@@ -19,7 +19,10 @@ const {
 const { exportUnifiedBackup, applyUnifiedImport } = require('../src/unified-backup.cjs');
 
 function loadFrontendSnapshotContext() {
-  const epqDir = path.join(root, 'website/jackyun-portal/public/epq');
+  const epqDir = path.join(root, 'plugins/epq-research');
+  const manifest = JSON.parse(fs.readFileSync(path.join(epqDir, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.id, 'epq-research');
+  assert.equal(manifest.entry, 'index.html');
   const page = fs.readFileSync(path.join(epqDir, 'screening.js'), 'utf8');
   const bridge = fs.readFileSync(path.join(epqDir, 'bridge.js'), 'utf8');
   const ctx = vm.createContext({ Blob });

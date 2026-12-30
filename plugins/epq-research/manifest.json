@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "epq-research",
+  "name": "EPQ Research 实验研究台",
+  "description": "EPQ 数学 AI 提示策略实验扩展：内置 Model Screening 20 条记录管理、Thinking Effort 控制变量、六维 18 分制/N/A 自动汇总、独立 SQLite 乐观锁持久化（409 冲突保护）、JSON 备份与 CSV 导出。",
+  "version": "1.0.0",
+  "kind": "module",
+  "entry": "index.html",
+  "platforms": [
+    "macos"
+  ],
+  "capabilities": [
+    "ui",
+    "storage"
+  ],
+  "permissions": [
+    "module-storage"
+  ],
+  "ui": {
+    "title": "EPQ Research",
+    "entry": "index.html",
+    "surface": "workspace",
+    "icon": "science",
+    "accent": "#c084fc",
+    "category": "study"
+  },
+  "minDesktopVersion": "0.6.7",
+  "files": {
+    "bridge.js": "876614d74a849418e1123c8c72573312605bdab78728496cc2fc825c15ed3989",
+    "index.html": "6c11ae6e2a7442aafef5d33a7aad5ce2a0b10dbed9cb8579e69553dfe109bfa7",
+    "screening.js": "03e2def0ee9619036033b079f288512f57f15bf93b9b427a1d052aa39cf9d39b"
+  }
+}
