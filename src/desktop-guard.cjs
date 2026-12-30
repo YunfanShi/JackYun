@@ -1219,6 +1219,12 @@ http.Server.prototype.emit = function (event, ...args) {
     handleSqlApi(request, response);
     return true;
   }
+  if (url.pathname === '/__desktop/v1/epq/screening' || url.pathname === '/api/epq/screening/v1') {
+    const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || join(homedir(), 'Library', 'Application Support', 'JackYun Desktop');
+    const { handleEpqScreeningApi } = require('./epq-store.cjs');
+    handleEpqScreeningApi(request, response, dataDir);
+    return true;
+  }
   if (url.pathname === '/__desktop/v1/lan') {
     handleLanApi(request, response);
     return true;

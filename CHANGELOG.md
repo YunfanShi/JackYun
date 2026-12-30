@@ -8,9 +8,20 @@
 
 ## [v0.6.7] - 2026-12-29
 
-### Unified Backup VACUUM INTO + Kugou Repeat Lyrics Fix + Hybrid Self-Hosted CI
+### EPQ Model Screening DB + Unified Backup VACUUM INTO + Kugou Lyrics Fix
 
-Added VACUUM INTO hot backup for extra AI SQLite stores in unified-backup.cjs, fixed Kugou repeat stale detection in lyrics-api.cjs, fixed MainActivity.kt offline back handler, rebuilt desktop-i18n-pack.json, parallelized run-e2e.mjs, and activated self-hosted macOS ARM64 runner.
+Integrated EPQ Research Model Screening SQLite store and /epq route, added VACUUM INTO hot backup for extra AI & EPQ SQLite stores, fixed Kugou repeat stale detection, fixed MainActivity.kt offline back handler, and activated self-hosted macOS ARM64 runner.
+
+#### Added
+- src/epq-store.cjs + /__desktop/v1/epq/screening + /epq route: 20-trial EPQ Model Screening SQLite store with optimistic revision locking (409) and 422 schema validation.
+- src/unified-backup.cjs: VACUUM INTO hot backup for ai-memories, ai-personas, kb, agent-goals-jobs, and epq-research SQLite stores.
+
+#### Changed
+- .github/workflows/release-desktop.yml: hybrid self-hosted macOS ARM64 runner (Denia) with local portal sync and cloud fallback.
+
+#### Fixed
+- src/lyrics-api.cjs: prevented Kugou repeat stale pause false positives.
+- android MainActivity.kt: fixed offline back handler Kotlin compilation error.
 
 ## [v0.6.6] - 2026-12-29
 

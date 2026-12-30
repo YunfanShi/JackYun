@@ -11,6 +11,7 @@ const EXTRA_SQLITE_STORES = [
   'ai-personas.sqlite',
   'kb.sqlite',
   'agent-goals-jobs.sqlite',
+  'epq-research.sqlite',
 ];
 
 function collectExtraSqliteDbs(dataDir) {
