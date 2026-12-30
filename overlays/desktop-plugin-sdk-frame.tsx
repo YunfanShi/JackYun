@@ -259,6 +259,41 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           }
           reply(true, { result: epqData });
           return;
+        } else if (msg.channel === 'desktop-api') {
+          const body = (msg.body || {}) as { path?: string; method?: string; body?: unknown };
+          const reqPath = typeof body.path === 'string' ? body.path.trim() : '';
+          const blockedPrefixes = [
+            '/api/auth',
+            '/__desktop/v1/remote-update',
+            '/__desktop/v1/packages',
+            '/__desktop/v1/security',
+            '/__desktop/v1/settings/secrets',
+            '/__desktop/v1/ai/profiles',
+          ];
+          const isAllowedPrefix = reqPath.startsWith('/__desktop/v1/') || reqPath.startsWith('/api/');
+          const isBlocked = !isAllowedPrefix || reqPath.includes('..') || blockedPrefixes.some((p) => reqPath === p || reqPath.startsWith(`${p}/`) || reqPath.startsWith(`${p}?`));
+          if (isBlocked) {
+            reply(false, { error: isEn ? 'Blocked by minimal security guardrail' : '受基础安全护栏限制（仅拦截认证/密钥/自更新接口）' });
+            return;
+          }
+          const reqMethod = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(String(body.method || 'GET').toUpperCase())
+            ? String(body.method || 'GET').toUpperCase()
+            : 'GET';
+          const hasBody = reqMethod !== 'GET' && body.body !== undefined;
+          const apiRes = await fetch(reqPath, {
+            method: reqMethod,
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+            body: hasBody ? JSON.stringify(body.body) : undefined,
+          });
+          const apiData = await apiRes.json().catch(() => ({}));
+          if (!apiRes.ok) {
+            reply(false, { error: String(apiData?.error || apiRes.status) });
+            return;
+          }
+          reply(true, { result: apiData });
+          return;
         } else if (msg.channel === 'health') {
           url = '/__desktop/v1/health';
           method = 'GET';
@@ -303,7 +338,8 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           // ignore
         }
       }}
-      sandbox="allow-scripts allow-forms"
+      sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"
+      allow="clipboard-read; clipboard-write; microphone; camera; fullscreen"
       referrerPolicy="no-referrer"
       className={className}
       style={{ background: 'transparent', ...style }}

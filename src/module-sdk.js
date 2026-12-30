@@ -726,6 +726,14 @@
         return callHost('drive', { action: 'open-file', filePath: filePath });
       },
     }),
+    api: function (path, options) {
+      var opts = options && typeof options === 'object' ? options : {};
+      return callHost(
+        'desktop-api',
+        { path: String(path || ''), method: opts.method || 'GET', body: opts.body },
+        typeof opts.timeoutMs === 'number' ? opts.timeoutMs : 20000
+      );
+    },
     host: Object.freeze({
       openRoute: function (path) {
         return callHost('open-route', { path: path || '/' });
