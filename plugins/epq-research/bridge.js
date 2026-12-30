@@ -1,6 +1,26 @@
-// Relative path assumes same origin. Replace request() with JackYun authenticated transport.
+// Uses JackYun Sandbox SDK postMessage bridge inside iframe, with same-origin fetch fallback.
 const url='/__desktop/v1/epq/screening'
+function requestViaHost(payload){
+ return new Promise((resolve,reject)=>{
+  const requestId='epq-'+Date.now()+'-'+Math.random().toString(36).slice(2,9)
+  const timer=setTimeout(()=>{window.removeEventListener('message',onMsg);reject(Error('timeout'))},10000)
+  function onMsg(event){
+   const m=event.data
+   if(!m||m.type!=='jackyun-sdk-res'||m.requestId!==requestId)return
+   clearTimeout(timer);window.removeEventListener('message',onMsg)
+   if(!m.ok)return reject(Error(String(m.error||'bridge_error')))
+   const x=m.result
+   if(!x||!Number.isSafeInteger(x.revision))return reject(Error('invalid revision'))
+   resolve(x)
+  }
+  window.addEventListener('message',onMsg)
+  window.parent.postMessage({type:'jackyun-sdk-req',requestId,channel:'epq',body:payload?{method:'PUT',payload}:{method:'GET'}},'*')
+ })
+}
 async function request(payload){
+ if(typeof window!=='undefined'&&window.parent&&window.parent!==window&&typeof window.parent.postMessage==='function'){
+  return requestViaHost(payload)
+ }
  const r=await fetch(url,{method:payload?'PUT':'GET',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:payload?JSON.stringify(payload):undefined,signal:AbortSignal.timeout(10000)})
  if(!r.ok)throw Error(String(r.status))
  const x=await r.json()

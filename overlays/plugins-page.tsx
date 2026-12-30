@@ -7,6 +7,11 @@ import DesktopPluginSdkFrame, {
   type DesktopPluginNativeApp,
   type DesktopPluginRecord,
 } from '@/components/layout/desktop-plugin-sdk-frame';
+import {
+  SIDEBAR_PINS_CHANGED_EVENT,
+  readPinnedSidebarPluginIds,
+  togglePinnedSidebarPlugin,
+} from '@/components/layout/desktop-sidebar-plugins';
 import { PLUGINS_CHANGED_EVENT } from '@/components/layout/desktop-plugin-host';
 import { useLanguage } from '@/components/language-provider';
 import { DESKTOP_I18N } from '@/lib/desktop-i18n';
@@ -1007,6 +1012,14 @@ export default function PluginsPlatformPage() {
     }
   };
 
+  const [pinnedSidebarIds, setPinnedSidebarIds] = useState<string[]>([]);
+  useEffect(() => {
+    setPinnedSidebarIds(readPinnedSidebarPluginIds());
+    const onPins = () => setPinnedSidebarIds(readPinnedSidebarPluginIds());
+    window.addEventListener(SIDEBAR_PINS_CHANGED_EVENT, onPins);
+    return () => window.removeEventListener(SIDEBAR_PINS_CHANGED_EVENT, onPins);
+  }, []);
+
   const handleToggle = async (plugin: ExtendedPluginRecord) => {
     setBusy(true);
     setNotice('');
@@ -1448,6 +1461,24 @@ export default function PluginsPlatformPage() {
                 {t.btnRollback} v{activePlugin.previous}
               </button>
             )}
+            {!activePlugin.nativeApp && (
+              <button
+                type="button"
+                onClick={() => setPinnedSidebarIds(togglePinnedSidebarPlugin(activePlugin.id))}
+                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
+                  pinnedSidebarIds.includes(activePlugin.id)
+                    ? 'border-indigo-400/45 bg-indigo-500/18 text-indigo-300'
+                    : 'border-[var(--card-border)] text-[var(--muted-foreground)] hover:border-indigo-400/35 hover:text-[var(--foreground)]'
+                }`}
+              >
+                <span className="material-icons-round text-[14px]">push_pin</span>
+                <span>
+                  {pinnedSidebarIds.includes(activePlugin.id)
+                    ? (locale === 'en' ? 'Pinned to Sidebar' : '已固定到侧边栏')
+                    : (locale === 'en' ? 'Pin to Sidebar' : '固定到侧边栏')}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -1822,6 +1853,23 @@ export default function PluginsPlatformPage() {
                     >
                       <span className="material-icons-round text-sm">play_arrow</span>
                       <span>{locale === 'en' ? 'Launch' : '启动软件'}</span>
+                    </button>
+                  )}
+                  {plugin.enabled && !plugin.nativeApp && (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedSidebarIds(togglePinnedSidebarPlugin(plugin.id))}
+                      title={pinnedSidebarIds.includes(plugin.id)
+                        ? (locale === 'en' ? 'Unpin from sidebar' : '从侧边栏取消固定')
+                        : (locale === 'en' ? 'Pin to left sidebar' : '固定到左侧边栏')}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                        pinnedSidebarIds.includes(plugin.id)
+                          ? 'border-indigo-400/45 bg-indigo-500/18 text-indigo-300'
+                          : 'border-[var(--card-border)] bg-[var(--background)]/70 text-[var(--muted-foreground)] hover:border-indigo-400/35 hover:text-[var(--foreground)]'
+                      }`}
+                    >
+                      <span className="material-icons-round text-[14px]">push_pin</span>
+                      <span>{pinnedSidebarIds.includes(plugin.id) ? (locale === 'en' ? 'Pinned' : '已置顶') : (locale === 'en' ? 'Sidebar' : '侧边栏')}</span>
                     </button>
                   )}
                   {plugin.enabled && plugin.ui?.surface !== 'widget' && (

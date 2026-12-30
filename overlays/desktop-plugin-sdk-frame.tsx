@@ -74,7 +74,7 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
   badgeRef.current = onWidgetBadge;
   const publishedSourcesRef = useRef<Set<ActivitySource>>(new Set());
 
-  // Broadcast live language updates to the sandboxed plugin iframe
+  // Broadcast live language & theme updates to the sandboxed plugin iframe
   useEffect(() => {
     try {
       iframeRef.current?.contentWindow?.postMessage({ type: 'jackyun-language', language: lang }, '*');
@@ -82,6 +82,21 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
       // Frame not ready
     }
   }, [lang]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const pushTheme = () => {
+      try {
+        const theme = document.documentElement.dataset.theme || 'dark';
+        iframeRef.current?.contentWindow?.postMessage({ type: 'jackyun-theme', theme }, '*');
+      } catch {
+        // Frame not ready
+      }
+    };
+    const observer = new MutationObserver(pushTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
 
   // Clean up any Dynamic Island live activities published by this plugin on unmount
   useEffect(() => {
@@ -226,6 +241,23 @@ export default function DesktopPluginSdkFrame({ plugin, className = 'h-[540px] w
           const engine = (window as unknown as { __jackyunBilingual?: { translate: (t: string, l?: 'zh' | 'en') => string } }).__jackyunBilingual;
           const translated = texts.map((t) => (typeof t === 'string' && engine ? engine.translate(t, targetLang) : String(t ?? '')));
           reply(true, { result: translated });
+          return;
+        } else if (msg.channel === 'epq') {
+          const body = (msg.body || {}) as { method?: string; payload?: unknown };
+          const epqMethod = body.method === 'PUT' ? 'PUT' : 'GET';
+          const epqRes = await fetch('/__desktop/v1/epq/screening', {
+            method: epqMethod,
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: epqMethod === 'PUT' ? { 'Content-Type': 'application/json' } : undefined,
+            body: epqMethod === 'PUT' ? JSON.stringify(body.payload ?? {}) : undefined,
+          });
+          const epqData = await epqRes.json().catch(() => ({}));
+          if (!epqRes.ok) {
+            reply(false, { error: String(epqRes.status) });
+            return;
+          }
+          reply(true, { result: epqData });
           return;
         } else if (msg.channel === 'health') {
           url = '/__desktop/v1/health';

@@ -8,6 +8,29 @@ import { PLUGINS_CHANGED_EVENT } from '@/components/layout/desktop-plugin-host';
 import type { DesktopPluginRecord } from '@/components/layout/desktop-plugin-sdk-frame';
 
 const SIDEBAR_PLUGINS_COLLAPSED_KEY = 'jackyun_sidebar_plugins_group_collapsed_v1';
+export const SIDEBAR_PINNED_PLUGINS_KEY = 'jackyun_sidebar_pinned_plugins_v1';
+export const SIDEBAR_PINS_CHANGED_EVENT = 'jackyun-sidebar-pins-changed';
+
+export function readPinnedSidebarPluginIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_PINNED_PLUGINS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function togglePinnedSidebarPlugin(pluginId: string): string[] {
+  const current = readPinnedSidebarPluginIds();
+  const next = current.includes(pluginId) ? current.filter((id) => id !== pluginId) : [...current, pluginId];
+  try {
+    window.localStorage.setItem(SIDEBAR_PINNED_PLUGINS_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent(SIDEBAR_PINS_CHANGED_EVENT, { detail: { pinnedIds: next } }));
+  } catch {}
+  return next;
+}
 
 function OpenParamTracker({ onChange }: { onChange: (val: string | null) => void }) {
   const searchParams = useSearchParams();
@@ -34,14 +57,14 @@ function shortSidebarLabel(name: string): string {
   return clean;
 }
 
-function isSoftwarePlugin(pkg: DesktopPluginRecord): boolean {
-  return pkg.kind === 'module' && Boolean(pkg.enabled) && Boolean(pkg.nativeApp);
+function isVisibleInSidebar(pkg: DesktopPluginRecord, pinnedIds: string[]): boolean {
+  if (pkg.kind !== 'module' || !pkg.enabled) return false;
+  return Boolean(pkg.nativeApp) || pinnedIds.includes(pkg.id);
 }
 
 /**
- * 侧边栏「插件」分组（位于「系统」分组下方）：
- * 仅收录原生软件/桌面应用类插件（具备 nativeApp 配置，如 JackYun Scanner 及通过开放平台接入的第三方软件），
- * 不混入纯网页小工具；点击可进入插件控制台，右侧按钮一键直启原生软件。
+ * 侧边栏「软件与置顶插件」分组（位于主工作空间下方）：
+ * 自动收录原生软件类插件（如 JackYun Scanner），并支持用户自由勾选/取消任意已启用插件固定到侧边栏。
  */
 export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolean }) {
   const pathname = usePathname();
@@ -50,12 +73,15 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
   const isEn = lang === 'en';
 
   const [plugins, setPlugins] = useState<DesktopPluginRecord[]>([]);
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [groupCollapsed, setGroupCollapsed] = useState(false);
   const [openPluginId, setOpenPluginId] = useState<string | null>(null);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
 
   const loadPlugins = useCallback(async () => {
     if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return;
+    const pins = readPinnedSidebarPluginIds();
+    setPinnedIds(pins);
     try {
       const response = await fetch('/__desktop/v1/packages', {
         method: 'POST',
@@ -64,7 +90,7 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
       });
       if (!response.ok) return;
       const data = await response.json();
-      const list = (data?.result?.packages || []).filter(isSoftwarePlugin);
+      const list = (data?.result?.packages || []).filter((pkg: DesktopPluginRecord) => isVisibleInSidebar(pkg, pins));
       setPlugins(list);
     } catch {
       // Quietly ignore when desktop bridge is unavailable
@@ -79,7 +105,11 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
     void loadPlugins();
     const onChanged = () => void loadPlugins();
     window.addEventListener(PLUGINS_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(PLUGINS_CHANGED_EVENT, onChanged);
+    window.addEventListener(SIDEBAR_PINS_CHANGED_EVENT, onChanged);
+    return () => {
+      window.removeEventListener(PLUGINS_CHANGED_EVENT, onChanged);
+      window.removeEventListener(SIDEBAR_PINS_CHANGED_EVENT, onChanged);
+    };
   }, [loadPlugins]);
 
   if (process.env.NEXT_PUBLIC_JACKYUN_DESKTOP !== '1') return null;
@@ -132,7 +162,7 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
           onClick={toggleGroup}
           className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[.1em] text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
         >
-          <span>{isEn ? 'Software' : '软件'}</span>
+          <span>{isEn ? 'Apps & Pinned' : '软件与置顶插件'}</span>
           {plugins.length > 0 && (
             <span className="rounded-full bg-[var(--foreground)]/10 px-1.5 py-0.2 text-[10px] font-medium tracking-normal text-[var(--muted-foreground)]">
               {plugins.length}
@@ -173,7 +203,7 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
                   )}
                 </button>
 
-                {!collapsed && (
+                {!collapsed && plugin.nativeApp && (
                   <button
                     type="button"
                     onClick={(e) => void handleLaunchNative(e, plugin)}
@@ -184,6 +214,21 @@ export default function DesktopSidebarPlugins({ collapsed }: { collapsed: boolea
                     <span className="material-icons-round text-[14px]">
                       {launchingId === plugin.id ? 'hourglass_top' : 'rocket_launch'}
                     </span>
+                  </button>
+                )}
+                {!collapsed && !plugin.nativeApp && pinnedIds.includes(plugin.id) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      togglePinnedSidebarPlugin(plugin.id);
+                    }}
+                    title={isEn ? 'Unpin from sidebar' : '从侧边栏取消固定'}
+                    aria-label={isEn ? 'Unpin from sidebar' : '从侧边栏取消固定'}
+                    className="absolute right-1.5 grid h-6 w-6 place-items-center rounded-lg border border-transparent text-[var(--muted-foreground)] opacity-0 transition-all group-hover/plugin:opacity-100 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-300"
+                  >
+                    <span className="material-icons-round text-[13px]">close</span>
                   </button>
                 )}
               </div>
