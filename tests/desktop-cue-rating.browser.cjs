@@ -8,12 +8,12 @@ const root = resolve(__dirname, '..');
 const { chromium } = require(join(root, 'website/jackyun-portal/node_modules/playwright'));
 const secret = randomBytes(32).toString('hex'), dir = mkdtempSync(join(tmpdir(), 'jackyun-ui-'));
 writeFileSync(join(dir, 'onboarding-state.json'), JSON.stringify({completed:true,termsAccepted:true}));
-const server = spawn(root+'/src-tauri/resources/runtime/node', ['--require',root+'/src-tauri/resources/portal/desktop-guard.cjs',root+'/src-tauri/resources/portal/server.js'], { cwd: root+'/src-tauri/resources/portal', env: {...process.env, HOSTNAME:'127.0.0.1', PORT:'45825', NODE_ENV:'production', JACKYUN_DESKTOP_SECRET:secret, JACKYUN_DESKTOP_DATA_DIR:dir, NEXT_PUBLIC_SUPABASE_URL:'https://offline.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY:'desktop-preview'}, stdio:['ignore','pipe','pipe'] });
+const server = spawn(root+'/src-tauri/resources/runtime/node', ['--require',root+'/src-tauri/resources/portal/desktop-guard.cjs',root+'/src-tauri/resources/portal/server.js'], { cwd: root+'/src-tauri/resources/portal', env: {...process.env, HOSTNAME:'127.0.0.1', PORT:'45830', NODE_ENV:'production', JACKYUN_DESKTOP_SECRET:secret, JACKYUN_DESKTOP_DATA_DIR:dir, NEXT_PUBLIC_SUPABASE_URL:'https://offline.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY:'desktop-preview'}, stdio:['ignore','pipe','pipe'] });
 (async()=>{ let browser, page; try {
   await new Promise((resolve,reject)=>{let text=''; const timer=setTimeout(()=>reject(Error('server timeout')),15000);server.stdout.on('data',x=>{text+=x;if(text.includes('JACKYUN_DESKTOP_READY')){clearTimeout(timer);resolve()}});server.on('exit',()=>reject(Error('server exited')))});
   browser=await chromium.launch({headless:true,executablePath: process.env.JACKYUN_BROWSER_EXECUTABLE_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:['--no-sandbox']});
   const context=await browser.newContext(); await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { get: () => false, configurable: true })); page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:45825/__desktop_bootstrap?token='+secret,{waitUntil:'domcontentloaded'});
+  await page.goto('http://127.0.0.1:45830/__desktop_bootstrap?token='+secret,{waitUntil:'domcontentloaded'});
   let requests = 0;
   await page.route('**/api/llm-proxy', route => {
     requests++;
@@ -22,12 +22,12 @@ const server = spawn(root+'/src-tauri/resources/runtime/node', ['--require',root
     const result = { cues: details.cues.map(c => ({ id: c.id, difficulty: 'medium', reason: '根据题干及历史评估' })), daily: { batchLimit: 1, reason: '从少量开始' } };
     return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(result) } }] } });
   });
-  await page.goto('http://127.0.0.1:45825/schedule', {waitUntil:'networkidle'});
+  await page.goto('http://127.0.0.1:45830/schedule', {waitUntil:'networkidle'});
   const {createEmptyScheduleState}=await import(pathToFileURL(join(root, 'website/jackyun-portal/src/lib/learning/schedule-control.ts')).href);
   const seed=createEmptyScheduleState(); seed.settings.tutorialSeenVersion=1; const now=new Date().toISOString();
   seed.cues=[{id:'test-cue-1',subjectId:'math',subjectName:'数学',unit:'函数',subsection:'',type:'definition',prompt:'测试图片的函数定义',answer:'每个输入对应唯一输出',markingPoints:[],intervalDays:0,easeFactor:2.5,streak:0,createdAt:now,updatedAt:now,status:'unclear'}];
   await page.evaluate(async seed=>{const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('jackyun-sync-v2:guest',4);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});await new Promise((resolve,reject)=>{const tx=db.transaction('documents','readwrite');tx.objectStore('documents').put({key:'jackyun_schedule_control_v1',value:JSON.stringify(seed),updatedAt:Date.now()});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});db.close()},seed);
-  await page.goto('http://127.0.0.1:45825/schedule', { waitUntil: 'networkidle' });
+  await page.goto('http://127.0.0.1:45830/schedule', { waitUntil: 'networkidle' });
   await page.getByRole('button', { name: /学习记录/ }).first().click();
   await page.getByRole('button', { name: /AI 辅助复习/ }).click();
   const dialog = page.getByRole('dialog', { name: 'CUE 评级进度' });

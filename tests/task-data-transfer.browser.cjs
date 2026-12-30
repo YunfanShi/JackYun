@@ -10,10 +10,10 @@ const secret = randomBytes(32).toString('hex');
 const dir = mkdtempSync(join(tmpdir(), 'jackyun-tasks-transfer-'));
 writeFileSync(join(dir, 'onboarding-state.json'), JSON.stringify({ completed: true, termsAccepted: true }));
 const portal = join(root, 'src-tauri/resources/portal');
-const base = 'http://127.0.0.1:45839';
+const base = 'http://127.0.0.1:45840';
 const server = spawn(join(root, 'src-tauri/resources/runtime/node'), ['--require', './desktop-guard.cjs', './server.js'], {
   cwd: portal,
-  env: { ...process.env, HOSTNAME: '127.0.0.1', PORT: '45839', NODE_ENV: 'production', JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dir, NEXT_PUBLIC_SUPABASE_URL: 'https://offline.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'desktop-preview' },
+  env: { ...process.env, HOSTNAME: '127.0.0.1', PORT: '45840', NODE_ENV: 'production', JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dir, NEXT_PUBLIC_SUPABASE_URL: 'https://offline.invalid', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'desktop-preview' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 

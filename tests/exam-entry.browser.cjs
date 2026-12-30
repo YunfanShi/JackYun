@@ -9,14 +9,14 @@ const { chromium } = require('../website/jackyun-portal/node_modules/playwright'
 const dataDir = mkdtempSync(join(tmpdir(), 'jackyun-inbox-ui-'));
 const portal = join(__dirname, '../src-tauri/resources/portal');
 const secret = randomBytes(32).toString('hex');
-const base = 'http://127.0.0.1:45831';
+const base = 'http://127.0.0.1:45832';
 const api = `${base}/__desktop/v1/companion-inbox`;
 const img = { type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==' };
 writeFileSync(join(dataDir, 'onboarding-state.json'), JSON.stringify({ completed: true, termsAccepted: true }));
 
 async function start() {
   const server = spawn(join(portal, '../runtime/node'), ['--require', './desktop-guard.cjs', './server.js'], {
-    cwd: portal, env: { ...process.env, HOSTNAME: '127.0.0.1', PORT: '45831', NODE_ENV: 'production', JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dataDir },
+    cwd: portal, env: { ...process.env, HOSTNAME: '127.0.0.1', PORT: '45832', NODE_ENV: 'production', JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   await new Promise((resolve, reject) => {

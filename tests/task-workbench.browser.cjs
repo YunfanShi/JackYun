@@ -68,7 +68,7 @@ if (existsSync(join(realAppDir, 'learning.sqlite'))) {
   db.close();
 }
 
-const port = 45831;
+const port = 45833;
 const server = spawn(
   join(root, 'src-tauri/resources/runtime/node'),
   ['--require', join(root, 'src-tauri/resources/portal/desktop-guard.cjs'), join(root, 'src-tauri/resources/portal/server.js')],
