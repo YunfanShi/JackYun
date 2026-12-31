@@ -1839,9 +1839,66 @@ function createLanHostGateway({
             focus: true,
             cameraCapture: true,
             trash: true,
+            deskBoard: true,
+            remoteControl: true,
           },
         }),
       );
+      return;
+    }
+
+    // 4c. Mac <-> Android Live Desk Board snapshot (StandBy / Task Board / Now Doing)
+    if (pathname === '/__lan/live-status' && request.method === 'GET') {
+      try {
+        const { buildLiveDeskSnapshot } = require('./lan-desk-companion.cjs');
+        const snap = buildLiveDeskSnapshot({
+          hostName,
+          version,
+          relayItems,
+          clientsCount: sessions.size,
+        });
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(snap));
+      } catch (err) {
+        response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '读取 Mac 实时状态失败' }));
+      }
+      return;
+    }
+
+    // 4d. Mac <-> Android Remote Control (KDE Connect / Stream Deck actions)
+    if (pathname === '/__lan/remote-control' && request.method === 'POST') {
+      try {
+        const raw = await readSmallBody(request, 32 * 1024);
+        const body = JSON.parse(raw || '{}');
+        const { executeRemoteControl } = require('./lan-desk-companion.cjs');
+        const device = summarizeUserAgent(sess.ua);
+        const result = await executeRemoteControl(body.action, body.payload || body, {
+          onClipboardPushed: (text) => {
+            const item = {
+              id: `rel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+              ts: Date.now(),
+              device,
+              kind: 'text',
+              content: text.slice(0, 12000),
+            };
+            relayItems.unshift(item);
+            if (relayItems.length > 12) relayItems.length = 12;
+          },
+        });
+        recordLanActivity({
+          device,
+          ip: sess.ip,
+          action: `remote:${String(body.action || 'unknown')}`,
+          detail: result.ok ? '已执行' : String(result.error || '失败'),
+        });
+        const statusCode = result.ok ? 200 : (result.statusCode || 400);
+        response.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(result));
+      } catch (err) {
+        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '遥控指令执行失败' }));
+      }
       return;
     }
 

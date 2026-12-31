@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import DesktopMarkdownRenderer from '@/components/ai/desktop-markdown-renderer';
 import MobileAiWorkspace from '@/components/ai/mobile-ai-workspace';
+import MobileDeskBoard from '@/components/mobile/mobile-desk-board';
 import { captureRepositoryContext, workspaceStorage } from '@/lib/sync/repository';
 import { parseLocalValue, persistLocalEdit } from '@/lib/sync/local-edit';
 import { QUESTION_BANK_KEY, checkQuestionAnswer, emptyQuestionBank, emptyResponse, questionMatchesFilter, readQuestionBank, recordQuestionAttempt, type QuestionBankState, type QuestionResponse, type StudyQuestion } from '@/lib/learning/question-bank';
@@ -157,6 +158,7 @@ export default function JackYunMobileAppPage() {
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => { setHydrated(true); }, []);
   const [tab, setTab] = useState<MobileTab>('today');
+  const [deskBoardOpen, setDeskBoardOpen] = useState(false);
   const [toast, setToast] = useState<string>('');
   const [hasDocumentStudio, setHasDocumentStudio] = useState(false);
   useEffect(() => {
@@ -936,6 +938,15 @@ export default function JackYunMobileAppPage() {
           <div className="mb-1 flex items-center gap-1.5">
             <button
               type="button"
+              onClick={() => setDeskBoardOpen(true)}
+              aria-label="打开 Mac 桌面副屏看板"
+              className="flex items-center gap-1 rounded-full bg-indigo-500/20 px-2.5 py-1.5 text-[11.5px] font-semibold text-indigo-200 ring-1 ring-indigo-400/25 transition-transform active:scale-95"
+            >
+              <span className="material-icons-round text-[15px]">dashboard_customize</span>
+              <span>副屏看板</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void loadTodayData(true)}
               disabled={refreshingToday}
               aria-label="刷新数据"
@@ -1526,6 +1537,24 @@ export default function JackYunMobileAppPage() {
         {/* ==================== TAB 5: MORE (iOS Settings Grouped Style) ==================== */}
         {tab === 'more' && (
           <div className="space-y-5">
+            {/* Mac Desk Board & Stream Deck Remote Banner */}
+            <button
+              type="button"
+              onClick={() => setDeskBoardOpen(true)}
+              className="flex w-full items-center gap-3.5 rounded-[22px] border border-indigo-400/25 bg-gradient-to-r from-indigo-500/20 via-violet-500/15 to-emerald-500/15 p-4 text-left transition-transform active:scale-[0.98]"
+            >
+              <span className="material-icons-round flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/25 text-[24px] text-indigo-200">
+                cast_connected
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-bold text-white">桌面副屏看板 · Mac 遥控台</span>
+                <span className="mt-0.5 block text-[12px] text-white/65">
+                  屏幕常亮实时显示 Mac 正在做的事、任务看板、双向剪贴板、媒体音量与一键锁屏
+                </span>
+              </span>
+              <span className="material-icons-round text-white/55">chevron_right</span>
+            </button>
+
             {/* 2-Column Colorful Bento Shortcuts */}
             <section className="grid grid-cols-2 gap-3">
               {[
@@ -1895,6 +1924,12 @@ export default function JackYunMobileAppPage() {
           );
         })}
       </nav>
+      <MobileDeskBoard
+        open={deskBoardOpen}
+        isLanClient={isLanClient}
+        onClose={() => setDeskBoardOpen(false)}
+        notify={showNotice}
+      />
     </div>
   );
 }

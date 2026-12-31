@@ -419,3 +419,86 @@ test('Android -> Mac POST /__lan/scan/upload syncs multi-page scan, writes manif
     await ctx.cleanup();
   }
 });
+
+test('Mac <-> Android Live Desk Companion snapshot & safe remote-control actions', async () => {
+  const {
+    buildLiveDeskSnapshot,
+    executeRemoteControl,
+    parsePmsetBattery,
+    parseOsascriptVolume,
+  } = require('../src/lan-desk-companion.cjs');
+  const { openLearningDb } = require('../src/learning-db.cjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jackyun-desk-companion-'));
+  try {
+    assert.deepEqual(parsePmsetBattery('Now drawing from \'AC Power\'\n -InternalBattery-0\t88%; charging; 0:42 remaining'), {
+      pct: 88,
+      charging: true,
+      powerSource: 'ac',
+    });
+    assert.deepEqual(parseOsascriptVolume('64, false'), { pct: 64, muted: false });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const ldb = openLearningDb(tmpDir);
+    const createdList = ldb.createManualTasks([{
+      title: '纯数 P1 刷题 #2',
+      date: today,
+      dueDate: today,
+      durationMinutes: 45,
+      priority: 1,
+      courseName: 'Pure Math',
+    }]);
+    const created = Array.isArray(createdList) ? createdList[0] : createdList?.created?.[0];
+    ldb.close();
+
+    // Start task via remote control & verify it becomes nowDoing Hero
+    const startRes = await executeRemoteControl('task-start', { id: created.id }, { dataDir: tmpDir });
+    assert.equal(startRes.ok, true);
+
+    const snap = buildLiveDeskSnapshot({
+      dataDir: tmpDir,
+      hostName: 'Denia',
+      version: '0.6.8',
+      includeVitals: false,
+      lyricsProvider: () => ({ active: true, playing: true, title: 'Moonlight', artist: 'Debussy', currentLine: 'Calm piano' }),
+    });
+    assert.equal(snap.ok, true);
+    assert.equal(snap.nowDoing.kind, 'task');
+    assert.equal(snap.nowDoing.title, '纯数 P1 刷题 #2');
+    assert.equal(snap.tasks.total, 1);
+    assert.equal(snap.music.title, 'Moonlight');
+
+    // Toggle task done via remote control
+    const doneRes = await executeRemoteControl('task-toggle', { id: created.id, done: true }, { dataDir: tmpDir });
+    assert.equal(doneRes.ok, true);
+
+    // Whitelisted mac-navigate succeeds, non-whitelisted path rejected
+    const navCalls = [];
+    const navOk = await executeRemoteControl('mac-navigate', { path: '/ai' }, { windowFocusFn: (p) => navCalls.push(p) });
+    assert.equal(navOk.ok, true);
+    assert.deepEqual(navCalls, ['/ai']);
+    const navBad = await executeRemoteControl('mac-navigate', { path: '/etc/passwd' }, { windowFocusFn: (p) => navCalls.push(p) });
+    assert.equal(navBad.ok, false);
+
+    // Unknown action rejected
+    const badAct = await executeRemoteControl('rm-rf-everything', {});
+    assert.equal(badAct.ok, false);
+
+    // Clipboard push & media playback runner
+    let pushed = '';
+    const clipRes = await executeRemoteControl('clipboard-push', { text: 'F = ma' }, {
+      execFileImpl: () => '',
+      onClipboardPushed: (t) => { pushed = t; },
+    });
+    assert.equal(clipRes.ok, true);
+    assert.equal(pushed, 'F = ma');
+
+    const mediaCmds = [];
+    const mediaRes = await executeRemoteControl('media-play-pause', {}, {
+      playbackRunner: (cmd) => { mediaCmds.push(cmd); return 'ok'; },
+    });
+    assert.equal(mediaRes.ok, true);
+    assert.deepEqual(mediaCmds, ['toggle']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

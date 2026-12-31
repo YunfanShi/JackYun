@@ -1442,6 +1442,45 @@ http.Server.prototype.emit = function (event, ...args) {
       version: resolvedDesktopVersion,
     });
   }
+  if (url.pathname === '/__desktop/v1/desk-companion/live-status' && request.method === 'GET') {
+    try {
+      const { buildLiveDeskSnapshot } = require('./lan-desk-companion.cjs');
+      const snap = buildLiveDeskSnapshot({
+        hostName: require('node:os').hostname().replace(/\.local$/i, ''),
+        version: resolvedDesktopVersion,
+      });
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(snap));
+    } catch (err) {
+      response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'live status failed' }));
+    }
+    return true;
+  }
+  if (url.pathname === '/__desktop/v1/desk-companion/remote-control' && request.method === 'POST') {
+    const chunks = [];
+    let bytes = 0;
+    request.on('data', (c) => {
+      bytes += c.length;
+      if (bytes <= 32 * 1024) chunks.push(c);
+    });
+    request.on('end', async () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const { executeRemoteControl } = require('./lan-desk-companion.cjs');
+        const result = await executeRemoteControl(body.action, body.payload || body);
+        response.writeHead(result.ok ? 200 : (result.statusCode || 400), {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        response.end(JSON.stringify(result));
+      } catch (err) {
+        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'remote control failed' }));
+      }
+    });
+    return true;
+  }
   if (url.pathname.startsWith('/__desktop/v1/drop/')) {
     const gateway = require('./lan-host-gateway.cjs').getDefaultGateway({
       upstreamPort: port,

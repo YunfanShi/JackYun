@@ -111,6 +111,7 @@ for (const [overlayFile, target] of [
   ['desktop-ai-thread-tools.tsx', 'src/components/ai/desktop-ai-thread-tools.tsx'],
   ['desktop-ai-stream.ts', 'src/components/ai/desktop-ai-stream.ts'],
   ['mobile-ai-workspace.tsx', 'src/components/ai/mobile-ai-workspace.tsx'],
+  ['mobile-desk-board.tsx', 'src/components/mobile/mobile-desk-board.tsx'],
   ['mobile-ai-models.ts', 'src/components/ai/mobile-ai-models.ts'],
   ['desktop-ai-history-window.ts', 'src/components/ai/desktop-ai-history-window.ts'],
   ['desktop-ai-history-search.tsx', 'src/components/ai/desktop-ai-history-search.tsx'],

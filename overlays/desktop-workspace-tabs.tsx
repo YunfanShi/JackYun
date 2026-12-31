@@ -114,10 +114,10 @@ export default function DesktopWorkspaceTabs() {
   return (
     <>
       <div className="hidden shrink-0 items-center justify-between gap-3 px-4 pb-1.5 pt-1.5 sm:px-6 lg:flex lg:px-8">
-        {/* Single clean borderless pill strip: contextual sub-tabs OR recent tabs */}
+        {/* Single clean frameless glass pill strip: contextual sub-tabs OR recent tabs */}
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {subTabs.length > 0 ? (
-            <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--foreground)]/[0.045] p-0.5 ring-1 ring-[var(--card-border)]/60">
+            <div className="inline-flex items-center gap-0.5 rounded-full border border-black/[0.06] bg-black/[0.035] p-0.5 backdrop-blur-md dark:border-white/[0.08] dark:bg-white/[0.045]">
               {subTabs.map((sub) => {
                 const subActive = pathname === sub.href || pathname.startsWith(`${sub.href}/`);
                 return (
@@ -125,29 +125,29 @@ export default function DesktopWorkspaceTabs() {
                     key={sub.href}
                     type="button"
                     onClick={() => router.push(sub.href)}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-all duration-150 ${
                       subActive
-                        ? 'bg-[var(--foreground)]/[0.12] text-[var(--foreground)] shadow-sm'
-                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        ? 'bg-white text-zinc-900 shadow-[0_1px_4px_rgba(0,0,0,0.08)] dark:bg-white/[0.13] dark:text-white dark:shadow-[0_1px_8px_rgba(0,0,0,0.28)]'
+                        : 'text-[var(--muted-foreground)] hover:bg-black/[0.04] hover:text-[var(--foreground)] dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span aria-hidden="true" className="material-icons-round text-[13.5px] opacity-80">{sub.icon}</span>
+                    <span aria-hidden="true" className={`material-icons-round text-[13.5px] ${subActive ? 'opacity-95' : 'opacity-70'}`}>{sub.icon}</span>
                     <span>{isEn ? sub.labelEn : sub.label}</span>
                   </button>
                 );
               })}
             </div>
           ) : showRecentTabs ? (
-            <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--foreground)]/[0.04] p-0.5 ring-1 ring-[var(--card-border)]/50">
+            <div className="inline-flex items-center gap-0.5 rounded-full border border-black/[0.06] bg-black/[0.03] p-0.5 backdrop-blur-md dark:border-white/[0.07] dark:bg-white/[0.04]">
               {tabs.map((tab) => {
                 const active = tab.path === pathname;
                 return (
                   <div
                     key={tab.path}
-                    className={`group inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`group inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all duration-150 ${
                       active
-                        ? 'bg-[var(--foreground)]/[0.11] text-[var(--foreground)]'
-                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/[0.12] dark:text-white'
+                        : 'text-[var(--muted-foreground)] hover:bg-black/[0.04] hover:text-[var(--foreground)] dark:hover:bg-white/[0.06]'
                     }`}
                   >
                     <button type="button" onClick={() => router.push(tab.path)} className="truncate text-left">
@@ -178,7 +178,7 @@ export default function DesktopWorkspaceTabs() {
             <button
               type="button"
               onClick={() => applySplit('')}
-              className="inline-flex items-center gap-1 rounded-full bg-indigo-500/18 px-3 py-1 text-[11px] font-semibold text-indigo-400 ring-1 ring-indigo-500/30"
+              className="inline-flex items-center gap-1 rounded-full border border-indigo-400/30 bg-indigo-500/18 px-3 py-1 text-[11px] font-semibold text-indigo-300 backdrop-blur-md transition-colors hover:bg-indigo-500/25"
               title={isEn ? 'Close right split pane' : '关闭右侧分屏'}
             >
               <span aria-hidden="true" className="material-icons-round text-[13.5px]">vertical_split</span>
@@ -188,7 +188,7 @@ export default function DesktopWorkspaceTabs() {
             <button
               type="button"
               onClick={() => setSplitMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--foreground)]/[0.05] px-3 py-1 text-[11px] font-medium text-[var(--muted-foreground)] ring-1 ring-[var(--card-border)]/60 hover:bg-[var(--foreground)]/[0.1] hover:text-[var(--foreground)]"
+              className="inline-flex items-center gap-1 rounded-full border border-black/[0.06] bg-black/[0.035] px-3 py-1 text-[11px] font-medium text-[var(--muted-foreground)] backdrop-blur-md transition-colors hover:bg-black/[0.07] hover:text-[var(--foreground)] dark:border-white/[0.08] dark:bg-white/[0.045] dark:hover:bg-white/[0.09]"
               title={isEn ? 'Open side-by-side split pane' : '开启右侧分屏（如左 CUE + 右 AI / 笔记）'}
             >
               <span aria-hidden="true" className="material-icons-round text-[13.5px]">vertical_split</span>
