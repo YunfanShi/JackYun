@@ -78,7 +78,7 @@ async function start() {
     await frame.locator('#newSession').click();
     await frame.locator('#contentType').selectOption('pastPaper');
     await frame.getByRole('button', {name: '选择试卷并开始整卷考试 →'}).click();
-    await frame.getByLabel('严格模式（不能暂停）').check();
+    await frame.getByLabel(/严格模式（不能暂停/).check();
     await frame.getByRole('button', {name: '开始考试', exact: true}).click();
     await frame.locator('#workspace').waitFor({state:'visible'});
     assert.equal(await frame.locator('#toggle').isVisible(), false);

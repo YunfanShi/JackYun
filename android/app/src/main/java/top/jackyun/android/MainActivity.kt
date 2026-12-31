@@ -6,11 +6,13 @@ import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -191,6 +193,8 @@ class MainActivity : AppCompatActivity() {
     private val seenDropIds = linkedSetOf<String>()
     private val recentDropItems = ArrayDeque<JSONObject>()
     private val dropPollTick = Runnable { pollMacDropInbox() }
+    private val pendingDropLock = Any()
+    private var dropDownloadReceiver: BroadcastReceiver? = null
 
     private val prefs by lazy {
         getSharedPreferences("jackyun_android_prefs", Context.MODE_PRIVATE)
@@ -389,6 +393,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_MAC_RESUME_PROOF = "mac_resume_proof"
         private const val KEY_AUTO_ROUTE = "auto_portal_route"
         private const val KEY_KEEP_AWAKE = "keep_awake"
+        private const val KEY_PENDING_DROP_DOWNLOADS = "pending_drop_downloads"
         private const val CHANNEL_ID = "jackyun_focus_channel"
         private const val DROP_CHANNEL_ID = "jackyun_drop_channel"
         private const val OBSIDIAN_BG = "#09090D"
@@ -483,6 +488,7 @@ class MainActivity : AppCompatActivity() {
         configureCookies()
         configureWebView(assetLoader, offlineOnly = false)
         configureDownloads()
+        registerDropDownloadReceiver()
         configureBackNavigation()
 
         prefs.edit().remove(KEY_MAC_LAN_PIN).apply()
@@ -538,6 +544,7 @@ class MainActivity : AppCompatActivity() {
         startLanHostDiscovery()
         scheduleConnectionCheck(0)
         scheduleDropPoll(1500L)
+        reconcilePendingDropDownloads()
         notifyOfflineNetworkAvailable()
     }
 
@@ -845,6 +852,10 @@ class MainActivity : AppCompatActivity() {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 cm.unregisterNetworkCallback(cb)
             } catch (_: Exception) {}
+        }
+        dropDownloadReceiver?.let { receiver ->
+            try { unregisterReceiver(receiver) } catch (_: Exception) {}
+            dropDownloadReceiver = null
         }
         ioExecutor.shutdownNow()
         if (::rootContainer.isInitialized) disposeDepartingOfflineView()
@@ -1814,8 +1825,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun enqueueDownload(url: String, fileName: String, mimeType: String?, userAgent: String? = null) {
-        try {
+    private fun enqueueDownload(url: String, fileName: String, mimeType: String?, userAgent: String? = null): Long? {
+        return try {
             val uri = Uri.parse(url)
             val request = DownloadManager.Request(uri).apply {
                 if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
@@ -1830,10 +1841,203 @@ class MainActivity : AppCompatActivity() {
                 setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "JackYun/$fileName")
             }
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
+            val downloadId = dm.enqueue(request)
             Toast.makeText(this, "已开始下载：$fileName", Toast.LENGTH_SHORT).show()
+            downloadId
         } catch (_: Exception) {
             openExternalIntent(Uri.parse(url))
+            null
+        }
+    }
+
+    private fun readPendingDropDownloads(): JSONObject {
+        return try {
+            JSONObject(prefs.getString(KEY_PENDING_DROP_DOWNLOADS, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun writePendingDropDownloads(obj: JSONObject) {
+        prefs.edit().putString(KEY_PENDING_DROP_DOWNLOADS, obj.toString()).apply()
+    }
+
+    private fun emitDropTransferUpdate(entry: JSONObject) {
+        val payload = entry.toString()
+        runOnUiThread {
+            if (!isDestroyed && ::webView.isInitialized && offlineWebViewMode) {
+                webView.evaluateJavascript(
+                    "window.__onDropTransferUpdate && window.__onDropTransferUpdate(JSON.parse(${JSONObject.quote(payload)}));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun upsertPendingDropDownload(dropId: String, mutator: (JSONObject) -> Unit): JSONObject {
+        val updated = synchronized(pendingDropLock) {
+            val all = readPendingDropDownloads()
+            val entry = all.optJSONObject(dropId) ?: JSONObject().put("id", dropId)
+            mutator(entry)
+            all.put(dropId, entry)
+            writePendingDropDownloads(all)
+            JSONObject(entry.toString())
+        }
+        emitDropTransferUpdate(updated)
+        return updated
+    }
+
+    private fun registerDropDownloadReceiver() {
+        if (dropDownloadReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+                val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                if (downloadId <= 0L) return
+                val matchedDropId = synchronized(pendingDropLock) {
+                    val all = readPendingDropDownloads()
+                    val keys = all.keys()
+                    var found: String? = null
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val entry = all.optJSONObject(k) ?: continue
+                        if (entry.optLong("downloadId", -1L) == downloadId) {
+                            found = k
+                            break
+                        }
+                    }
+                    found
+                } ?: return
+                ioExecutor.execute { verifyAndAckDropDownload(matchedDropId, downloadId) }
+            }
+        }
+        dropDownloadReceiver = receiver
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        } catch (_: Exception) {
+            dropDownloadReceiver = null
+        }
+    }
+
+    private fun resolveDownloadedFileSize(dm: DownloadManager, downloadId: Long, localUriRaw: String?): Long {
+        try {
+            dm.openDownloadedFile(downloadId)?.use { pfd ->
+                if (pfd.statSize > 0L) return pfd.statSize
+            }
+        } catch (_: Exception) {}
+        if (!localUriRaw.isNullOrBlank()) {
+            try {
+                val uri = Uri.parse(localUriRaw)
+                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    val file = File(uri.path!!)
+                    if (file.exists() && file.length() > 0L) return file.length()
+                } else {
+                    contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                        if (afd.length > 0L) return afd.length
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return -1L
+    }
+
+    private fun verifyAndAckDropDownload(dropId: String, downloadId: Long) {
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+        val expectedBytes = synchronized(pendingDropLock) {
+            readPendingDropDownloads().optJSONObject(dropId)?.optLong("expectedBytes", 0L) ?: 0L
+        }
+        val query = DownloadManager.Query().setFilterById(downloadId)
+        try {
+            dm.query(query)?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    upsertPendingDropDownload(dropId) {
+                        it.put("status", "failed")
+                        it.put("error", "下载任务已取消或不存在")
+                    }
+                    return
+                }
+                val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val reasonCol = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+                val localUriCol = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                val status = if (statusCol >= 0) cursor.getInt(statusCol) else DownloadManager.STATUS_FAILED
+                when (status) {
+                    DownloadManager.STATUS_PENDING,
+                    DownloadManager.STATUS_RUNNING,
+                    DownloadManager.STATUS_PAUSED -> {
+                        upsertPendingDropDownload(dropId) {
+                            it.put("status", "downloading")
+                            it.put("error", "")
+                        }
+                    }
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        val localUri = if (localUriCol >= 0) cursor.getString(localUriCol) else null
+                        val actualBytes = resolveDownloadedFileSize(dm, downloadId, localUri)
+                        if (actualBytes <= 0L) {
+                            upsertPendingDropDownload(dropId) {
+                                it.put("status", "failed")
+                                it.put("error", "下载文件为空或不存在")
+                            }
+                            return
+                        }
+                        if (expectedBytes > 0L && actualBytes != expectedBytes) {
+                            upsertPendingDropDownload(dropId) {
+                                it.put("status", "failed")
+                                it.put("error", "文件校验失败（实际 $actualBytes / 预期 $expectedBytes 字节）")
+                            }
+                            return
+                        }
+                        upsertPendingDropDownload(dropId) {
+                            it.put("status", "verified")
+                            it.put("error", "")
+                        }
+                        ackMacDropItemAsync(dropId)
+                    }
+                    else -> {
+                        val reason = if (reasonCol >= 0) cursor.getInt(reasonCol) else -1
+                        upsertPendingDropDownload(dropId) {
+                            it.put("status", "failed")
+                            it.put("error", "下载失败（错误码 $reason）")
+                        }
+                    }
+                }
+            } ?: run {
+                upsertPendingDropDownload(dropId) {
+                    it.put("status", "failed")
+                    it.put("error", "无法查询下载状态")
+                }
+            }
+        } catch (e: Exception) {
+            upsertPendingDropDownload(dropId) {
+                it.put("status", "failed")
+                it.put("error", e.message ?: "下载校验异常")
+            }
+        }
+    }
+
+    private fun reconcilePendingDropDownloads() {
+        ioExecutor.execute {
+            val snapshot = synchronized(pendingDropLock) {
+                val all = readPendingDropDownloads()
+                val list = mutableListOf<Triple<String, Long, String>>()
+                val keys = all.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val entry = all.optJSONObject(k) ?: continue
+                    list.add(Triple(k, entry.optLong("downloadId", -1L), entry.optString("status", "")))
+                }
+                list
+            }
+            for ((dropId, downloadId, status) in snapshot) {
+                when (status) {
+                    "queued", "downloading" -> if (downloadId > 0L) verifyAndAckDropDownload(dropId, downloadId)
+                    "verified" -> ackMacDropItemAsync(dropId)
+                }
+            }
         }
     }
 
@@ -3426,7 +3630,18 @@ class MainActivity : AppCompatActivity() {
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
                 conn.outputStream.use { it.write(body) }
-                conn.responseCode
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val hasPending = synchronized(pendingDropLock) {
+                        readPendingDropDownloads().has(id)
+                    }
+                    if (hasPending) {
+                        upsertPendingDropDownload(id) {
+                            it.put("status", "acknowledged")
+                            it.put("error", "")
+                        }
+                    }
+                }
             } catch (_: Exception) {
             } finally { conn?.disconnect() }
         }
@@ -3917,11 +4132,48 @@ class MainActivity : AppCompatActivity() {
                 macBase.isNotEmpty() && id.isNotBlank() -> "$macBase/__lan/drop/file/${URLEncoder.encode(id, "UTF-8")}"
                 else -> ""
             }
-            if (resolvedUrl.isNotEmpty()) {
-                runOnUiThread {
-                    enqueueDownload(resolvedUrl, name.ifBlank { "mac-drop-file" }, "application/octet-stream")
+            if (resolvedUrl.isEmpty()) return
+            val safeName = name.ifBlank { "mac-drop-file" }
+            val expectedBytes = synchronized(recentDropItems) {
+                recentDropItems.firstOrNull { it.optString("id") == id }
+                    ?.let { item ->
+                        val s = item.optLong("size", 0L)
+                        if (s > 0L) s else item.optLong("sizeBytes", 0L)
+                    } ?: 0L
+            }
+            runOnUiThread {
+                val downloadId = enqueueDownload(resolvedUrl, safeName, "application/octet-stream")
+                if (id.isNotBlank()) {
+                    if (downloadId != null && downloadId > 0L) {
+                        upsertPendingDropDownload(id) {
+                            it.put("id", id)
+                            it.put("downloadId", downloadId)
+                            it.put("name", safeName)
+                            it.put("url", resolvedUrl)
+                            it.put("expectedBytes", expectedBytes)
+                            it.put("status", "queued")
+                            it.put("error", "")
+                        }
+                    } else {
+                        upsertPendingDropDownload(id) {
+                            it.put("id", id)
+                            it.put("downloadId", -1L)
+                            it.put("name", safeName)
+                            it.put("url", resolvedUrl)
+                            it.put("expectedBytes", expectedBytes)
+                            it.put("status", "failed")
+                            it.put("error", "无法启动系统下载任务")
+                        }
+                    }
                 }
-                ackMacDropItemAsync(id)
+            }
+        }
+
+        @JavascriptInterface
+        fun getPendingDropDownloads(): String {
+            if (!offlineOnly) return "{}"
+            return synchronized(pendingDropLock) {
+                readPendingDropDownloads().toString()
             }
         }
 

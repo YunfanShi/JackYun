@@ -55,6 +55,7 @@ interface SttConfig {
 
 const STT_STORAGE_KEY = 'jackyun_cue_stt_config_v3';
 const LEGACY_STT_STORAGE_KEY = 'jackyun_cue_stt_config_v2';
+const DESKTOP_UI_PREFS_STT_KEY = 'jackyun_cue_stt_v2';
 
 const DEFAULT_STT_CONFIG: SttConfig = {
   engine: 'builtin-whisper',
@@ -103,6 +104,11 @@ function saveSttConfig(cfg: SttConfig) {
   } catch {
     // ignore
   }
+  void fetch('/__desktop/v1/ui-prefs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: DESKTOP_UI_PREFS_STT_KEY, value: cfg }),
+  }).catch(() => {});
 }
 
 function buildSystemPrompt(cue: StudyCue, mode: CueInteractiveMode): string {
@@ -167,6 +173,30 @@ export default function CueAiCoach({
 
   // STT State
   const [sttConfig, setSttConfig] = useState<SttConfig>(() => loadSttConfig());
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(`/__desktop/v1/ui-prefs?key=${encodeURIComponent(DESKTOP_UI_PREFS_STT_KEY)}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.found || !data.value || typeof data.value !== 'object') return;
+        const remote = data.value as Partial<SttConfig>;
+        const hydrated: SttConfig = {
+          ...DEFAULT_STT_CONFIG,
+          ...remote,
+          builtinModel: remote.builtinModel ?? getSavedWhisperSelection(),
+        };
+        setSttConfig(hydrated);
+        try {
+          window.localStorage.setItem(STT_STORAGE_KEY, JSON.stringify(hydrated));
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [sttSettingsOpen, setSttSettingsOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);

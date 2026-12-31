@@ -300,6 +300,7 @@
       btn.setAttribute('aria-expanded', 'true');
       activeMenu = menu; activeBtn = btn; activeSelect = sel;
     }
+    if (typeof HTMLSelectElement === 'undefined') return;
     var proto = HTMLSelectElement.prototype;
     var vD = Object.getOwnPropertyDescriptor(proto, 'value');
     var iD = Object.getOwnPropertyDescriptor(proto, 'selectedIndex');

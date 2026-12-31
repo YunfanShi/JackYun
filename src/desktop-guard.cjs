@@ -197,6 +197,193 @@ const deny = (response) => {
   response.end('Forbidden');
 };
 
+const MAX_UI_PREFS_BYTES = 512 * 1024;
+let cachedDesktopHostId = null;
+
+function getDesktopHostId(dataDir) {
+  if (cachedDesktopHostId) return cachedDesktopHostId;
+  const ch = getActiveReleaseChannel();
+  if (!dataDir) return `jy-${ch.id}-${process.pid}`;
+  const hostIdPath = join(dataDir, 'host-id.txt');
+  try {
+    const existing = readFileSync(hostIdPath, 'utf8').trim();
+    if (/^[a-zA-Z0-9._-]{8,80}$/.test(existing)) {
+      cachedDesktopHostId = existing;
+      return existing;
+    }
+  } catch {}
+  const generated = `jy-${ch.id}-${crypto.randomUUID().slice(0, 12)}`;
+  try {
+    ensurePrivateDirSync(dataDir);
+    atomicWriteFileSync(hostIdPath, generated, { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+  cachedDesktopHostId = generated;
+  return generated;
+}
+
+function writeRendezvousFile(dataDir) {
+  if (!dataDir) return;
+  try {
+    const ch = getActiveReleaseChannel();
+    const payload = {
+      channel: ch.id,
+      bundleId: ch.bundleId,
+      hostId: getDesktopHostId(dataDir),
+      port,
+      lanPort: ch.lanPort,
+      pid: process.pid,
+      updatedAt: new Date().toISOString(),
+    };
+    ensurePrivateDirSync(dataDir);
+    atomicWriteFileSync(join(dataDir, 'rendezvous.json'), JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+}
+
+function handleHealthWithHostId(request, response) {
+  if (request.method !== 'GET') {
+    handleHealth(request, response);
+    return;
+  }
+  const ch = getActiveReleaseChannel();
+  const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
+  const hostId = getDesktopHostId(dataDir);
+  let statusCode = 200;
+  let headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  const proxyRes = {
+    writeHead(code, hdrs) {
+      statusCode = code;
+      if (hdrs) headers = hdrs;
+    },
+    end(body) {
+      try {
+        const parsed = JSON.parse(String(body || '{}'));
+        if (parsed && parsed.result && typeof parsed.result === 'object') {
+          parsed.result.channel = ch.id;
+          parsed.result.bundleId = ch.bundleId;
+          parsed.result.hostId = hostId;
+        }
+        response.writeHead(statusCode, headers);
+        response.end(JSON.stringify(parsed));
+      } catch {
+        response.writeHead(statusCode, headers);
+        response.end(body);
+      }
+    },
+  };
+  handleHealth(request, proxyRes);
+}
+
+function readUiPrefsStore(dataDir) {
+  const prefsPath = join(dataDir, 'ui-preferences.json');
+  if (!existsSync(prefsPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(prefsPath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function handleUiPrefs(request, response, url) {
+  if (request.headers['x-jackyun-remote-lan'] === '1') {
+    deny(response);
+    return true;
+  }
+  const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
+  if (!dataDir) {
+    response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify({ ok: false, error: '桌面数据目录未初始化' }));
+    return true;
+  }
+  const jsonHeaders = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (request.method === 'GET') {
+    const prefs = readUiPrefsStore(dataDir);
+    const key = url.searchParams.get('key');
+    if (key !== null) {
+      const found = Object.hasOwn(prefs, key);
+      response.writeHead(200, jsonHeaders);
+      response.end(JSON.stringify({ ok: true, key, found, value: found ? prefs[key] : null }));
+      return true;
+    }
+    response.writeHead(200, jsonHeaders);
+    response.end(JSON.stringify({ ok: true, prefs }));
+    return true;
+  }
+  if (request.method !== 'POST') {
+    response.writeHead(405, jsonHeaders);
+    response.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+    return true;
+  }
+  const chunks = [];
+  let bytes = 0;
+  let tooLarge = false;
+  request.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes > MAX_UI_PREFS_BYTES) {
+      tooLarge = true;
+      return;
+    }
+    chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (tooLarge) {
+      response.writeHead(413, jsonHeaders);
+      response.end(JSON.stringify({ ok: false, error: 'UI 偏好数据超过 512 KB 限制' }));
+      return;
+    }
+    try {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      const prefs = readUiPrefsStore(dataDir);
+      const isValidKey = (k) => typeof k === 'string' && k.length > 0 && k.length <= 128 && !/[\x00-\x1f]/.test(k);
+      if (body.entries && typeof body.entries === 'object' && !Array.isArray(body.entries)) {
+        for (const [k, v] of Object.entries(body.entries)) {
+          if (!isValidKey(k)) {
+            response.writeHead(400, jsonHeaders);
+            response.end(JSON.stringify({ ok: false, error: '无效的偏好键名' }));
+            return;
+          }
+          if (v === undefined) delete prefs[k];
+          else prefs[k] = v;
+        }
+      } else {
+        if (!isValidKey(body.key)) {
+          response.writeHead(400, jsonHeaders);
+          response.end(JSON.stringify({ ok: false, error: '无效的偏好键名' }));
+          return;
+        }
+        if (body.delete === true) delete prefs[body.key];
+        else prefs[body.key] = body.value === undefined ? null : body.value;
+      }
+      const serialized = JSON.stringify(prefs, null, 2);
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_UI_PREFS_BYTES) {
+        response.writeHead(413, jsonHeaders);
+        response.end(JSON.stringify({ ok: false, error: 'UI 偏好存储超过 512 KB 上限' }));
+        return;
+      }
+      ensurePrivateDirSync(dataDir);
+      atomicWriteFileSync(join(dataDir, 'ui-preferences.json'), serialized, { encoding: 'utf8', mode: 0o600 });
+      response.writeHead(200, jsonHeaders);
+      response.end(
+        JSON.stringify(
+          body.key !== undefined ? { ok: true, key: body.key, value: Object.hasOwn(prefs, body.key) ? prefs[body.key] : null } : { ok: true, prefs },
+        ),
+      );
+    } catch {
+      response.writeHead(400, jsonHeaders);
+      response.end(JSON.stringify({ ok: false, error: '无效的 JSON 请求' }));
+    }
+  });
+  return true;
+}
+
 const originalEmit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, ...args) {
   // Let JackYun's own LAN Host Gateway server (:45820) run its dedicated auth & reverse-proxy pipeline
@@ -211,6 +398,7 @@ http.Server.prototype.emit = function (event, ...args) {
       }
       const dataDir = process.env.JACKYUN_DESKTOP_DATA_DIR || '';
       if (dataDir) {
+        writeRendezvousFile(dataDir);
         startSeiueAutoSyncDaemon(dataDir);
         // Non-blocking auto-connect for enabled MCP servers so local AI starts with tools ready
         void defaultHarness.mcpManager.autoConnectEnabled().catch(() => {});
@@ -569,10 +757,14 @@ http.Server.prototype.emit = function (event, ...args) {
               const actPath = join(dataDir, 'companion-activity.json');
               if (existsSync(actPath)) companionActivity = JSON.parse(readFileSync(actPath, 'utf8'));
             } catch {}
+            const ch = getActiveReleaseChannel();
             response.writeHead(200, corsHeaders);
             response.end(JSON.stringify({
               ok: true,
               online: true,
+              channel: ch.id,
+              bundleId: ch.bundleId,
+              hostId: getDesktopHostId(dataDir),
               version: resolvedDesktopVersion,
               checkedAt: Date.now(),
               timetable,
@@ -1072,7 +1264,7 @@ http.Server.prototype.emit = function (event, ...args) {
     request.headers['x-jackyun-remote-lan'] !== '1' &&
     (url.pathname === '/api/health' || url.pathname === '/__desktop/v1/health')
   ) {
-    handleHealth(request, response);
+    handleHealthWithHostId(request, response);
     return true;
   }
 
@@ -1175,8 +1367,11 @@ http.Server.prototype.emit = function (event, ...args) {
 
   // Versioned desktop capability bus (/ __desktop/v1/*) + legacy aliases
   if (url.pathname === '/__desktop/v1/health') {
-    handleHealth(request, response);
+    handleHealthWithHostId(request, response);
     return true;
+  }
+  if (url.pathname === '/__desktop/v1/ui-prefs') {
+    return handleUiPrefs(request, response, url);
   }
   if (url.pathname === '/__desktop/v1/platform') {
     const isRemoteLan = request.headers['x-jackyun-remote-lan'] === '1';

@@ -34,7 +34,6 @@
   },
   "minDesktopVersion": "0.4.0",
   "files": {
-    "backend/__pycache__/server.cpython-315.pyc": "c4e5d72514eab32b809a99405cef529e793e4d22a744f3c6aaf9697ae09ac15e",
     "backend/server.py": "84299c52960e0e7b26f82ed1981b5cfc8a6770dbd8c7fb16949467ca3137d7df",
     "index.html": "9d9d33e7a26d00be5c8aced4fa84a8872cc6c573c00a526f69de63dfdad59d2a"
   }

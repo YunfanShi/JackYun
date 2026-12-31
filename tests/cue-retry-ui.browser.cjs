@@ -28,9 +28,12 @@ const server = spawn(root+'/src-tauri/resources/runtime/node', ['--require',root
   await settings.getByRole('combobox',{name:'重练触发方式'}).selectOption('questions');
   await settings.getByRole('spinbutton',{name:/间隔.*题/}).fill('1');
   await settings.locator(':scope > summary').click();
-  await page.keyboard.press('3'); await page.keyboard.press('3');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('3');
+  await session.getByRole('button',{name:'下一条 →',exact:true}).first().click();
+  await page.keyboard.press('Space');
   await page.keyboard.press('1');
-  await session.getByRole('button',{name:'下一条 →',exact:true}).click();
+  await session.getByRole('button',{name:'下一条 →',exact:true}).first().click();
   await session.locator('[data-cue-practice-mode="automatic"]').waitFor({timeout:5000});
   console.log('PASS: next button enters due automatic retry');
  }catch(e){console.error(e.message);if(page)console.error((await page.locator('body').innerText()).slice(0,2500));process.exitCode=1}finally{if(browser)await browser.close();server.kill();rmSync(dir,{recursive:true,force:true})}})();

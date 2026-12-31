@@ -173,9 +173,10 @@ const server = spawn(
       await page.screenshot({ path: join(screenshotDir, 'ai-narrow.png'), fullPage: false });
     }
 
-    // 2. Navigate to /plugins at desktop size and verify 4 tabs + live Cordis tool execution + Skills CRUD
+    // 2. Navigate to /plugins at desktop size and verify MCP & Agent Harness tab + Skills tab
     await page.setViewportSize({ width: 1400, height: 900 });
     await page.goto(`http://127.0.0.1:${port}/plugins`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /MCP 与 Agent/ }).click({ timeout: 15000 });
     await page.getByText(/Cordis 微内核已挂载 Agent 工具/).waitFor({ timeout: 15000 });
     await page.getByText('run_python_calc').waitFor({ timeout: 10000 });
 
@@ -189,7 +190,7 @@ const server = spawn(
     }
 
     // Switch to Prompt Skills tab & create a new skill
-    await page.getByRole('button', { name: /Prompt 技能库/ }).click();
+    await page.getByRole('button', { name: /Prompt 技能/ }).click();
     await page.getByText('/physics').waitFor({ timeout: 8000 });
     await page.getByPlaceholder('技能名称（如 物理 9702 考官）').fill('UI Verification Skill');
     await page.getByPlaceholder('斜杠指令（如 /phy）').fill('/uicheck');
@@ -201,11 +202,11 @@ const server = spawn(
     }
 
     // Switch to Extensions & Store tab
-    await page.getByRole('button', { name: /已安装扩展与商店/ }).click();
+    await page.getByRole('button', { name: /插件 \(\d+\)/ }).click();
     await page.getByRole('button', { name: /已安装/ }).first().waitFor({ timeout: 8000 });
 
     // Switch to Creator Mode tab & click Python Sidecar + Agent Tool template
-    await page.getByRole('button', { name: /插件工坊|Creator/ }).first().click();
+    await page.getByRole('button', { name: /HTML \/ Sidecar 创作|插件工坊|Creator/ }).first().click();
     await page.getByRole('button', { name: 'Python Sidecar + Agent 工具' }).click();
     await page.getByText(/向 AI Agent 暴露的 Tool 清单/).waitFor({ timeout: 8000 });
     if (screenshotDir) {

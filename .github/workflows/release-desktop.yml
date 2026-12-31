@@ -10,6 +10,16 @@ on:
         description: 'Release tag (e.g. v0.6.6)'
         required: true
         type: string
+      portal_ref:
+        description: 'Pinned portal commit SHA or ref for YunfanShi/YunfanShi.github.io (defaults to releases.json portalCommit or main)'
+        required: false
+        default: ''
+        type: string
+      allow_clobber:
+        description: 'Explicitly allow overwriting an existing published Stable GitHub Release'
+        required: false
+        default: false
+        type: boolean
       macos_runner:
         description: 'macOS runner (self-hosted local Mac by default, or macos-latest cloud fallback)'
         required: false
@@ -28,6 +38,14 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ${{ inputs.macos_runner == 'macos-latest' && fromJSON('["macos-latest"]') || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.provenance.outputs.version }}
+      channel: ${{ steps.track.outputs.channel }}
+      desktop_commit: ${{ steps.provenance.outputs.desktop_commit }}
+      portal_commit: ${{ steps.provenance.outputs.portal_commit }}
+      companion_version: ${{ steps.assets.outputs.companion_version }}
+      node_version: ${{ steps.provenance.outputs.node_version }}
+      rustc_version: ${{ steps.provenance.outputs.rustc_version }}
     steps:
       - name: Ensure Homebrew & Rust toolchain in PATH (self-hosted macOS)
         run: |
@@ -42,26 +60,27 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Checkout portal repository into website/ (GitHub-hosted fallback)
-        if: runner.environment != 'self-hosted'
+      - name: Resolve pinned portal_ref from inputs or releases.json
+        id: portal_ref
+        env:
+          INPUT_PORTAL_REF: ${{ inputs.portal_ref }}
+        run: |
+          RESOLVED_REF=$(node -e "
+            const rel = require('./releases.json');
+            const inputRef = String(process.env.INPUT_PORTAL_REF || '').trim();
+            const manifestRef = String(rel.portalCommit || rel.releases?.[0]?.portalCommit || '').trim();
+            console.log(inputRef || manifestRef || 'main');
+          ")
+          echo "ref=${RESOLVED_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved portal_ref: ${RESOLVED_REF}"
+
+      - name: Checkout portal repository into website/ (deterministic pinned ref)
         uses: actions/checkout@v4
         with:
           repository: YunfanShi/YunfanShi.github.io
+          ref: ${{ steps.portal_ref.outputs.ref }}
           path: website
           fetch-depth: 1
-
-      - name: Sync latest local Desktop portal into website/ (self-hosted macOS)
-        if: runner.environment == 'self-hosted'
-        run: |
-          LOCAL_WEBSITE="/Users/jackshi/Developer/Yunfanshi/Development_Version(CE)/JackYun-Desktop/website"
-          if [ -d "$LOCAL_WEBSITE/jackyun-portal/src" ]; then
-            echo "Syncing latest verified local portal from $LOCAL_WEBSITE ..."
-            mkdir -p website
-            rsync -a --delete --exclude='node_modules' --exclude='.next' --exclude='out' "$LOCAL_WEBSITE/" website/
-          else
-            echo "Local portal not found, cloning YunfanShi/YunfanShi.github.io..."
-            git clone --depth 1 https://github.com/YunfanShi/YunfanShi.github.io.git website
-          fi
 
       - name: Setup Node.js 22 (GitHub-hosted only)
         if: runner.environment != 'self-hosted'
@@ -75,25 +94,59 @@ jobs:
         with:
           targets: aarch64-apple-darwin
 
-      - name: Verify macOS build toolchain
+      - name: Resolve release track (stable / beta / dev)
+        id: track
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
+            echo "channel=dev" >> "$GITHUB_OUTPUT"
+            echo "app_name=JackYun Dev.app" >> "$GITHUB_OUTPUT"
+            echo "artifact_prefix=JackYun-Dev" >> "$GITHUB_OUTPUT"
+            echo "tauri_config=src-tauri/tauri.dev.conf.json" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            echo "channel=beta" >> "$GITHUB_OUTPUT"
+            echo "app_name=JackYun Beta.app" >> "$GITHUB_OUTPUT"
+            echo "artifact_prefix=JackYun-Beta" >> "$GITHUB_OUTPUT"
+            echo "tauri_config=src-tauri/tauri.beta.conf.json" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "app_name=JackYun Desktop.app" >> "$GITHUB_OUTPUT"
+            echo "artifact_prefix=JackYun-Desktop" >> "$GITHUB_OUTPUT"
+            echo "tauri_config=" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify macOS build toolchain & record provenance
+        id: provenance
         run: |
           echo "Runner: ${RUNNER_NAME} (${RUNNER_OS}/${RUNNER_ARCH}, env=${RUNNER_ENVIRONMENT:-unknown})"
-          node -v
+          NODE_VER=$(node -v)
+          RUSTC_VER=$(rustc -V)
+          DESKTOP_SHA=$(git rev-parse HEAD)
+          PORTAL_SHA=$(git -C website rev-parse HEAD)
+          VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
+          echo "node=${NODE_VER} rustc=${RUSTC_VER} desktop=${DESKTOP_SHA} portal=${PORTAL_SHA}"
           npm -v
           cargo -V
-          rustc -V
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "desktop_commit=${DESKTOP_SHA}" >> "$GITHUB_OUTPUT"
+          echo "portal_commit=${PORTAL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "node_version=${NODE_VER}" >> "$GITHUB_OUTPUT"
+          echo "rustc_version=${RUSTC_VER}" >> "$GITHUB_OUTPUT"
 
       - name: Install desktop & portal dependencies
         run: |
           npm ci
           npm --prefix website/jackyun-portal ci
 
-      - name: Verify version metadata & mandatory L1-L5 release quality gate
+      - name: Fast-fail unit & metadata checks (pre-build)
         run: |
           mkdir -p src-tauri/resources/portal src-tauri/resources/runtime src-tauri/resources/plugins
           npm run adapt:portal
           npm run version:check
-          npm run release:gate
+          npm run release:gate -- --track=${{ steps.track.outputs.channel }} --quick
           npm run test:ci
           node --test \
             tests/adblock-engine.test.mjs \
@@ -135,36 +188,24 @@ jobs:
             chmod +x /tmp/jackyun-portable-node
           fi
 
-      - name: Resolve release track (stable / beta / dev)
-        id: track
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
-            echo "channel=dev" >> "$GITHUB_OUTPUT"
-            echo "app_name=JackYun Dev.app" >> "$GITHUB_OUTPUT"
-            echo "artifact_prefix=JackYun-Dev" >> "$GITHUB_OUTPUT"
-            echo "tauri_config=src-tauri/tauri.dev.conf.json" >> "$GITHUB_OUTPUT"
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
-            echo "channel=beta" >> "$GITHUB_OUTPUT"
-            echo "app_name=JackYun Beta.app" >> "$GITHUB_OUTPUT"
-            echo "artifact_prefix=JackYun-Beta" >> "$GITHUB_OUTPUT"
-            echo "tauri_config=src-tauri/tauri.beta.conf.json" >> "$GITHUB_OUTPUT"
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "channel=stable" >> "$GITHUB_OUTPUT"
-            echo "app_name=JackYun Desktop.app" >> "$GITHUB_OUTPUT"
-            echo "artifact_prefix=JackYun-Desktop" >> "$GITHUB_OUTPUT"
-            echo "tauri_config=" >> "$GITHUB_OUTPUT"
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Prepare standalone portal, build Web bundle & Tauri .app
+      - name: Prepare standalone portal
         env:
           JACKYUN_NODE_BINARY: /tmp/jackyun-portable-node
           JACKYUN_CHANNEL: ${{ steps.track.outputs.channel }}
         run: |
           npm run prepare:portal
+
+      - name: Mandatory full L1-L5 release gate (including L4 Playwright E2E against built portal)
+        env:
+          JACKYUN_CHANNEL: ${{ steps.track.outputs.channel }}
+        run: |
+          npm run release:gate -- --track=${{ steps.track.outputs.channel }}
+
+      - name: Build Web bundle & Tauri .app
+        env:
+          JACKYUN_NODE_BINARY: /tmp/jackyun-portable-node
+          JACKYUN_CHANNEL: ${{ steps.track.outputs.channel }}
+        run: |
           npm run build:web
           if [ -n "${{ steps.track.outputs.tauri_config }}" ]; then
             npx tauri build --config "${{ steps.track.outputs.tauri_config }}" --bundles app
@@ -173,23 +214,40 @@ jobs:
           fi
 
       - name: Collect macOS, Web & Plugin release assets
+        id: assets
         run: |
-          VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
+          VERSION="${{ steps.provenance.outputs.version }}"
+          PORTAL_VERSION=$(node -e "console.log(require('./website/jackyun-portal/package.json').version)")
           CHANNEL="${{ steps.track.outputs.channel }}"
           APP_NAME="${{ steps.track.outputs.app_name }}"
           PREFIX="${{ steps.track.outputs.artifact_prefix }}"
           mkdir -p release-assets-macos
           rm -rf release-assets-macos/*
-          npm run pack:portal
-          PORTAL_DIR=$(ls -dt dist-packages/jackyun-portal-* | head -n 1)
-          tar -czf "release-assets-macos/$(basename "$PORTAL_DIR").tar.gz" -C dist-packages "$(basename "$PORTAL_DIR")"
-          if [ -f "dist-packages/jackyun-web-${VERSION}.tar.gz" ]; then
-            cp "dist-packages/jackyun-web-${VERSION}.tar.gz" release-assets-macos/
-          else
-            cp "$(ls -t dist-packages/jackyun-web-*.tar.gz | head -n 1)" release-assets-macos/
+
+          # Deterministic portal package (no mtime wildcard fallback)
+          PORTAL_PKG_VER="${PORTAL_VERSION}-desktop.${VERSION}"
+          JACKYUN_PACKAGE_VERSION="${PORTAL_PKG_VER}" npm run pack:portal
+          PORTAL_DIR="dist-packages/jackyun-portal-${PORTAL_PKG_VER}"
+          if [ ! -d "$PORTAL_DIR" ]; then
+            echo "::error::Missing deterministic portal package directory: ${PORTAL_DIR}"
+            exit 1
           fi
+          tar -czf "release-assets-macos/$(basename "$PORTAL_DIR").tar.gz" -C dist-packages "$(basename "$PORTAL_DIR")"
+
+          # Deterministic web bundle (no mtime wildcard fallback)
+          WEB_TAR="dist-packages/jackyun-web-${VERSION}.tar.gz"
+          if [ ! -f "$WEB_TAR" ]; then
+            echo "::error::Missing deterministic web bundle: ${WEB_TAR}"
+            exit 1
+          fi
+          cp "$WEB_TAR" release-assets-macos/
+
           cp dist-packages/plugins-release/plugins-registry.json release-assets-macos/
           cp dist-packages/plugins-release/plugin-*.tar.gz release-assets-macos/
+          if [ -f "dist-packages/release-gate-receipt.json" ]; then
+            cp dist-packages/release-gate-receipt.json release-assets-macos/
+          fi
+
           COMPANION_MANIFEST="website/jackyun-portal/public/downloads/companion-release.json"
           COMPANION_ZIP_NAME=$(node -e "
             const path = require('node:path');
@@ -201,9 +259,16 @@ jobs:
             }
             console.log(base);
           " "$COMPANION_MANIFEST")
-          echo "Packaging single current companion archive: ${COMPANION_ZIP_NAME}"
+          COMPANION_VERSION=$(node -e "
+            const path = require('node:path');
+            const m = require(path.resolve(process.argv[1]));
+            console.log(String(m.version || 'unknown'));
+          " "$COMPANION_MANIFEST")
+          echo "companion_version=${COMPANION_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Packaging single current companion archive: ${COMPANION_ZIP_NAME} (v${COMPANION_VERSION})"
           cp "website/jackyun-portal/public/downloads/${COMPANION_ZIP_NAME}" release-assets-macos/
           cp "$COMPANION_MANIFEST" release-assets-macos/
+
           codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/${APP_NAME}"
           tar -czf "release-assets-macos/${PREFIX}-${VERSION}-${CHANNEL}-macos-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "${APP_NAME}"
           if [ "$CHANNEL" = "stable" ]; then
@@ -225,6 +290,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve Android release track
+        id: android_track
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
+            CHANNEL="dev"
+          elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            CHANNEL="beta"
+          else
+            CHANNEL="stable"
+          fi
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "JACKYUN_CHANNEL=${CHANNEL}" >> "$GITHUB_ENV"
+          echo "Android release channel: ${CHANNEL}"
+
       - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
@@ -243,17 +323,23 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Decode Android Release Keystore (if configured)
+      - name: Decode Android Release Keystore (mandatory for stable)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          CHANNEL="${{ steps.android_track.outputs.channel }}"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/jackyun-release.jks
             echo "ANDROID_KEYSTORE_PATH=/tmp/jackyun-release.jks" >> "$GITHUB_ENV"
             echo "ANDROID_REQUIRE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+            echo "ANDROID_SIGNED=true" >> "$GITHUB_ENV"
             echo "Decoded production Android release keystore."
+          elif [ "$CHANNEL" = "stable" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is required for stable Android release; refusing debug signing fallback."
+            exit 1
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; falling back to debug signing."
+            echo "ANDROID_SIGNED=false" >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set on ${CHANNEL} track; building debug-signed APK with .unsigned applicationIdSuffix."
           fi
 
       - name: Build Android Release APK
@@ -268,8 +354,14 @@ jobs:
       - name: Collect Android APK asset
         run: |
           VERSION=$(node -e "console.log(require('./releases.json').currentVersion)")
+          CHANNEL="${{ steps.android_track.outputs.channel }}"
           mkdir -p release-assets-android
-          cp android/app/build/outputs/apk/release/app-release.apk "release-assets-android/JackYun-Android-${VERSION}-universal.apk"
+          if [ "${ANDROID_SIGNED:-false}" = "true" ]; then
+            APK_NAME="JackYun-Android-${VERSION}-universal.apk"
+          else
+            APK_NAME="JackYun-Android-${VERSION}-${CHANNEL}-debug-signed.apk"
+          fi
+          cp android/app/build/outputs/apk/release/app-release.apk "release-assets-android/${APK_NAME}"
           ls -lh release-assets-android/
 
       - name: Upload Android APK artifact
@@ -291,34 +383,85 @@ jobs:
         with:
           path: all-assets
 
-      - name: Merge assets & compute unified SHA256SUMS.txt
+      - name: Merge assets, generate release-manifest.json & compute unified SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_VERSION: ${{ needs.build-macos.outputs.version }}
+          RELEASE_CHANNEL: ${{ needs.build-macos.outputs.channel }}
+          DESKTOP_COMMIT: ${{ needs.build-macos.outputs.desktop_commit }}
+          PORTAL_COMMIT: ${{ needs.build-macos.outputs.portal_commit }}
+          COMPANION_VERSION: ${{ needs.build-macos.outputs.companion_version }}
+          NODE_VERSION: ${{ needs.build-macos.outputs.node_version }}
+          RUSTC_VERSION: ${{ needs.build-macos.outputs.rustc_version }}
         run: |
           mkdir -p release-assets
           cp -r all-assets/release-assets-macos-web-plugins/* release-assets/
           cp -r all-assets/release-assets-android/* release-assets/
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          node -e "
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const crypto = require('node:crypto');
+            const dir = path.resolve('release-assets');
+            const names = fs.readdirSync(dir)
+              .filter((n) => n !== 'release-manifest.json' && n !== 'SHA256SUMS.txt')
+              .sort();
+            const assets = names.map((name) => {
+              const fp = path.join(dir, name);
+              const buf = fs.readFileSync(fp);
+              return {
+                name,
+                bytes: buf.length,
+                sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+              };
+            });
+            const manifest = {
+              version: process.env.RELEASE_VERSION || require('./releases.json').currentVersion,
+              tag: process.env.RELEASE_TAG,
+              channel: process.env.RELEASE_CHANNEL || 'stable',
+              desktopCommit: process.env.DESKTOP_COMMIT || '',
+              portalCommit: process.env.PORTAL_COMMIT || '',
+              companionVersion: process.env.COMPANION_VERSION || '',
+              nodeVersion: process.env.NODE_VERSION || '',
+              rustcVersion: process.env.RUSTC_VERSION || '',
+              generatedAt: new Date().toISOString(),
+              assets,
+            };
+            fs.writeFileSync(path.join(dir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+          "
+          (cd release-assets && sha256sum $(ls -1 | grep -v '^SHA256SUMS\.txt$' | sort) > SHA256SUMS.txt)
           ls -lh release-assets/
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALLOW_CLOBBER: ${{ inputs.allow_clobber }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           PRERELEASE_FLAG=""
           TRACK_LABEL="Stable"
+          CHANNEL="stable"
           if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
             PRERELEASE_FLAG="--prerelease"
             TRACK_LABEL="Dev"
+            CHANNEL="dev"
           elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
             PRERELEASE_FLAG="--prerelease"
             TRACK_LABEL="Beta"
+            CHANNEL="beta"
           fi
           node scripts/release-manager.mjs notes --tag "$TAG" --out /tmp/release-notes-current.md
           echo "=== Extracted Release Notes for ${TAG} ==="
           cat /tmp/release-notes-current.md
           if gh release view "$TAG" >/dev/null 2>&1; then
+            IS_DRAFT=$(gh release view "$TAG" --json isDraft -q .isDraft || echo "false")
+            if [ "$CHANNEL" = "stable" ] && [ "$IS_DRAFT" != "true" ] && [ "$ALLOW_CLOBBER" != "true" ]; then
+              echo "::error::Refusing to clobber existing published Stable release ${TAG}. Re-run with allow_clobber=true only for intentional emergency overwrite."
+              exit 1
+            fi
             gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --notes-file /tmp/release-notes-current.md
+            gh release edit "$TAG" --notes-file /tmp/release-notes-current.md --draft=false
           else
-            gh release create "$TAG" release-assets/* $PRERELEASE_FLAG --title "JackYun ${TAG} [${TRACK_LABEL}] (macOS · Web · Android)" --notes-file /tmp/release-notes-current.md
+            gh release create "$TAG" --draft $PRERELEASE_FLAG --title "JackYun ${TAG} [${TRACK_LABEL}] (macOS · Web · Android)" --notes-file /tmp/release-notes-current.md
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --draft=false
           fi

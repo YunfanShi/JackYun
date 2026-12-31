@@ -180,7 +180,14 @@ async function collectFiles(baseDir, curDir = baseDir) {
   const out = {};
   const entries = await readdir(curDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name.startsWith('.') || entry.name === 'manifest.json' || entry.name === 'signature.json') continue;
+    if (
+      entry.name.startsWith('.') ||
+      entry.name === '.DS_Store' ||
+      entry.name === '__pycache__' ||
+      entry.name.endsWith('.pyc') ||
+      entry.name === 'manifest.json' ||
+      entry.name === 'signature.json'
+    ) continue;
     const full = join(curDir, entry.name);
     if (entry.isDirectory()) {
       Object.assign(out, await collectFiles(baseDir, full));
@@ -257,7 +264,16 @@ async function main() {
     // Build tar.gz archive into dist-packages/plugins-release/plugin-<id>-<version>.tar.gz
     const archiveName = `plugin-${mergedMeta.id}-${mergedMeta.version}.tar.gz`;
     const archivePath = join(RELEASE_OUT, archiveName);
-    execFileSync('tar', ['-czf', archivePath, '-C', OUT_ROOT, outDirName]);
+    execFileSync('tar', [
+      '--exclude=__pycache__',
+      '--exclude=*.pyc',
+      '--exclude=.DS_Store',
+      '-czf',
+      archivePath,
+      '-C',
+      OUT_ROOT,
+      outDirName,
+    ]);
     const archiveBuf = await readFile(archivePath);
     const archiveSha256 = createHash('sha256').update(archiveBuf).digest('hex');
     const archiveStat = await stat(archivePath);

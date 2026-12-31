@@ -1,6 +1,6 @@
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
-const { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { homedir, tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
@@ -9,6 +9,7 @@ const { chromium } = require(join(root, 'website/jackyun-portal/node_modules/pla
 
 const secret = randomBytes(32).toString('hex');
 const dir = mkdtempSync(join(tmpdir(), 'jackyun-tasks-ui-'));
+writeFileSync(join(dir, 'onboarding-state.json'), JSON.stringify({ completed: true, termsAccepted: true }));
 const screenshotDir = process.env.JACKYUN_UI_SCREENSHOT_DIR || '';
 if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
 
@@ -133,10 +134,11 @@ const server = spawn(
     await freeModalHeading.waitFor({ state: 'hidden', timeout: 8000 });
 
     const courseBuilderHeading = page.getByText('按我的课表勾选排任务');
-    if (!(await courseBuilderHeading.isVisible().catch(() => false))) {
+    const alreadyOpen = await courseBuilderHeading.waitFor({ timeout: 2500 }).then(() => true).catch(() => false);
+    if (!alreadyOpen) {
       await page.getByRole('button', { name: /从课表勾选排任务/ }).click();
+      await courseBuilderHeading.waitFor({ timeout: 10000 });
     }
-    await courseBuilderHeading.waitFor({ timeout: 10000 });
 
     if (screenshotDir) {
       await page.screenshot({ path: join(screenshotDir, '01-course-picker-open.png'), fullPage: false });
@@ -157,7 +159,7 @@ const server = spawn(
     await page.getByText(/已根据勾选课程生成/).waitFor({ timeout: 10000 });
 
     // 3. Test Smart Quick-Add Bar with NLP tokens + custom duration + 2 sets ("刷2套 P1 卷子 75m")
-    const quickInput = page.getByPlaceholder(/快速添加任务，支持智能识别/);
+    const quickInput = page.getByPlaceholder(/快速添加，支持时间|快速添加任务，支持智能识别/);
     await quickInput.fill('纯数 刷2套 P1 卷子 75m !1 #模考');
     await page.getByText('智能识别：').waitFor({ timeout: 5000 });
     await page.locator('form').getByRole('button', { name: /添加 \(2 项\)/ }).click();
@@ -216,10 +218,10 @@ const server = spawn(
 
     // 6. Test Focus Session start & stop logging
     await page.getByRole('button', { name: /清单/ }).first().click();
-    await page.getByRole('button', { name: /专注/ }).first().click();
-    await page.getByText(/正在专注：/).waitFor({ timeout: 5000 });
-    await page.getByRole('button', { name: '暂停并结算分钟数' }).click();
-    await page.getByText(/已结算本次专注/).waitFor({ timeout: 5000 });
+    await page.locator('main').getByRole('button', { name: /专注/ }).first().click();
+    await page.getByText(/正在正计时：|正在专注：/).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: '保存时长并稍后继续' }).click();
+    await page.getByText(/任务已回到待办|已结算本次专注/).waitFor({ timeout: 5000 });
 
     // 6b. Click checkbox on a task to trigger Completion Actual-Time Modal -> save actual minutes -> verify Review Drawer
     await page.getByLabel('切换任务完成状态').first().click();

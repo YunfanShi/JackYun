@@ -203,8 +203,22 @@ test('task status changes use the cached revision, not a fast phone clock, to pr
     }]});
     assert.equal(res.appliedTasks,0);
     assert.equal(res.conflicts[0].taskId,task.id);
+    assert.equal(res.conflicts[0].kind,'taskUpdates');
+    assert.equal(res.conflicts[0].opId,'stale-base');
+    assert.equal(res.conflicts[0].localStatus,'done');
+    assert.equal(res.conflicts[0].remoteStatus,'todo');
+    assert.deepEqual(res.acknowledged.taskUpdates,[]);
     assert.equal(db.getManualTask(task.id).status,'todo');
     assert.equal(db.getManualTask(task.id).title,'Edited on Mac');
+    // Force override resolves the conflict explicitly.
+    const forced=applyOfflinePackPush(dir,{taskUpdates:[{
+      opId:'stale-base-force',id:task.id,status:'done',baseUpdatedAt:stale,updatedAt:'2099-01-01T00:00:00.000Z',force:true
+    }]});
+    assert.equal(forced.appliedTasks,1);
+    assert.deepEqual(forced.acknowledged.taskUpdates,['stale-base-force']);
+    assert.equal(db.getManualTask(task.id).status,'done');
+    // Reset back to todo to verify fresh-base slowClock flow
+    db.updateManualTask(task.id,{status:'todo'});
     const refreshed = buildOfflinePack(dir).tasks.find(t=>t.id===task.id);
     const slowClock=applyOfflinePackPush(dir,{taskUpdates:[{
       opId:'fresh-base',id:task.id,status:'done',baseUpdatedAt:refreshed.updatedAt,updatedAt:'2020-01-01T00:00:00.000Z'
@@ -212,4 +226,45 @@ test('task status changes use the cached revision, not a fast phone clock, to pr
     assert.equal(slowClock.appliedTasks,1);
     assert.equal(db.getManualTask(task.id).status,'done');
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('multiple offline reviews of the same CUE produce distinct events in seq order and pack reports totalCues', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jy-offline-multi-rev-'));
+  try {
+    const db = openLearningDb(dir);
+    const csCue = db.createCue({ subjectName: 'CS', unit: 'U1', prompt: 'P1', answer: 'A1' });
+    db.createCue({ subjectName: 'Math', unit: 'U2', prompt: 'P2', answer: 'A2' });
+
+    const fullPack = buildOfflinePack(dir);
+    assert.equal(fullPack.totalCues, 2);
+    assert.equal(fullPack.cachedCues, 2);
+    assert.equal(fullPack.cuesOmitted, 0);
+    assert.equal(fullPack.totalKnown, true);
+
+    const csPack = buildOfflinePack(dir, { subject: 'CS' });
+    assert.equal(csPack.cues.length, 1);
+    assert.equal(csPack.totalCues, 1);
+    assert.equal(csPack.cachedCues, 1);
+
+    const sameTs = '2026-12-28T10:00:00.000Z';
+    const push1 = applyOfflinePackPush(dir, {
+      cueReviews: [
+        { opId: 'rev-2', cueId: csCue.id, grade: 4, reviewedAt: sameTs, seq: 2 },
+        { opId: 'rev-1', cueId: csCue.id, grade: 1, reviewedAt: sameTs, seq: 1 },
+      ],
+    });
+    assert.equal(push1.appliedCues, 2);
+    assert.equal(db.listCueReviews(csCue.id, 20).length, 2);
+
+    const push2 = applyOfflinePackPush(dir, {
+      cueReviews: [
+        { opId: 'rev-2', cueId: csCue.id, grade: 4, reviewedAt: sameTs, seq: 2 },
+        { opId: 'rev-1', cueId: csCue.id, grade: 1, reviewedAt: sameTs, seq: 1 },
+      ],
+    });
+    assert.equal(push2.appliedCues, 0);
+    assert.equal(db.listCueReviews(csCue.id, 20).length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

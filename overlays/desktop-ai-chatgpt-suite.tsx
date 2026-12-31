@@ -125,6 +125,9 @@ export function RagKnowledgeModal({
   const [uploading, setUploading] = useState(false);
   const [embeddingAll, setEmbeddingAll] = useState(false);
   const [notice, setNotice] = useState('');
+  const [importReport, setImportReport] = useState<
+    Array<{ name: string; file?: File; status: 'success' | 'failed' | 'skipped'; reason: string }>
+  >([]);
   const [tab, setTab] = useState<'docs' | 'search' | 'paste'>('docs');
 
   // Paste quick-import
@@ -164,62 +167,91 @@ export function RagKnowledgeModal({
     if (open) void loadKb();
   }, [open, loadKb]);
 
-  const handleUploadFiles = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const handleUploadFiles = async (fileList: FileList | File[] | null) => {
+    const files = fileList ? Array.from(fileList) : [];
+    if (files.length === 0) return;
     setUploading(true);
     setNotice('');
-    let okCount = 0;
+    const report: Array<{ name: string; file?: File; status: 'success' | 'failed' | 'skipped'; reason: string }> = [];
+    let successCount = 0;
+    let failedCount = 0;
+    let skippedCount = 0;
     try {
-      for (const file of Array.from(fileList)) {
-        const ext = file.name.split('.').pop()?.toLowerCase() || '';
-        const isBinary = ['pdf', 'docx', 'xlsx', 'xls'].includes(ext);
-        let payload: Record<string, unknown>;
-        if (isBinary) {
-          const buf = await file.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          let binary = '';
-          const step = 0x8000;
-          for (let i = 0; i < bytes.length; i += step) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + step));
-          }
-          payload = {
-            action: 'import',
-            filename: file.name,
-            title: file.name.replace(/\.[^.]+$/, ''),
-            mimeType: file.type || 'application/octet-stream',
-            base64Content: btoa(binary),
-            category: '本地文档',
-          };
-        } else {
-          const textContent = await file.text();
-          payload = {
-            action: 'import',
-            filename: file.name,
-            title: file.name.replace(/\.[^.]+$/, ''),
-            mimeType: file.type || 'text/plain',
-            textContent,
-            category: '本地文档',
-          };
+      for (const file of files) {
+        if (file.size === 0) {
+          skippedCount += 1;
+          report.push({ name: file.name, file, status: 'skipped', reason: '文件为空，已跳过' });
+          continue;
         }
-        const res = await fetch('/__desktop/v1/kb', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (data?.ok && data.result?.document?.status === 'ready') {
-          okCount += 1;
-        } else if (data?.result?.document?.errorMessage) {
-          setNotice(`${file.name}: ${data.result.document.errorMessage}`);
+        try {
+          const ext = file.name.split('.').pop()?.toLowerCase() || '';
+          const isBinary = ['pdf', 'docx', 'xlsx', 'xls'].includes(ext);
+          let payload: Record<string, unknown>;
+          if (isBinary) {
+            const buf = await file.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let binary = '';
+            const step = 0x8000;
+            for (let i = 0; i < bytes.length; i += step) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + step));
+            }
+            payload = {
+              action: 'import',
+              filename: file.name,
+              title: file.name.replace(/\.[^.]+$/, ''),
+              mimeType: file.type || 'application/octet-stream',
+              base64Content: btoa(binary),
+              category: '本地文档',
+            };
+          } else {
+            const textContent = await file.text();
+            payload = {
+              action: 'import',
+              filename: file.name,
+              title: file.name.replace(/\.[^.]+$/, ''),
+              mimeType: file.type || 'text/plain',
+              textContent,
+              category: '本地文档',
+            };
+          }
+          const res = await fetch('/__desktop/v1/kb', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.ok && data.result?.document?.status === 'ready') {
+            successCount += 1;
+            report.push({ name: file.name, status: 'success', reason: '导入并向量化完成' });
+          } else {
+            failedCount += 1;
+            const reason =
+              data?.result?.document?.errorMessage ||
+              data?.error ||
+              (!res.ok ? `HTTP ${res.status}` : '') ||
+              '导入或解析失败';
+            report.push({ name: file.name, file, status: 'failed', reason });
+          }
+        } catch (err) {
+          failedCount += 1;
+          report.push({
+            name: file.name,
+            file,
+            status: 'failed',
+            reason: err instanceof Error ? err.message : '导入或解析失败',
+          });
         }
       }
-      if (okCount > 0) {
-        setNotice(`已导入并自动向量化 ${okCount} 份文档`);
+      setImportReport(report);
+      if (successCount > 0) {
         onToggleRagEnabled(true);
       }
+      if (failedCount === 0 && skippedCount === 0 && successCount > 0) {
+        setNotice(`已导入并自动向量化 ${successCount} 份文档`);
+      } else {
+        setNotice(`导入完成：成功 ${successCount} · 失败 ${failedCount} · 跳过 ${skippedCount}`);
+      }
       await loadKb();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : '导入失败');
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -430,6 +462,65 @@ export function RagKnowledgeModal({
             {notice}
           </div>
         )}
+
+        {importReport.length > 0 && (() => {
+          const okN = importReport.filter((r) => r.status === 'success').length;
+          const failItems = importReport.filter((r) => r.status === 'failed');
+          const skipN = importReport.filter((r) => r.status === 'skipped').length;
+          const retryFiles = failItems.map((r) => r.file).filter((f): f is File => Boolean(f));
+          return (
+            <div className="border-b border-white/[0.08] bg-white/[0.03] px-5 py-3 text-xs">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-white/90">
+                  导入报告：成功 {okN} · 失败 {failItems.length} · 跳过 {skipN}
+                </span>
+                <div className="flex items-center gap-2">
+                  {retryFiles.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => void handleUploadFiles(retryFiles)}
+                      className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+                    >
+                      重试失败文件
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setImportReport([])}
+                    className="rounded-lg px-2 py-1 text-[11px] text-white/55 hover:bg-white/10 hover:text-white"
+                  >
+                    收起
+                  </button>
+                </div>
+              </div>
+              <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                {importReport.map((item, idx) => (
+                  <div
+                    key={`${item.name}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-1.5"
+                  >
+                    <span className="truncate font-medium text-white/90">{item.name}</span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="max-w-[260px] truncate text-[11px] text-white/60">{item.reason}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          item.status === 'success'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : item.status === 'failed'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {item.status === 'success' ? '成功' : item.status === 'failed' ? '失败' : '跳过'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">

@@ -114,17 +114,39 @@ export default function DesktopLanMobileDock() {
     status: string;
     priority: string;
     dueDate: string;
+    updatedAt?: string;
   }
   interface OfflinePack {
     packedAt: string;
     hostId?: string;
     cues: OfflineCueItem[];
     tasks: OfflineTaskItem[];
+    totalCues?: number;
+    cachedCues?: number;
+    cuesOmitted?: number;
+    totalKnown?: boolean;
   }
   interface OfflineOutbox {
-    cueReviews: Array<{ opId: string; cueId: string; grade: number; reviewedAt: string }>;
-    taskUpdates: Array<{ opId: string; taskId: string; done: boolean; updatedAt: string }>;
+    cueReviews: Array<{ opId: string; cueId: string; grade: number; reviewedAt: string; seq?: number }>;
+    taskUpdates: Array<{ opId: string; taskId: string; done: boolean; baseUpdatedAt?: string; updatedAt: string; force?: boolean }>;
     createdTasks: Array<{ opId: string; title: string; date: string; priorityTier: string; durationMinutes: number }>;
+  }
+  interface SyncConflictItem {
+    kind?: string;
+    opId?: string;
+    taskId?: string;
+    title?: string;
+    localStatus?: string;
+    remoteStatus?: string;
+    localUpdatedAt?: string;
+    remoteUpdatedAt?: string;
+    reason?: string;
+  }
+  interface SyncSummary {
+    applied: number;
+    pending: number;
+    conflicts: SyncConflictItem[];
+    rejected: Array<{ kind?: string; opId?: string; code?: string }>;
   }
   const OFFLINE_IDB_NAME = 'jackyun_offline_takeaway_v2';
   const OFFLINE_IDB_STORE = 'kv';
@@ -210,6 +232,7 @@ export default function DesktopLanMobileDock() {
   const [offlinePack, setOfflinePack] = useState<OfflinePack | null>(null);
   const [offlinePendingCount, setOfflinePendingCount] = useState<number>(0);
   const [offlineSyncBusy, setOfflineSyncBusy] = useState(false);
+  const [syncSummary, setSyncSummary] = useState<SyncSummary | null>(null);
   const [offlineRunnerOpen, setOfflineRunnerOpen] = useState(false);
   const [offlineRunnerTab, setOfflineRunnerTab] = useState<'cue' | 'tasks'>('cue');
   const [offlineCardIdx, setOfflineCardIdx] = useState(0);
@@ -244,63 +267,200 @@ export default function DesktopLanMobileDock() {
         if (!res.ok) throw new Error('无法连接 Mac 主机');
         const data = await res.json();
         if (!data?.ok || !Array.isArray(data.cues) || !Array.isArray(data.tasks)) throw new Error('无效离线包');
-        return { packedAt:String(data.packedAt || new Date().toISOString()), hostId:String(data.hostId || ''), cues:data.cues, tasks:data.tasks } as OfflinePack;
+        const cachedCues = Number.isFinite(Number(data.cachedCues)) ? Number(data.cachedCues) : data.cues.length;
+        const totalCues = Number.isFinite(Number(data.totalCues))
+          ? Number(data.totalCues)
+          : cachedCues + Number(data.cuesOmitted || 0);
+        const cuesOmitted = Number.isFinite(Number(data.cuesOmitted))
+          ? Number(data.cuesOmitted)
+          : Math.max(0, totalCues - cachedCues);
+        return {
+          packedAt: String(data.packedAt || new Date().toISOString()),
+          hostId: String(data.hostId || ''),
+          cues: data.cues,
+          tasks: data.tasks,
+          totalCues,
+          cachedCues,
+          cuesOmitted,
+          totalKnown: data.totalKnown !== false,
+        } as OfflinePack;
       };
       const oldPack = await idbGet<OfflinePack>(OFFLINE_PACK_KEY);
       const snapshot = await readOutbox();
       const count = snapshot.cueReviews.length + snapshot.taskUpdates.length + snapshot.createdTasks.length;
       let pack = await pull();
       if (count && oldPack?.hostId && oldPack.hostId !== pack.hostId) throw new Error('离线记录属于原 Mac，请连接原主机');
-      let acknowledged: Record<string,string[]> = {};
+      let acknowledged: Record<string, string[]> = {};
       let flushed = 0;
+      let conflicts: SyncConflictItem[] = [];
+      let rejected: Array<{ kind?: string; opId?: string; code?: string }> = [];
       if (count) {
         const hostId = pack.hostId;
         const pushRes = await fetch('/__desktop/v1/offline-pack/push', {
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({ ...snapshot, ...(hostId ? {hostId} : {}) }),
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...snapshot, ...(hostId ? { hostId } : {}) }),
         });
         if (!pushRes.ok) throw new Error('回传失败，保留离线记录');
         const result = await pushRes.json();
         if (!result?.ok) throw new Error('Mac 未确认回传');
         flushed = Number(result.appliedCues || 0) + Number(result.appliedTasks || 0) + Number(result.createdTasksCount || 0);
         acknowledged = result.acknowledged || {};
-        if (!result.acknowledged && !result.skipped && flushed === count) acknowledged = {
-          reviews:snapshot.cueReviews.map(x=>x.opId),taskUpdates:snapshot.taskUpdates.map(x=>x.opId),newTasks:snapshot.createdTasks.map(x=>x.opId),
-        };
+        conflicts = Array.isArray(result.conflicts) ? result.conflicts : [];
+        rejected = Array.isArray(result.rejected) ? result.rejected : [];
+        if (!result.acknowledged && !result.skipped && flushed === count && conflicts.length === 0 && rejected.length === 0) {
+          acknowledged = {
+            reviews: snapshot.cueReviews.map((x) => x.opId),
+            taskUpdates: snapshot.taskUpdates.map((x) => x.opId),
+            newTasks: snapshot.createdTasks.map((x) => x.opId),
+          };
+        }
         pack = await pull();
         if (hostId !== pack.hostId) throw new Error('Mac 主机在同步时更换');
       }
-      await idbSet(OFFLINE_PACK_KEY,pack);
-      try { window.localStorage.setItem(OFFLINE_PACK_KEY,JSON.stringify(pack)); } catch {}
+      await idbSet(OFFLINE_PACK_KEY, pack);
+      try { window.localStorage.setItem(OFFLINE_PACK_KEY, JSON.stringify(pack)); } catch {}
       const persisted = await idbGet<OfflinePack>(OFFLINE_PACK_KEY);
       let saved = persisted?.packedAt === pack.packedAt;
       try { saved ||= JSON.parse(window.localStorage.getItem(OFFLINE_PACK_KEY) || '{}').packedAt === pack.packedAt; } catch {}
       if (!saved) throw new Error('缓存保存失败，离线记录保留');
       setOfflinePack(pack);
+      let remainingPending = 0;
       if (count) {
         const current = await readOutbox();
-        const keep = <T extends {opId:string}>(rows:T[], before:T[], ids:string[] | undefined) => rows.filter(row =>
-          !ids?.includes(row.opId) || JSON.stringify(before.find(x=>x.opId===row.opId)) !== JSON.stringify(row));
-        await writeOutbox({
-          cueReviews:keep(current.cueReviews,snapshot.cueReviews,acknowledged.reviews),
-          taskUpdates:keep(current.taskUpdates,snapshot.taskUpdates,acknowledged.taskUpdates),
-          createdTasks:keep(current.createdTasks,snapshot.createdTasks,acknowledged.newTasks),
-        });
+        const keep = <T extends { opId: string }>(rows: T[], before: T[], ids: string[] | undefined) =>
+          rows.filter(
+            (row) =>
+              !ids?.includes(row.opId) ||
+              JSON.stringify(before.find((x) => x.opId === row.opId)) !== JSON.stringify(row),
+          );
+        const nextOutbox: OfflineOutbox = {
+          cueReviews: keep(current.cueReviews, snapshot.cueReviews, acknowledged.reviews),
+          taskUpdates: keep(current.taskUpdates, snapshot.taskUpdates, acknowledged.taskUpdates),
+          createdTasks: keep(current.createdTasks, snapshot.createdTasks, acknowledged.newTasks),
+        };
+        await writeOutbox(nextOutbox);
+        remainingPending = nextOutbox.cueReviews.length + nextOutbox.taskUpdates.length + nextOutbox.createdTasks.length;
+      } else {
+        const current = await readOutbox();
+        remainingPending = current.cueReviews.length + current.taskUpdates.length + current.createdTasks.length;
       }
-      if (!silent) jyToast(flushed ? '离线进度已回传并更新' : '浏览器离线复习包已就绪',
-        `已确认 ${flushed} 条 · 已缓存 ${pack.cues.length} 张 CUE / ${pack.tasks.length} 项任务`);
+      setSyncSummary({ applied: flushed, pending: remainingPending, conflicts, rejected });
+      const cachedCount = pack.cachedCues ?? pack.cues.length;
+      const totalCount = pack.totalCues ?? (cachedCount + (pack.cuesOmitted ?? 0));
+      const omittedCount = pack.cuesOmitted ?? Math.max(0, totalCount - cachedCount);
+      if (conflicts.length > 0 || rejected.length > 0) {
+        jyToast(
+          '离线同步存在冲突或未确认项',
+          `已应用 ${flushed} · 待处理 ${remainingPending} · 冲突 ${conflicts.length} · 拒绝 ${rejected.length}`,
+        );
+      } else if (!silent) {
+        jyToast(
+          flushed ? '离线进度已回传并更新' : '浏览器离线复习包已就绪',
+          `已确认 ${flushed} 条 · 已缓存 ${cachedCount} / 总计 ${totalCount} 张 CUE（未缓存 ${omittedCount} 张）`,
+        );
+      }
     } catch (err) {
-      if (!silent) jyToast('离线同步失败',err instanceof Error ? err.message : '当前可能未连 Mac');
-    } finally { setOfflineSyncBusy(false); }
-  }, [idbGet,idbSet,readOutbox,writeOutbox]);
+      if (!silent) jyToast('离线同步失败', err instanceof Error ? err.message : '当前可能未连 Mac');
+    } finally {
+      setOfflineSyncBusy(false);
+    }
+  }, [idbGet, idbSet, readOutbox, writeOutbox]);
+
+  const resolveConflictUseLocal = useCallback(async (conflict: SyncConflictItem) => {
+    if (!conflict.taskId) return;
+    setOfflineSyncBusy(true);
+    try {
+      const current = await readOutbox();
+      const matched = current.taskUpdates.find(
+        (u) => (conflict.opId && u.opId === conflict.opId) || u.taskId === conflict.taskId,
+      );
+      const opId = matched?.opId || conflict.opId || `task-force-${conflict.taskId}-${Date.now().toString(36)}`;
+      const done = matched ? matched.done : conflict.localStatus === 'done';
+      const pushRes = await fetch('/__desktop/v1/offline-pack/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(offlinePack?.hostId ? { hostId: offlinePack.hostId } : {}),
+          taskUpdates: [
+            {
+              opId,
+              taskId: conflict.taskId,
+              done,
+              status: done ? 'done' : 'todo',
+              baseUpdatedAt: matched?.baseUpdatedAt || '',
+              updatedAt: matched?.updatedAt || new Date().toISOString(),
+              force: true,
+            },
+          ],
+        }),
+      });
+      if (!pushRes.ok) throw new Error('覆盖请求失败');
+      const result = await pushRes.json();
+      if (!result?.ok) throw new Error('Mac 未确认覆盖');
+      const nextOutbox: OfflineOutbox = {
+        ...current,
+        taskUpdates: current.taskUpdates.filter(
+          (u) => u.opId !== opId && u.taskId !== conflict.taskId,
+        ),
+      };
+      await writeOutbox(nextOutbox);
+      const remainingPending =
+        nextOutbox.cueReviews.length + nextOutbox.taskUpdates.length + nextOutbox.createdTasks.length;
+      setSyncSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              applied: prev.applied + Number(result.appliedTasks || 0),
+              pending: remainingPending,
+              conflicts: prev.conflicts.filter((c) => c !== conflict),
+            }
+          : null,
+      );
+      jyToast('已采用本机修改', conflict.title || conflict.taskId);
+      await syncOfflineTakeawayPack(true);
+    } catch (err) {
+      jyToast('冲突处理失败', err instanceof Error ? err.message : '请稍后重试');
+    } finally {
+      setOfflineSyncBusy(false);
+    }
+  }, [offlinePack?.hostId, readOutbox, writeOutbox, syncOfflineTakeawayPack]);
+
+  const resolveConflictKeepMac = useCallback(async (conflict: SyncConflictItem) => {
+    const current = await readOutbox();
+    const nextOutbox: OfflineOutbox = {
+      ...current,
+      taskUpdates: current.taskUpdates.filter(
+        (u) =>
+          !(
+            (conflict.opId && u.opId === conflict.opId) ||
+            (conflict.taskId && u.taskId === conflict.taskId)
+          ),
+      ),
+    };
+    await writeOutbox(nextOutbox);
+    const remainingPending =
+      nextOutbox.cueReviews.length + nextOutbox.taskUpdates.length + nextOutbox.createdTasks.length;
+    setSyncSummary((prev) =>
+      prev
+        ? {
+            ...prev,
+            pending: remainingPending,
+            conflicts: prev.conflicts.filter((c) => c !== conflict),
+          }
+        : null,
+    );
+    jyToast('已保留 Mac 版本', conflict.title || conflict.taskId || '');
+  }, [readOutbox, writeOutbox]);
 
   const gradeOfflineCue = useCallback((cueId: string, grade: number) => {
     void (async () => {
       const outbox = await readOutbox();
-      const opId = `cue-${cueId}-${Date.now().toString(36)}`;
+      const maxSeq = outbox.cueReviews.reduce((m, r) => Math.max(m, Number(r.seq || 0)), 0);
+      const opId = `cue-${cueId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const nextReviews = [
-        ...outbox.cueReviews.filter((r) => r.cueId !== cueId),
-        { opId, cueId, grade, reviewedAt: new Date().toISOString() },
+        ...outbox.cueReviews,
+        { opId, cueId, grade, reviewedAt: new Date().toISOString(), seq: maxSeq + 1 },
       ];
       await writeOutbox({ ...outbox, cueReviews: nextReviews });
     })();
@@ -314,6 +474,7 @@ export default function DesktopLanMobileDock() {
       const target = prev.tasks.find((t) => t.id === taskId);
       if (!target) return prev;
       const nextDone = target.status !== 'done';
+      const baseUpdatedAt = target.updatedAt || '';
       const updatedPack: OfflinePack = {
         ...prev,
         tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, status: nextDone ? 'done' : 'todo' } : t)),
@@ -324,7 +485,7 @@ export default function DesktopLanMobileDock() {
         const opId = `task-${taskId}-${Date.now().toString(36)}`;
         const nextUpdates = [
           ...outbox.taskUpdates.filter((u) => u.taskId !== taskId),
-          { opId, taskId, done: nextDone, updatedAt: new Date().toISOString() },
+          { opId, taskId, done: nextDone, baseUpdatedAt, updatedAt: new Date().toISOString() },
         ];
         await writeOutbox({ ...outbox, taskUpdates: nextUpdates });
       })();
@@ -953,10 +1114,17 @@ export default function DesktopLanMobileDock() {
                   <div className="text-[13px] font-semibold text-white">
                     {isEn ? 'Offline Takeaway Pack' : '离开 Mac 离线复习包'}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-white/60">
-                    {hasNativeOffline && !offlinePendingCount ? (isEn ? 'Private offline workspace on Android' : 'Android 独立离线工作台') : offlinePack
-                      ? `已缓存 ${offlinePack.cues.length} 张 CUE · ${offlinePack.tasks.length} 项任务${offlinePendingCount > 0 ? ` · ${offlinePendingCount} 条待回传` : ''}`
-                      : '点击一键同步 Mac 数据到本机，跑步/通勤离线也能背'}
+                  <div className="mt-0.5 text-[11px] text-white/60">
+                    {hasNativeOffline && !offlinePendingCount
+                      ? (isEn ? 'Private offline workspace on Android' : 'Android 独立离线工作台')
+                      : offlinePack
+                        ? (() => {
+                            const cached = offlinePack.cachedCues ?? offlinePack.cues.length;
+                            const total = offlinePack.totalCues ?? (cached + (offlinePack.cuesOmitted ?? 0));
+                            const omitted = offlinePack.cuesOmitted ?? Math.max(0, total - cached);
+                            return `已缓存 ${cached} / 总计 ${total} 张 CUE（未缓存 ${omitted} 张） · ${offlinePack.tasks.length} 项任务${offlinePendingCount > 0 ? ` · ${offlinePendingCount} 条待回传` : ''}`;
+                          })()
+                        : '点击一键同步 Mac 数据到本机，跑步/通勤离线也能背'}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -990,6 +1158,42 @@ export default function DesktopLanMobileDock() {
                   )}
                 </div>
               </div>
+              {syncSummary && (syncSummary.conflicts.length > 0 || syncSummary.rejected.length > 0 || syncSummary.pending > 0) && (
+                <div className="mt-2.5 space-y-2 rounded-2xl border border-amber-400/25 bg-amber-500/10 p-2.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-amber-200">
+                    <span className="font-semibold">
+                      同步状态：已应用 {syncSummary.applied} · 待处理 {syncSummary.pending} · 冲突 {syncSummary.conflicts.length} · 拒绝 {syncSummary.rejected.length}
+                    </span>
+                  </div>
+                  {syncSummary.conflicts.map((conflict, idx) => (
+                    <div key={`${conflict.opId || conflict.taskId || idx}`} className="rounded-xl bg-black/30 p-2 text-white/85">
+                      <div className="font-medium text-white">{conflict.title || conflict.taskId || '待办冲突'}</div>
+                      <div className="mt-0.5 text-[10.5px] text-amber-200/85">
+                        本机：{conflict.localStatus === 'done' ? '已完成' : '未完成'} · Mac：{conflict.remoteStatus === 'done' ? '已完成' : '未完成'}
+                        {conflict.reason ? `（${conflict.reason}）` : ''}
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={offlineSyncBusy}
+                          onClick={() => void resolveConflictUseLocal(conflict)}
+                          className="rounded-lg bg-amber-400/25 px-2.5 py-1 text-[11px] font-semibold text-amber-100 active:scale-95 disabled:opacity-50"
+                        >
+                          采用本机修改
+                        </button>
+                        <button
+                          type="button"
+                          disabled={offlineSyncBusy}
+                          onClick={() => void resolveConflictKeepMac(conflict)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white/85 active:scale-95 disabled:opacity-50"
+                        >
+                          保留 Mac 版本
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Complete 4-Column Apple Squircle Grid (All Modules) */}

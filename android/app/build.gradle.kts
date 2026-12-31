@@ -30,12 +30,14 @@ android {
     buildTypes {
         release {
             val hasReleaseKeystore = signingConfigs.findByName("release") != null
-            val requireReleaseSigning = System.getenv("ANDROID_REQUIRE_RELEASE_SIGNING") == "true"
-            if (!hasReleaseKeystore && requireReleaseSigning) {
-                throw GradleException("ANDROID_KEYSTORE_PATH is required when ANDROID_REQUIRE_RELEASE_SIGNING=true")
+            val releaseTrack = (System.getenv("JACKYUN_CHANNEL") ?: System.getenv("JACKYUN_RELEASE_TRACK") ?: "").lowercase()
+            val isReleaseTask = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+            if (isReleaseTask && !hasReleaseKeystore && (System.getenv("ANDROID_REQUIRE_RELEASE_SIGNING") == "true" || releaseTrack == "stable")) {
+                throw GradleException("Stable Android release requires ANDROID_KEYSTORE_PATH; refusing debug signing fallback.")
             }
             if (!hasReleaseKeystore) {
-                logger.warn("WARNING: ANDROID_KEYSTORE_PATH not configured; falling back to debug signing (not suitable for upgradeable production APKs).")
+                applicationIdSuffix = ".unsigned"
+                logger.warn("WARNING: ANDROID_KEYSTORE_PATH not configured; falling back to debug signing with .unsigned applicationIdSuffix (cannot overwrite production top.jackyun.android).")
             }
             isMinifyEnabled = System.getenv("ANDROID_ENABLE_MINIFY") == "true"
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")

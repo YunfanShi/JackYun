@@ -12,6 +12,7 @@ const RELEASE_CHANNELS = Object.freeze({
     appName: 'JackYun Desktop',
     bundleId: 'top.jackyun.desktop',
     localPort: 45817,
+    fallbackPorts: Object.freeze([45817, 45818, 45819]),
     lanPort: 45820,
     dataDirName: 'top.jackyun.desktop',
     branchPattern: 'main',
@@ -23,6 +24,7 @@ const RELEASE_CHANNELS = Object.freeze({
     appName: 'JackYun Beta',
     bundleId: 'top.jackyun.desktop.beta',
     localPort: 45822,
+    fallbackPorts: Object.freeze([45822, 45823, 45824]),
     lanPort: 45825,
     dataDirName: 'top.jackyun.desktop.beta',
     branchPattern: 'release/*',
@@ -34,12 +36,19 @@ const RELEASE_CHANNELS = Object.freeze({
     appName: 'JackYun Dev',
     bundleId: 'top.jackyun.desktop.dev',
     localPort: 45827,
+    fallbackPorts: Object.freeze([45827, 45828, 45829]),
     lanPort: 45830,
     dataDirName: 'top.jackyun.desktop.dev',
     branchPattern: 'develop / feature/*',
     tauriConfigOverlay: 'src-tauri/tauri.dev.conf.json',
   }),
 });
+
+const ALL_DESKTOP_CANDIDATE_PORTS = Object.freeze([
+  ...RELEASE_CHANNELS.stable.fallbackPorts,
+  ...RELEASE_CHANNELS.beta.fallbackPorts,
+  ...RELEASE_CHANNELS.dev.fallbackPorts,
+]);
 
 function normalizeChannel(raw) {
   const s = String(raw || '').trim().toLowerCase();
@@ -190,6 +199,7 @@ function seedChannelFromStableReadOnly({
 
 module.exports = {
   RELEASE_CHANNELS,
+  ALL_DESKTOP_CANDIDATE_PORTS,
   normalizeChannel,
   getActiveReleaseChannel,
   classifyReleaseTag,

@@ -2,8 +2,8 @@
 
 const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
-const { accessSync, constants: fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } = require('node:fs');
-const { chmod, mkdir, rename, rm, writeFile } = require('node:fs/promises');
+const { accessSync, constants: fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync } = require('node:fs');
+const { chmod, mkdir, open, rename, rm, writeFile } = require('node:fs/promises');
 const { basename, dirname, join, resolve } = require('node:path');
 const { compareSemver, DESKTOP_CORE_VERSION, installPackage } = require('./package-store.cjs');
 
@@ -299,42 +299,137 @@ async function checkGitHubRelease(options = {}) {
   }
 }
 
-async function downloadAndVerifyAsset({ url, expectedSha256, destDir, filename, fetchImpl = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT_MS }) {
+async function downloadAndVerifyAsset({
+  url,
+  expectedSha256,
+  destDir,
+  filename,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  maxBytes = MAX_DOWNLOAD_BYTES,
+  minFreeBytes,
+}) {
   if (typeof url !== 'string' || !url.startsWith('https://')) {
     throw new Error('远程更新地址必须使用 HTTPS');
   }
   if (!/^[a-f0-9]{64}$/.test(expectedSha256 || '')) {
     throw new Error('远程下载必须提供有效的 64 位 SHA-256 预期摘要');
   }
+  const effectiveMaxBytes = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+    ? Number(maxBytes)
+    : MAX_DOWNLOAD_BYTES;
   const safeName = String(filename || 'package.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
   const root = resolve(destDir);
   await mkdir(root, { recursive: true });
+
+  // Free disk space pre-check before writing any download bytes
+  const requiredFreeBytes = Number.isFinite(Number(minFreeBytes)) && Number(minFreeBytes) >= 0
+    ? Number(minFreeBytes)
+    : Math.min(effectiveMaxBytes, MAX_DOWNLOAD_BYTES);
+  if (typeof statfsSync === 'function' && requiredFreeBytes > 0) {
+    let fsStats = null;
+    try {
+      fsStats = statfsSync(root);
+    } catch {
+      fsStats = null;
+    }
+    if (fsStats && Number.isFinite(fsStats.bavail) && Number.isFinite(fsStats.bsize)) {
+      const freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+      if (freeBytes < requiredFreeBytes) {
+        throw new Error(
+          `磁盘可用空间不足（需要至少 ${Math.ceil(requiredFreeBytes / (1024 * 1024))} MB，当前仅剩 ${Math.floor(freeBytes / (1024 * 1024))} MB）`,
+        );
+      }
+    }
+  }
+
   const tempPath = join(root, `.download-${randomUUID()}-${safeName}`);
   const finalPath = join(root, safeName);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let fileHandle = null;
+  let renamed = false;
   try {
     const res = await fetchImpl(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`);
     const contentLength = Number(res.headers?.get?.('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_BYTES) {
+    if (Number.isFinite(contentLength) && contentLength > effectiveMaxBytes) {
+      controller.abort();
       throw new Error('下载文件超过 250 MB 限制');
     }
-    const arrayBuf = await res.arrayBuffer();
-    const buf = Buffer.from(arrayBuf);
-    if (buf.length === 0) throw new Error('下载文件为空（网络可能中断）');
-    if (buf.length > MAX_DOWNLOAD_BYTES) throw new Error('下载文件超过 250 MB 限制');
-    const actualHash = createHash('sha256').update(buf).digest('hex');
+
+    const hash = createHash('sha256');
+    let receivedBytes = 0;
+
+    if (res.body && (typeof res.body.getReader === 'function' || typeof res.body[Symbol.asyncIterator] === 'function')) {
+      fileHandle = await open(tempPath, 'wx', 0o600);
+      if (typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            receivedBytes += chunk.length;
+            if (receivedBytes > effectiveMaxBytes) {
+              controller.abort();
+              await reader.cancel().catch(() => {});
+              throw new Error('下载文件超过 250 MB 限制');
+            }
+            hash.update(chunk);
+            await fileHandle.write(chunk);
+          }
+        } finally {
+          try { reader.releaseLock(); } catch {}
+        }
+      } else {
+        for await (const rawChunk of res.body) {
+          if (!rawChunk || rawChunk.length === 0) continue;
+          const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+          receivedBytes += chunk.length;
+          if (receivedBytes > effectiveMaxBytes) {
+            controller.abort();
+            throw new Error('下载文件超过 250 MB 限制');
+          }
+          hash.update(chunk);
+          await fileHandle.write(chunk);
+        }
+      }
+      await fileHandle.close();
+      fileHandle = null;
+    } else {
+      // Fallback ONLY for test mocks without a streaming res.body
+      const arrayBuf = await res.arrayBuffer();
+      const buf = Buffer.from(arrayBuf);
+      receivedBytes = buf.length;
+      if (receivedBytes > effectiveMaxBytes) {
+        controller.abort();
+        throw new Error('下载文件超过 250 MB 限制');
+      }
+      hash.update(buf);
+      if (receivedBytes > 0) {
+        await writeFile(tempPath, buf, { flag: 'wx', mode: 0o600 });
+      }
+    }
+
+    if (receivedBytes === 0) throw new Error('下载文件为空（网络可能中断）');
+    const actualHash = hash.digest('hex');
     if (actualHash !== expectedSha256) {
       throw new Error(`下载文件校验失败：预期 ${expectedSha256.slice(0, 12)}...，实际 ${actualHash.slice(0, 12)}...`);
     }
-    await writeFile(tempPath, buf, { flag: 'wx', mode: 0o600 });
     await rename(tempPath, finalPath);
-    return { filePath: finalPath, bytes: buf.length, sha256: actualHash };
+    renamed = true;
+    return { filePath: finalPath, bytes: receivedBytes, sha256: actualHash };
   } finally {
     clearTimeout(timer);
-    await rm(tempPath, { force: true }).catch(() => {});
+    if (fileHandle) {
+      await fileHandle.close().catch(() => {});
+    }
+    if (!renamed) {
+      await rm(tempPath, { force: true }).catch(() => {});
+    }
   }
 }
 

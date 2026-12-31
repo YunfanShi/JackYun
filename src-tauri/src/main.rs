@@ -62,6 +62,180 @@ fn active_channel_name(data_dir: &Path) -> &'static str {
     if s.ends_with(".dev") { "dev" } else if s.ends_with(".beta") { "beta" } else { "stable" }
 }
 
+fn channel_app_name(channel: &str) -> &'static str {
+    match channel {
+        "dev" => "JackYun Dev",
+        "beta" => "JackYun Beta",
+        _ => "JackYun Desktop",
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn escape_json_str(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn generate_nonce(child_pid: u32) -> String {
+    let mut buf = [0u8; 16];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() {
+            return buf.iter().map(|b| format!("{b:02x}")).collect();
+        }
+    }
+    format!("{}-{}-{}", std::process::id(), child_pid, now_ms())
+}
+
+fn sidecar_owner_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("portal-sidecar-owner.json")
+}
+
+fn write_sidecar_owner_lock(
+    data_dir: &Path,
+    pid: u32,
+    channel: &str,
+    app_name: &str,
+    port: u16,
+    nonce: &str,
+) {
+    let parent_pid = std::process::id();
+    let started_at_ms = now_ms();
+    let data_dir_str = data_dir.to_string_lossy();
+    let payload = format!(
+        "{{\"pid\":{pid},\"parentPid\":{parent_pid},\"channel\":\"{}\",\"appName\":\"{}\",\"dataDir\":\"{}\",\"port\":{port},\"nonce\":\"{}\",\"startedAtMs\":{started_at_ms}}}\n",
+        escape_json_str(channel),
+        escape_json_str(app_name),
+        escape_json_str(&data_dir_str),
+        escape_json_str(nonce),
+    );
+    let target = sidecar_owner_path(data_dir);
+    let tmp = data_dir.join("portal-sidecar-owner.json.tmp");
+    if fs::write(&tmp, &payload).is_ok() {
+        if fs::rename(&tmp, &target).is_err() {
+            let _ = fs::write(&target, &payload);
+            let _ = fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = fs::write(&target, &payload);
+    }
+}
+
+fn remove_sidecar_owner_lock(data_dir: &Path) {
+    let _ = fs::remove_file(sidecar_owner_path(data_dir));
+}
+
+#[cfg(target_os = "macos")]
+fn read_sidecar_owner_lock(data_dir: &Path) -> Option<(u32, String)> {
+    let raw = fs::read_to_string(sidecar_owner_path(data_dir)).ok()?;
+    let pid = extract_json_u64(&raw, "pid")? as u32;
+    let channel = extract_json_string(&raw, "channel").unwrap_or_default();
+    Some((pid, channel))
+}
+
+#[derive(Debug, Clone)]
+struct PortalLifecycle {
+    phase: String,
+    attempt: u32,
+    consecutive_failures: u32,
+    active_port: u16,
+    last_error: String,
+    updated_at_ms: u64,
+}
+
+impl PortalLifecycle {
+    fn new(
+        phase: &str,
+        attempt: u32,
+        consecutive_failures: u32,
+        active_port: u16,
+        last_error: &str,
+    ) -> Self {
+        Self {
+            phase: phase.to_string(),
+            attempt,
+            consecutive_failures,
+            active_port,
+            last_error: last_error.to_string(),
+            updated_at_ms: now_ms(),
+        }
+    }
+
+    fn persist(&self, data_dir: &Path) {
+        let log_dir = data_dir.join("logs");
+        if fs::create_dir_all(&log_dir).is_err() {
+            return;
+        }
+        let payload = format!(
+            "{{\"phase\":\"{}\",\"attempt\":{},\"consecutive_failures\":{},\"active_port\":{},\"last_error\":\"{}\",\"updated_at_ms\":{}}}\n",
+            escape_json_str(&self.phase),
+            self.attempt,
+            self.consecutive_failures,
+            self.active_port,
+            escape_json_str(&self.last_error),
+            self.updated_at_ms,
+        );
+        let target = log_dir.join("portal-lifecycle.json");
+        let tmp = log_dir.join("portal-lifecycle.json.tmp");
+        if fs::write(&tmp, &payload).is_ok() {
+            if fs::rename(&tmp, &target).is_err() {
+                let _ = fs::write(&target, &payload);
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = fs::write(&target, &payload);
+        }
+    }
+
+    fn transition(
+        &mut self,
+        data_dir: &Path,
+        phase: &str,
+        attempt: u32,
+        consecutive_failures: u32,
+        active_port: u16,
+        last_error: &str,
+    ) {
+        self.phase = phase.to_string();
+        self.attempt = attempt;
+        self.consecutive_failures = consecutive_failures;
+        self.active_port = active_port;
+        self.last_error = last_error.to_string();
+        self.updated_at_ms = now_ms();
+        self.persist(data_dir);
+    }
+}
+
+fn update_lifecycle(
+    lifecycle: &Arc<Mutex<PortalLifecycle>>,
+    data_dir: &Path,
+    phase: &str,
+    attempt: u32,
+    consecutive_failures: u32,
+    active_port: u16,
+    last_error: &str,
+) {
+    if let Ok(mut lc) = lifecycle.lock() {
+        lc.transition(data_dir, phase, attempt, consecutive_failures, active_port, last_error);
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -281,7 +455,7 @@ fn macos_cursor_and_option() -> Option<(f64, f64, bool)> {
     }
 }
 
-struct Portal(Mutex<Option<Child>>);
+struct Portal(Mutex<Option<Child>>, PathBuf);
 impl Drop for Portal {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.0.lock() {
@@ -290,14 +464,20 @@ impl Drop for Portal {
                 let _ = child.wait();
             }
         }
+        remove_sidecar_owner_lock(&self.1);
     }
 }
 
 struct DesktopBootstrapState {
-    address: String,
     secret: String,
     data_dir: PathBuf,
     shutting_down: Arc<AtomicBool>,
+}
+
+impl DesktopBootstrapState {
+    fn current_address(&self) -> String {
+        format!("127.0.0.1:{}", active_port())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -461,6 +641,14 @@ fn show_or_recreate_main_window(
             if url.scheme() == "about" || url.scheme() == "blob" || url.scheme() == "data" {
                 return true;
             }
+            if url.scheme() == "file" {
+                let logs_dir = nav_log_dir.join("logs");
+                if let Ok(path) = url.to_file_path() {
+                    if path.starts_with(&logs_dir) {
+                        return true;
+                    }
+                }
+            }
             if url.scheme() == "http"
                 && (url.host_str() == Some("127.0.0.1") || url.host_str() == Some("localhost"))
                 && (url.port() == Some(active_port()) || url.port() == Some(3080))
@@ -569,6 +757,21 @@ fn extract_json_string(raw: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_json_u64(raw: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\":");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    let num_str: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if num_str.is_empty() {
+        None
+    } else {
+        num_str.parse::<u64>().ok()
+    }
 }
 
 fn extract_json_f64(raw: &str, key: &str) -> Option<f64> {
@@ -1088,6 +1291,12 @@ fn spawn_and_wait(
         .spawn()
         .map_err(|err| format!("Failed to spawn portal: {err}"))?;
 
+    let child_pid = child.id();
+    let channel = active_channel_name(data_dir);
+    let app_name = channel_app_name(channel);
+    let nonce = generate_nonce(child_pid);
+    write_sidecar_owner_lock(data_dir, child_pid, channel, app_name, active_port(), &nonce);
+
     let stdout = child.stdout.take().ok_or("Cannot read portal startup status")?;
     if let Some(stderr) = child.stderr.take() {
         let log_dir_clone = data_dir.to_path_buf();
@@ -1129,6 +1338,7 @@ fn spawn_and_wait(
             return Ok(child);
         }
         if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            remove_sidecar_owner_lock(data_dir);
             let msg = format!("Portal exited during startup: {status}");
             log_line(data_dir, "ERROR", &msg);
             return Err(msg);
@@ -1136,6 +1346,7 @@ fn spawn_and_wait(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            remove_sidecar_owner_lock(data_dir);
             log_line(data_dir, "ERROR", "Portal startup timed out");
             return Err("Portal startup timed out".to_string());
         }
@@ -1191,30 +1402,323 @@ fn escape_html(raw: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn show_diagnostic_window(app: &tauri::App, title: &str, detail: &str, data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let log_path = data_dir.join("logs").join("desktop.log");
-    let html = format!(
-        "<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>{}</title>\
-        <body style='font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:680px;margin:48px auto;padding:0 24px;line-height:1.6;color:#171717'>\
-        <h2>{}</h2><p>JackYun Desktop 未能正常启动本地网页服务。</p>\
-        <pre style='background:#f3f4f6;padding:16px;border-radius:10px;white-space:pre-wrap'>{}</pre>\
-        <p style='font-size:13px;color:#525252'>数据目录：{}</p>\
-        <p style='font-size:13px;color:#525252'>日志文件：{}</p>\
-        <p style='font-size:13px;color:#525252'>如果提示端口 {} 被占用，请先关闭已运行的 JackYun Desktop 实例后重新打开。</p></body></html>",
-        escape_html(title),
-        escape_html(title),
-        escape_html(detail),
-        escape_html(&data_dir.display().to_string()),
-        escape_html(&log_path.display().to_string()),
-        PORT
+fn write_recovery_diagnostic_html(
+    data_dir: &Path,
+    title: &str,
+    detail: &str,
+    port: u16,
+    secret: &str,
+    phase: &str,
+    attempt: u32,
+) -> PathBuf {
+    let logs_dir = data_dir.join("logs");
+    let log_path = logs_dir.join("desktop.log");
+    let backup_dir = data_dir.join("backups");
+    let diag_path = logs_dir.join("recovery-diagnostic.html");
+    let _ = fs::create_dir_all(&logs_dir);
+
+    let (phase_label, phase_color, phase_bg) = match phase {
+        "starting" => ("正在启动服务", "#818cf8", "rgba(99,102,241,0.18)"),
+        "retrying" => ("自动恢复重试中", "#a5b4fc", "rgba(99,102,241,0.22)"),
+        "degraded" => ("降级冷却恢复中", "#fbbf24", "rgba(245,158,11,0.18)"),
+        "ready" => ("服务已就绪", "#34d399", "rgba(16,185,129,0.18)"),
+        _ => ("启动异常", "#f87171", "rgba(239,68,68,0.18)"),
+    };
+
+    let bootstrap_url = format!(
+        "http://127.0.0.1:{port}/__desktop_bootstrap?token={secret}&next=%2Fdashboard"
     );
-    let diag_path = data_dir.join("logs").join("startup-diagnostic.html");
-    let _ = fs::create_dir_all(data_dir.join("logs"));
-    let _ = fs::write(&diag_path, &html);
+    let health_url = format!("http://127.0.0.1:{port}/api/health");
+
+    let html = format!(
+        r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title_esc} · JackYun Desktop</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    color: #eef2ff;
+    background:
+      radial-gradient(circle at 18% 20%, rgba(99, 102, 241, 0.34), transparent 46%),
+      radial-gradient(circle at 82% 78%, rgba(139, 92, 246, 0.28), transparent 48%),
+      linear-gradient(145deg, #070b18 0%, #0e1530 52%, #131b3a 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+  }}
+  .card {{
+    width: 100%;
+    max-width: 720px;
+    background: rgba(17, 24, 52, 0.68);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border: 1px solid rgba(165, 180, 252, 0.22);
+    border-radius: 22px;
+    box-shadow: 0 24px 64px rgba(3, 7, 18, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    padding: 30px 32px;
+  }}
+  .header {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }}
+  .brand {{
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #a5b4fc;
+  }}
+  .badge {{
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: {phase_color};
+    background: {phase_bg};
+    border: 1px solid rgba(165, 180, 252, 0.2);
+  }}
+  .dot {{
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: {phase_color};
+    box-shadow: 0 0 12px {phase_color};
+    animation: pulse 1.6s ease-in-out infinite;
+  }}
+  @keyframes pulse {{
+    0%, 100% {{ opacity: 1; transform: scale(1); }}
+    50% {{ opacity: 0.45; transform: scale(0.82); }}
+  }}
+  h1 {{
+    margin: 0 0 8px 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: #f8fafc;
+  }}
+  .subtitle {{
+    margin: 0 0 20px 0;
+    font-size: 14px;
+    line-height: 1.6;
+    color: #c7d2fe;
+  }}
+  .meta-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 18px;
+  }}
+  .meta-box {{
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 12px;
+    padding: 11px 14px;
+  }}
+  .meta-label {{
+    font-size: 11px;
+    color: #94a3b8;
+    margin-bottom: 4px;
+  }}
+  .meta-value {{
+    font-size: 14px;
+    font-weight: 600;
+    color: #e0e7ff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  pre {{
+    margin: 0 0 18px 0;
+    padding: 14px 16px;
+    max-height: 180px;
+    overflow: auto;
+    border-radius: 12px;
+    background: rgba(7, 11, 24, 0.78);
+    border: 1px solid rgba(129, 140, 248, 0.18);
+    color: #fca5a5;
+    font-size: 12.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .paths {{
+    background: rgba(15, 23, 42, 0.44);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 22px;
+    font-size: 12px;
+    color: #cbd5e1;
+    line-height: 1.7;
+  }}
+  .paths code {{
+    color: #c7d2fe;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-all;
+  }}
+  .actions {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }}
+  .btn {{
+    appearance: none;
+    border: none;
+    border-radius: 12px;
+    padding: 11px 20px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #ffffff;
+    background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+    box-shadow: 0 8px 24px rgba(79, 70, 229, 0.42);
+    cursor: pointer;
+    transition: transform 0.14s ease, filter 0.14s ease;
+  }}
+  .btn:hover {{ filter: brightness(1.08); transform: translateY(-1px); }}
+  .btn:active {{ transform: translateY(0); }}
+  .probe-status {{
+    font-size: 12.5px;
+    color: #a5b4fc;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="brand">JackYun Desktop · 自愈守护中心</div>
+      <div class="badge"><span class="dot"></span><span>{phase_label} ({phase_esc})</span></div>
+    </div>
+    <h1>{title_esc}</h1>
+    <p class="subtitle">本地工作台服务正在由守护进程自动拉起与诊断。一旦服务恢复健康，页面将自动跳转回工作台，无需手动重启应用。</p>
+    <div class="meta-grid">
+      <div class="meta-box">
+        <div class="meta-label">生命周期阶段</div>
+        <div class="meta-value">{phase_esc}</div>
+      </div>
+      <div class="meta-box">
+        <div class="meta-label">当前恢复尝试</div>
+        <div class="meta-value">#{attempt}</div>
+      </div>
+      <div class="meta-box">
+        <div class="meta-label">监听端口</div>
+        <div class="meta-value">127.0.0.1:{port}</div>
+      </div>
+    </div>
+    <pre>{detail_esc}</pre>
+    <div class="paths">
+      <div><strong>日志目录：</strong><code>{logs_dir_esc}</code></div>
+      <div><strong>运行日志：</strong><code>{log_path_esc}</code></div>
+      <div><strong>备份目录：</strong><code>{backup_dir_esc}</code></div>
+    </div>
+    <div class="actions">
+      <button id="retryBtn" class="btn" type="button">立即重试恢复</button>
+      <div id="probeStatus" class="probe-status">每 1.5 秒自动探测健康状态…</div>
+    </div>
+  </div>
+  <script>
+    (function() {{
+      const healthUrl = "{health_url_js}";
+      const bootstrapUrl = "{bootstrap_url_js}";
+      const statusEl = document.getElementById("probeStatus");
+      const retryBtn = document.getElementById("retryBtn");
+      let checks = 0;
+      let redirecting = false;
+
+      async function probeHealth(manual) {{
+        if (redirecting) return;
+        checks += 1;
+        if (manual) {{
+          statusEl.textContent = "正在立即检测本地服务健康状态…";
+        }}
+        try {{
+          const res = await fetch(healthUrl, {{ cache: "no-store" }});
+          if (res.ok) {{
+            redirecting = true;
+            statusEl.textContent = "服务已恢复健康，正在进入工作台…";
+            window.location.replace(bootstrapUrl);
+            return;
+          }}
+        }} catch (_) {{
+          try {{
+            const resNoCors = await fetch(healthUrl, {{ mode: "no-cors", cache: "no-store" }});
+            if (resNoCors && resNoCors.type === "opaque") {{
+              redirecting = true;
+              statusEl.textContent = "本地服务已响应，正在进入工作台…";
+              window.location.replace(bootstrapUrl);
+              return;
+            }}
+          }} catch (__) {{}}
+        }}
+        statusEl.textContent = "已探测 " + checks + " 次，等待守护进程完成拉起…";
+        if (manual) {{
+          setTimeout(function() {{ window.location.reload(); }}, 350);
+        }}
+      }}
+
+      retryBtn.addEventListener("click", function() {{ probeHealth(true); }});
+      probeHealth(false);
+      setInterval(function() {{ probeHealth(false); }}, 1500);
+    }})();
+  </script>
+</body>
+</html>"#,
+        title_esc = escape_html(title),
+        phase_label = phase_label,
+        phase_color = phase_color,
+        phase_bg = phase_bg,
+        phase_esc = escape_html(phase),
+        attempt = attempt,
+        port = port,
+        detail_esc = escape_html(detail),
+        logs_dir_esc = escape_html(&logs_dir.display().to_string()),
+        log_path_esc = escape_html(&log_path.display().to_string()),
+        backup_dir_esc = escape_html(&backup_dir.display().to_string()),
+        health_url_js = escape_json_str(&health_url),
+        bootstrap_url_js = escape_json_str(&bootstrap_url),
+    );
+
+    let tmp_path = logs_dir.join("recovery-diagnostic.html.tmp");
+    if fs::write(&tmp_path, &html).is_ok() {
+        if fs::rename(&tmp_path, &diag_path).is_err() {
+            let _ = fs::write(&diag_path, &html);
+            let _ = fs::remove_file(&tmp_path);
+        }
+    } else {
+        let _ = fs::write(&diag_path, &html);
+    }
+    diag_path
+}
+
+fn show_diagnostic_window(
+    app: &tauri::App,
+    title: &str,
+    detail: &str,
+    data_dir: &Path,
+    port: u16,
+    secret: &str,
+    phase: &str,
+    attempt: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let diag_path = write_recovery_diagnostic_html(data_dir, title, detail, port, secret, phase, attempt);
     let file_url = format!("file://{}", diag_path.display());
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(file_url.parse()?))
-        .title("JackYun Desktop · 启动诊断")
-        .inner_size(760.0, 520.0)
+        .title("JackYun Desktop · 启动诊断与自愈恢复")
+        .inner_size(820.0, 620.0)
+        .center()
         .build()?;
     Ok(())
 }
@@ -1234,32 +1738,112 @@ fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path, expected_app_name: &st
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
         .collect();
+    if pids.is_empty() {
+        return;
+    }
+
+    let owner_lock = read_sidecar_owner_lock(data_dir);
+    let expected_channel = active_channel_name(data_dir);
     let my_pid = std::process::id().to_string();
     let data_dir_str = data_dir.to_string_lossy().to_string();
     let mut signaled = Vec::new();
+
     for pid in pids {
         if pid == my_pid {
             continue;
         }
-        let ps_out = Command::new("/bin/ps").args(["-p", &pid, "-o", "args="]).output();
-        let cmdline = ps_out
+        let pid_u32 = pid.parse::<u32>().ok();
+        let ps_out = Command::new("/bin/ps")
+            .args(["-p", &pid, "-o", "ppid=,args="])
+            .output();
+        let raw_ps = ps_out
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default();
-        // Strict channel isolation: only reclaim stale processes belonging to THIS channel's bundle or data_dir
-        let belongs_to_other_channel =
-            (expected_app_name != "JackYun Dev" && (cmdline.contains("JackYun Dev") || cmdline.contains("top.jackyun.desktop.dev"))) ||
-            (expected_app_name != "JackYun Beta" && (cmdline.contains("JackYun Beta") || cmdline.contains("top.jackyun.desktop.beta"))) ||
-            (expected_app_name != "JackYun Desktop" && cmdline.contains("JackYun Desktop.app"));
-        if belongs_to_other_channel {
+        let trimmed = raw_ps.trim();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let ppid = parts.next().unwrap_or("").trim();
+        let cmdline = parts.next().unwrap_or("").trim();
+
+        // NEVER kill a Tauri GUI .app binary or any non-Node-sidecar process
+        let lower_args = cmdline.to_ascii_lowercase();
+        let is_gui_binary = cmdline.contains("Contents/MacOS/jackyun-desktop")
+            || cmdline.contains("Contents/MacOS/JackYun")
+            || lower_args.contains("contents/macos/jackyun");
+        let is_node_sidecar =
+            cmdline.contains("desktop-guard.cjs") || cmdline.contains("portal/server.js");
+        if is_gui_binary || !is_node_sidecar {
+            log_line(
+                data_dir,
+                "INFO",
+                &format!(
+                    "Port {port} listener pid={pid} (ppid={ppid}) is not a reclaimable Node sidecar (gui={is_gui_binary}); skipping signal"
+                ),
+            );
             continue;
         }
-        if cmdline.contains(&data_dir_str) || cmdline.contains(expected_app_name) {
-            log_line(data_dir, "WARN", &format!("Reclaiming stale {expected_app_name} process (pid {pid}) on port {port}"));
+
+        // Strict channel isolation: never signal a sidecar belonging to another channel
+        let belongs_to_other_channel =
+            (expected_app_name != "JackYun Dev"
+                && (cmdline.contains("JackYun Dev") || cmdline.contains("top.jackyun.desktop.dev")))
+            || (expected_app_name != "JackYun Beta"
+                && (cmdline.contains("JackYun Beta") || cmdline.contains("top.jackyun.desktop.beta")))
+            || (expected_app_name != "JackYun Desktop"
+                && (cmdline.contains("JackYun Desktop.app") || cmdline.contains("top.jackyun.desktop/")));
+        if belongs_to_other_channel {
+            log_line(
+                data_dir,
+                "INFO",
+                &format!(
+                    "Port {port} listener pid={pid} belongs to another JackYun channel (expected {expected_app_name}); skipping signal"
+                ),
+            );
+            continue;
+        }
+
+        // Strict provable ownership:
+        // (a) PID matches portal-sidecar-owner.json (and recorded channel matches), OR
+        // (b) args contains the exact data_dir AND ppid == "1" (orphaned sidecar whose parent Tauri exited).
+        let owner_channel_ok = owner_lock
+            .as_ref()
+            .map(|(_, ch)| ch.is_empty() || ch.eq_ignore_ascii_case(expected_channel))
+            .unwrap_or(false);
+        let matches_owner_pid = owner_channel_ok
+            && owner_lock
+                .as_ref()
+                .zip(pid_u32)
+                .map(|((recorded_pid, _), p)| *recorded_pid == p)
+                .unwrap_or(false);
+        let is_orphaned_same_data_dir =
+            !data_dir_str.is_empty() && cmdline.contains(&data_dir_str) && ppid == "1";
+
+        if matches_owner_pid || is_orphaned_same_data_dir {
+            let reason = if matches_owner_pid {
+                "matched portal-sidecar-owner.json pid"
+            } else {
+                "orphaned sidecar (ppid=1) with exact data_dir"
+            };
+            log_line(
+                data_dir,
+                "WARN",
+                &format!(
+                    "Reclaiming stale {expected_app_name} sidecar (pid={pid}, ppid={ppid}) on port {port}: {reason}"
+                ),
+            );
             let _ = Command::new("/bin/kill").args(["-TERM", &pid]).output();
             signaled.push(pid);
+        } else {
+            log_line(
+                data_dir,
+                "WARN",
+                &format!(
+                    "Port {port} listener pid={pid} (ppid={ppid}) ownership for {expected_app_name} cannot be strictly proven; skipping signal and letting fallback port selection proceed"
+                ),
+            );
         }
     }
+
     if signaled.is_empty() {
         return;
     }
@@ -1267,6 +1851,7 @@ fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path, expected_app_name: &st
     let deadline = Instant::now() + Duration::from_millis(2000);
     while Instant::now() < deadline {
         if TcpListener::bind(&address).is_ok() {
+            remove_sidecar_owner_lock(data_dir);
             return;
         }
         thread::sleep(Duration::from_millis(120));
@@ -1277,6 +1862,7 @@ fn reclaim_stale_jackyun_port(port: u16, data_dir: &Path, expected_app_name: &st
     let kill_deadline = Instant::now() + Duration::from_millis(1000);
     while Instant::now() < kill_deadline {
         if TcpListener::bind(&address).is_ok() {
+            remove_sidecar_owner_lock(data_dir);
             return;
         }
         thread::sleep(Duration::from_millis(100));
@@ -1354,11 +1940,17 @@ fn main() {
                 None => {
                     let err = format!("本地端口 {preferred_port} 及全部备用端口均无法绑定，无法启动 JackYun 本地服务。");
                     log_line(&data_dir, "ERROR", &err);
-                    show_diagnostic_window(app, "启动受阻：本地端口不可用", &err, &data_dir)?;
+                    let failed_lc = PortalLifecycle::new("failed", 1, 1, preferred_port, &err);
+                    failed_lc.persist(&data_dir);
+                    show_diagnostic_window(app, "启动受阻：本地端口不可用", &err, &data_dir, preferred_port, "", "failed", 1)?;
                     return Ok(());
                 }
             };
             ACTIVE_PORT.store(chosen_port, Ordering::SeqCst);
+            let lifecycle = Arc::new(Mutex::new(PortalLifecycle::new("starting", 1, 0, chosen_port, "")));
+            if let Ok(lc) = lifecycle.lock() {
+                lc.persist(&data_dir);
+            }
             let _ = fs::write(
                 data_dir.join("runtime-port.json"),
                 format!("{{\"port\":{chosen_port},\"pid\":{}}}\n", std::process::id()),
@@ -1380,7 +1972,6 @@ fn main() {
 
             // Native floating window command dispatcher
             let cmd_handle = app.handle().clone();
-            let cmd_address = address.clone();
             let cmd_secret = secret.clone();
             let cmd_data_dir = data_dir.clone();
             let cmd_shutdown = Arc::clone(&shutting_down_setup);
@@ -1390,7 +1981,7 @@ fn main() {
                         break;
                     }
                     let h = cmd_handle.clone();
-                    let addr = cmd_address.clone();
+                    let addr = format!("127.0.0.1:{}", active_port());
                     let sec = cmd_secret.clone();
                     let ddir = cmd_data_dir.clone();
                     let _ = cmd_handle.run_on_main_thread(move || {
@@ -1409,17 +2000,20 @@ fn main() {
                 restart_tx.clone(),
                 cmd_tx.clone(),
             ) {
-                Ok(child) => child,
+                Ok(child) => {
+                    update_lifecycle(&lifecycle, &data_dir, "ready", 1, 0, chosen_port, "");
+                    child
+                }
                 Err(err) => {
                     log_line(&data_dir, "ERROR", &format!("Fatal portal startup failure: {err}"));
-                    show_diagnostic_window(app, "启动失败：本地服务异常", &err, &data_dir)?;
+                    update_lifecycle(&lifecycle, &data_dir, "failed", 1, 1, chosen_port, &err);
+                    show_diagnostic_window(app, "启动失败：本地服务异常", &err, &data_dir, chosen_port, &secret, "failed", 1)?;
                     return Ok(());
                 }
             };
 
-            app.manage(Portal(Mutex::new(Some(child))));
+            app.manage(Portal(Mutex::new(Some(child)), data_dir.clone()));
             app.manage(DesktopBootstrapState {
-                address: address.clone(),
                 secret: secret.clone(),
                 data_dir: data_dir.clone(),
                 shutting_down: Arc::clone(&shutting_down_setup),
@@ -1541,10 +2135,10 @@ fn main() {
                 let _ = tray_builder.build(app);
             }
 
-            let menu_addr = address.clone();
             let menu_sec = secret.clone();
             let menu_ddir = data_dir.clone();
             app.on_menu_event(move |handle, event| {
+                let menu_addr = format!("127.0.0.1:{}", active_port());
                 let id = event.id().as_ref();
                 let nav_target = match id {
                     "nav_dashboard" => Some("/dashboard"),
@@ -1679,7 +2273,6 @@ fn main() {
             #[cfg(target_os = "macos")]
             {
                 let watcher_shutdown = Arc::clone(&shutting_down_setup);
-                let watcher_addr = address.clone();
                 let watcher_secret = secret.clone();
                 thread::spawn(move || {
                     loop {
@@ -1690,6 +2283,7 @@ fn main() {
                         if watcher_shutdown.load(Ordering::SeqCst) {
                             break;
                         }
+                        let watcher_addr = format!("127.0.0.1:{}", active_port());
                         let front_out = Command::new("/usr/bin/lsappinfo").arg("front").output();
                         let asn = match front_out {
                             Ok(o) if o.status.success() => {
@@ -1730,14 +2324,23 @@ fn main() {
                 });
             }
 
-            // Supervisor thread: handles both explicit hot-restart requests and unexpected runtime crash recovery.
+            // Supervisor thread: self-healing state machine handling hot-restart requests and unexpected runtime crash recovery.
             let handle = app.handle().clone();
             let supervisor_secret = secret.clone();
-            let supervisor_address = address.clone();
+            let mut supervisor_address = address.clone();
             let supervisor_shutdown = Arc::clone(&shutting_down_setup);
             let supervisor_data_dir = data_dir.clone();
+            let supervisor_lifecycle = Arc::clone(&lifecycle);
             thread::spawn(move || {
+                const BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 15, 30];
+                const DEGRADED_COOLDOWN_SECS: u64 = 20;
                 let mut recent_crashes: Vec<Instant> = Vec::new();
+                let mut consecutive_failures: u32 = 0;
+                let mut attempt: u32 = 1;
+                let mut last_healthy_since: Option<Instant> = Some(Instant::now());
+                let mut last_error = String::new();
+                let mut recovery_page_shown = false;
+
                 loop {
                     if supervisor_shutdown.load(Ordering::SeqCst) {
                         break;
@@ -1752,47 +2355,192 @@ fn main() {
                         break;
                     }
 
-                    let mut crashed = false;
+                    let mut needs_recovery = false;
                     if !explicit_restart {
                         if let Some(portal) = handle.try_state::<Portal>() {
                             if let Ok(mut guard_child) = portal.0.lock() {
-                                if let Some(child_ref) = guard_child.as_mut() {
-                                    if let Ok(Some(status)) = child_ref.try_wait() {
-                                        log_line(
-                                            &supervisor_data_dir,
-                                            "ERROR",
-                                            &format!("Portal crashed unexpectedly: {status}"),
-                                        );
-                                        *guard_child = None;
-                                        crashed = true;
+                                match guard_child.as_mut() {
+                                    None => {
+                                        // Prior restart attempt failed and left child as None; keep retrying.
+                                        needs_recovery = true;
+                                        if last_error.is_empty() {
+                                            last_error = "Portal sidecar is not running; retrying recovery.".to_string();
+                                        }
+                                    }
+                                    Some(child_ref) => {
+                                        if let Ok(Some(status)) = child_ref.try_wait() {
+                                            let msg = format!("Portal crashed unexpectedly: {status}");
+                                            log_line(&supervisor_data_dir, "ERROR", &msg);
+                                            *guard_child = None;
+                                            remove_sidecar_owner_lock(&supervisor_data_dir);
+                                            last_error = msg;
+                                            last_healthy_since = None;
+                                            needs_recovery = true;
+                                        } else if consecutive_failures > 0
+                                            && last_healthy_since
+                                                .map(|t| t.elapsed() >= Duration::from_secs(15))
+                                                .unwrap_or(false)
+                                        {
+                                            // Healthy restart has stayed alive long enough; reset failure streak.
+                                            consecutive_failures = 0;
+                                            recovery_page_shown = false;
+                                            last_error.clear();
+                                            update_lifecycle(
+                                                &supervisor_lifecycle,
+                                                &supervisor_data_dir,
+                                                "ready",
+                                                attempt,
+                                                0,
+                                                active_port(),
+                                                "",
+                                            );
+                                        }
                                     }
                                 }
                             }
                         }
-                        if !crashed {
+                        if !needs_recovery {
                             continue;
                         }
+
                         let now = Instant::now();
                         recent_crashes.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
                         recent_crashes.push(now);
-                        if recent_crashes.len() > MAX_CRASH_RESTARTS {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        attempt = attempt.saturating_add(1);
+
+                        let (phase, backoff_secs) = if recent_crashes.len() > MAX_CRASH_RESTARTS {
                             log_line(
                                 &supervisor_data_dir,
-                                "ERROR",
-                                "Too many crashes within 60s; stopping auto-recovery.",
+                                "WARN",
+                                &format!(
+                                    "Detected {} crashes within 60s; entering degraded mode with {}s cooldown backoff.",
+                                    recent_crashes.len(),
+                                    DEGRADED_COOLDOWN_SECS
+                                ),
                             );
+                            ("degraded", DEGRADED_COOLDOWN_SECS)
+                        } else {
+                            let idx = (consecutive_failures.saturating_sub(1) as usize)
+                                .min(BACKOFF_SECS.len() - 1);
+                            ("retrying", BACKOFF_SECS[idx])
+                        };
+
+                        update_lifecycle(
+                            &supervisor_lifecycle,
+                            &supervisor_data_dir,
+                            phase,
+                            attempt,
+                            consecutive_failures,
+                            active_port(),
+                            &last_error,
+                        );
+
+                        if consecutive_failures >= 2 {
+                            let diag_path = write_recovery_diagnostic_html(
+                                &supervisor_data_dir,
+                                "本地服务正在自动恢复",
+                                &last_error,
+                                active_port(),
+                                &supervisor_secret,
+                                phase,
+                                attempt,
+                            );
+                            if !recovery_page_shown {
+                                recovery_page_shown = true;
+                                let file_url = format!("file://{}", diag_path.display());
+                                let nav_handle = handle.clone();
+                                let _ = handle.run_on_main_thread(move || {
+                                    if let Some(win) = nav_handle.get_webview_window("main") {
+                                        if let Ok(parsed) = file_url.parse() {
+                                            let _ = win.navigate(parsed);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+
+                        // Interruptible backoff sleep so shutdown or explicit restart wakes promptly
+                        let sleep_deadline = Instant::now() + Duration::from_secs(backoff_secs);
+                        while Instant::now() < sleep_deadline {
+                            if supervisor_shutdown.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if restart_rx.try_recv().is_ok() {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                        if supervisor_shutdown.load(Ordering::SeqCst) {
                             break;
                         }
-                    } else if let Some(portal) = handle.try_state::<Portal>() {
-                        if let Ok(mut guard_child) = portal.0.lock() {
-                            if let Some(mut old_child) = guard_child.take() {
-                                let _ = old_child.kill();
-                                let _ = old_child.wait();
+                    } else {
+                        attempt = attempt.saturating_add(1);
+                        update_lifecycle(
+                            &supervisor_lifecycle,
+                            &supervisor_data_dir,
+                            "starting",
+                            attempt,
+                            consecutive_failures,
+                            active_port(),
+                            "",
+                        );
+                        if let Some(portal) = handle.try_state::<Portal>() {
+                            if let Ok(mut guard_child) = portal.0.lock() {
+                                if let Some(mut old_child) = guard_child.take() {
+                                    let _ = old_child.kill();
+                                    let _ = old_child.wait();
+                                }
+                            }
+                        }
+                        remove_sidecar_owner_lock(&supervisor_data_dir);
+                    }
+
+                    wait_port_free(&supervisor_address);
+                    if TcpListener::bind(&supervisor_address).is_err() {
+                        log_line(
+                            &supervisor_data_dir,
+                            "WARN",
+                            &format!(
+                                "Port {} is still occupied during recovery; selecting an available fallback port.",
+                                active_port()
+                            ),
+                        );
+                        if let Some(new_port) = pick_available_port(
+                            &supervisor_data_dir,
+                            preferred_port,
+                            fallback_end,
+                            app_name,
+                        ) {
+                            ACTIVE_PORT.store(new_port, Ordering::SeqCst);
+                            supervisor_address = format!("127.0.0.1:{new_port}");
+                            let _ = fs::write(
+                                supervisor_data_dir.join("runtime-port.json"),
+                                format!("{{\"port\":{new_port},\"pid\":{}}}\n", std::process::id()),
+                            );
+                            if consecutive_failures >= 2 {
+                                let diag_path = write_recovery_diagnostic_html(
+                                    &supervisor_data_dir,
+                                    "本地服务正在自动恢复",
+                                    &last_error,
+                                    new_port,
+                                    &supervisor_secret,
+                                    if recent_crashes.len() > MAX_CRASH_RESTARTS { "degraded" } else { "retrying" },
+                                    attempt,
+                                );
+                                let file_url = format!("file://{}", diag_path.display());
+                                let nav_handle = handle.clone();
+                                let _ = handle.run_on_main_thread(move || {
+                                    if let Some(win) = nav_handle.get_webview_window("main") {
+                                        if let Ok(parsed) = file_url.parse() {
+                                            let _ = win.navigate(parsed);
+                                        }
+                                    }
+                                });
                             }
                         }
                     }
 
-                    wait_port_free(&supervisor_address);
                     match start_portal_with_fallback(
                         &runtime,
                         &guard,
@@ -1809,20 +2557,66 @@ fn main() {
                                     *guard_child = Some(new_child);
                                 }
                             }
+                            last_healthy_since = Some(Instant::now());
+                            recovery_page_shown = false;
+                            last_error.clear();
+                            update_lifecycle(
+                                &supervisor_lifecycle,
+                                &supervisor_data_dir,
+                                "ready",
+                                attempt,
+                                consecutive_failures,
+                                active_port(),
+                                "",
+                            );
                             for (_label, window) in handle.webview_windows() {
                                 let sec = supervisor_secret.clone();
                                 let addr = supervisor_address.clone();
                                 let _ = window.eval(&format!(
-                                    "window.location.replace('http://{addr}/__desktop_bootstrap?token={sec}&next=' + encodeURIComponent(window.location.pathname + window.location.search))"
+                                    "(function(){{var next=(window.location.protocol==='file:')?'/dashboard':(window.location.pathname+window.location.search);window.location.replace('http://{addr}/__desktop_bootstrap?token={sec}&next='+encodeURIComponent(next));}})();"
                                 ));
                             }
                         }
                         Err(err) => {
-                            log_line(
+                            last_error = format!("Portal restart/recovery failed: {err}");
+                            log_line(&supervisor_data_dir, "ERROR", &last_error);
+                            let fail_phase = if recent_crashes.len() > MAX_CRASH_RESTARTS {
+                                "degraded"
+                            } else {
+                                "retrying"
+                            };
+                            update_lifecycle(
+                                &supervisor_lifecycle,
                                 &supervisor_data_dir,
-                                "ERROR",
-                                &format!("Portal restart/recovery failed: {err}"),
+                                fail_phase,
+                                attempt,
+                                consecutive_failures,
+                                active_port(),
+                                &last_error,
                             );
+                            if consecutive_failures >= 2 {
+                                let diag_path = write_recovery_diagnostic_html(
+                                    &supervisor_data_dir,
+                                    "本地服务恢复受阻，持续重试中",
+                                    &last_error,
+                                    active_port(),
+                                    &supervisor_secret,
+                                    fail_phase,
+                                    attempt,
+                                );
+                                if !recovery_page_shown {
+                                    recovery_page_shown = true;
+                                    let file_url = format!("file://{}", diag_path.display());
+                                    let nav_handle = handle.clone();
+                                    let _ = handle.run_on_main_thread(move || {
+                                        if let Some(win) = nav_handle.get_webview_window("main") {
+                                            if let Ok(parsed) = file_url.parse() {
+                                                let _ = win.navigate(parsed);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -1852,7 +2646,8 @@ fn main() {
             tauri::RunEvent::Reopen { .. } => {
                 // Always restore/recreate the main window on macOS Dock click, even if the floating island is visible
                 if let Some(cfg) = handle.try_state::<DesktopBootstrapState>() {
-                    show_or_recreate_main_window(handle, &cfg.address, &cfg.secret, &cfg.data_dir, None);
+                    let current_addr = cfg.current_address();
+                    show_or_recreate_main_window(handle, &current_addr, &cfg.secret, &cfg.data_dir, None);
                 } else if let Some(win) = handle.get_webview_window("main") {
                     let _ = win.unminimize();
                     let _ = win.show();
@@ -1871,6 +2666,10 @@ fn main() {
                             let _ = child.wait();
                         }
                     }
+                    remove_sidecar_owner_lock(&portal.1);
+                }
+                if let Some(cfg) = handle.try_state::<DesktopBootstrapState>() {
+                    remove_sidecar_owner_lock(&cfg.data_dir);
                 }
             }
             _ => {}

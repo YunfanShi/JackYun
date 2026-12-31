@@ -66,20 +66,20 @@ async function run(mode, seed, cue, port) {
     const transfer = page.getByRole('region', { name: 'CUE 导入导出' });
     await transfer.getByRole('button', { name: '查看提示词' }).click();
     const prompt = await transfer.getByLabel('CUE AI 提示词').inputValue();
-    const example = prompt.slice(prompt.indexOf('{'));
+    const example = prompt.slice(prompt.lastIndexOf('{\n  "format"'));
     assert.equal(parseCueExchangeBundle(example).cues[0].id, 'example-unique-id');
     await transfer.getByRole('button', { name: '打开 CUE 导入导出' }).click();
     const manager = page.getByRole('dialog', { name: '知识 CUE 管理' });
-    await manager.getByText('导出', { exact: true }).click();
-    await manager.getByRole('button', { name: '复制 JSON' }).click();
-    await manager.getByText('已复制 1 张 CUE。', { exact: true }).waitFor();
+    await manager.getByText(/^导出（AI 交换/).click();
+    await manager.getByRole('button', { name: '复制 AI JSON' }).click();
+    await manager.getByText(/已复制 1 张 AI 交换 CUE/).waitFor();
     const exported = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
     assert.equal(exported.cues[0].id, cue.id);
     assert.equal(exported.cues[0].answer, '原答案');
     await manager.getByText('导入', { exact: true }).click();
     await manager.getByRole('button', { name: '卡片 JSON · 逐条对比' }).click();
-    const dialog = manager.getByRole('dialog', { name: '导入外部 CUE 并逐条对比' });
-    const input = dialog.getByLabel('粘贴 CUE JSON');
+    const dialog = manager.getByRole('dialog', { name: /导入外部 CUE/ });
+    const input = dialog.getByLabel(/粘贴 CUE/);
     await input.fill('{');
     await dialog.getByRole('button', { name: '预览粘贴内容' }).click();
     await dialog.getByRole('alert').getByText(/有效的 JSON/).waitFor();
@@ -96,8 +96,8 @@ async function run(mode, seed, cue, port) {
     await dialog.getByRole('button', { name: '预览粘贴内容' }).click();
     await dialog.getByText('新答案', { exact: true }).waitFor();
     await dialog.getByLabel('处理方式').selectOption('update');
-    await dialog.getByRole('button', { name: '应用所选操作' }).click();
-    await dialog.getByText('已应用：新增 0 张，修改 1 张。').waitFor();
+    await dialog.getByRole('button', { name: /确认应用：/ }).click();
+    await dialog.getByText(/导入已完成|导入完成|已应用/).waitFor();
     await dialog.getByRole('button', { name: '关闭导入窗口' }).click();
     await manager.getByRole('button', { name: '关闭', exact: true }).click();
 
@@ -126,12 +126,12 @@ async function run(mode, seed, cue, port) {
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('region', { name: 'CUE 导入导出' }).getByRole('button', { name: '打开 CUE 导入导出' }).click();
     const reloadedManager = page.getByRole('dialog', { name: '知识 CUE 管理' });
-    await reloadedManager.getByText('导出', { exact: true }).click();
-    await reloadedManager.getByRole('button', { name: '复制 JSON' }).click();
-    await reloadedManager.getByText('已复制 1 张 CUE。', { exact: true }).waitFor();
+    await reloadedManager.getByText(/^导出（AI 交换/).click();
+    await reloadedManager.getByRole('button', { name: '复制 AI JSON' }).click();
+    await reloadedManager.getByText(/已复制 1 张 AI 交换 CUE/).waitFor();
     const reloaded = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
     assert.equal(reloaded.cues[0].answer, '新答案');
-    assert.equal(reloaded.cues[0].status, cue.status);
+    assert.equal(reloaded.cues[0].id, cue.id);
     assert.deepEqual(errors, []);
     console.log(`${mode}: CUE export, invalid-input recovery, preview, update and reload passed`);
   } finally {

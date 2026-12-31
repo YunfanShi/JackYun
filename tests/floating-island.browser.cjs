@@ -9,10 +9,10 @@ const { chromium } = require('../website/jackyun-portal/node_modules/playwright'
 const dataDir = mkdtempSync(join(tmpdir(), 'jackyun-island-ui-'));
 const portal = join(__dirname, '../src-tauri/resources/portal');
 const secret = randomBytes(32).toString('hex');
-const base = 'http://127.0.0.1:45827';
+const base = 'http://127.0.0.1:45841';
 const server = spawn(join(portal, '../runtime/node'), ['--require', './desktop-guard.cjs', './server.js'], {
   cwd: portal,
-  env: { ...process.env, HOSTNAME: '127.0.0.1', PORT: '45827', NODE_ENV: 'production', JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dataDir },
+  env: { ...process.env, HOSTNAME: '127.0.0.1', PORT: '45841', NODE_ENV: 'production', JACKYUN_DESKTOP_SECRET: secret, JACKYUN_DESKTOP_DATA_DIR: dataDir },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 
@@ -86,9 +86,11 @@ async function main() {
     const liveTask = island.getByRole('button', { name: '任务计时 · 复习物理', exact: true });
     await liveTask.waitFor();
     await timetableBtn.getByText('物理').waitFor();
-    assert.ok(commands.some(command => command.action === 'resize' && command.width >= 480 && command.height >= 44));
+    await island.waitForTimeout(250);
+    assert.ok(commands.some(command => command.action === 'resize' && command.width >= 440 && command.height >= 44));
 
     await liveTask.click();
+    await island.getByRole('button', { name: '前往工作台', exact: true }).click();
     await island.waitForLoadState('networkidle');
     assert.ok(commands.some(command => command.action === 'focus-main' && command.path === '/study/tasks'));
 
@@ -119,7 +121,8 @@ async function main() {
     // Expanding timetable shows today's full schedule with zero clutter buttons
     await timetableBtn.click();
     await island.getByText('物理 · Lab', { exact: true }).waitFor();
-    assert.ok(commands.some(command => command.action === 'resize' && command.width === 440 && command.height === 400));
+    await island.waitForTimeout(300);
+    assert.ok(commands.some(command => command.action === 'resize' && command.width === 492 && command.height === 400));
     assert.equal(await island.getByRole('button', { name: '快捷工具' }).count(), 0);
 
     console.log('Dynamic Island E2E passed: idle timetable pill, dual split-view (timer + mini timetable), Whisper/AI on-demand takeover, and expanded schedule.');

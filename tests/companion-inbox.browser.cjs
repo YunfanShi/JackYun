@@ -58,9 +58,9 @@ async function start() {
     await page.getByRole('img', { name: '剪藏图片' }).waitFor();
     assert.equal(await page.getByRole('link', { name: clip.url }).getAttribute('href'), clip.url);
     await page.getByRole('button', { name: '创建任务', exact: true }).click();
-    await page.getByText('任务已保存到任务安排的收件箱').waitFor();
+    await page.getByText(/任务已保存到任务安排的?收件箱/).waitFor();
     const terminated = new Promise(resolve => server.once('exit', resolve));
-    server.kill(); await terminated;
+    server.kill('SIGKILL'); await terminated;
     server = await start();
     await page.reload();
     await page.getByRole('button', { name: /网页题目 A/ }).waitFor();

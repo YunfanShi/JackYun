@@ -17,7 +17,10 @@ const server = spawn(root+'/src-tauri/resources/runtime/node', ['--require',root
   await page.goto('http://127.0.0.1:45825/__desktop_bootstrap?token='+secret,{waitUntil:'domcontentloaded'});
   let modelAvailable = false;
   let gradingFailure = null;
-  await page.route('**/__desktop/v1/local-ai/discover', route => route.fulfill({
+  await page.route('**/__desktop/v1/local-ai/wake', route => route.fulfill({
+    json: { result: { ok: true, started: true } },
+  }));
+  await page.route('**/__desktop/v1/local-ai/discover*', route => route.fulfill({
     json: { result: { servers: modelAvailable ? [
       { online: true, port: 1234, protocol: 'openai', name: 'LM Studio', models: ['test-model'], modelDetails: [{ id: 'test-model', state: 'loaded' }] },
     ] : [] } },
@@ -46,26 +49,30 @@ const server = spawn(root+'/src-tauri/resources/runtime/node', ['--require',root
   seed.cues=[{id:'test-cue-1',subjectId:'math',subjectName:'数学',unit:'函数',subsection:'',type:'definition',prompt:'测试图片的函数定义',answer:'每个输入对应唯一输出',markingPoints:[],intervalDays:0,easeFactor:2.5,streak:0,createdAt:now,updatedAt:now,status:'unclear'}];
   await page.evaluate(async seed=>{const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('jackyun-sync-v2:guest',4);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});await new Promise((resolve,reject)=>{const tx=db.transaction('documents','readwrite');tx.objectStore('documents').put({key:'jackyun_schedule_control_v1',value:JSON.stringify(seed),updatedAt:Date.now()});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});db.close()},seed);
   await page.goto('http://127.0.0.1:45825/schedule?view=cue&subject=math&filter=due',{waitUntil:'domcontentloaded'});
+  await page.getByText('AI 快问').waitFor({timeout:10000});
   await page.getByRole('button',{name:/开始学习（已选/}).click({timeout:15000});
   await page.getByRole('button',{name:'用悬浮 AI 讲解当前 CUE'}).click();
   const widget=page.locator('[data-desktop-ai-widget]').last();
-  await widget.getByPlaceholder(/提问或/).fill('请解释这道题');
-  if (!(await widget.getByPlaceholder(/提问或/).evaluate(el => document.activeElement === el))) throw Error('AI input is not interactive');
+  await widget.getByPlaceholder(/输入问题或|提问或/).fill('请解释这道题');
+  if (!(await widget.getByPlaceholder(/输入问题或|提问或/).evaluate(el => document.activeElement === el))) throw Error('AI input is not interactive');
   const rescanModels = widget.getByRole('button', { name: /重新扫描模型|重扫/ });
-  await widget.getByRole('option', { name: '无可用模型' }).waitFor({ state: 'attached' });
   await page.waitForFunction(() => {
     const widget = document.querySelector('[data-desktop-ai-widget]');
     return widget && !widget.querySelector('progress');
   });
+  assert.equal(await widget.getByRole('option', { name: /test-model/ }).count(), 0);
   modelAvailable = true;
   await rescanModels.click();
   await widget.getByRole('option', { name: /test-model/ }).waitFor({ state: 'attached' });
+  await widget.getByLabel(/选择本地或云端模型|Select AI model/).selectOption({ label: /test-model/ }).catch(async () => {
+    const val = await widget.getByRole('option', { name: /test-model/ }).first().getAttribute('value');
+    if (val) await widget.getByLabel(/选择本地或云端模型|Select AI model/).selectOption(val);
+  });
   await widget.getByRole('button', { name: '发送', exact: true }).click();
   await widget.getByText('当前题的关键是每个输入对应唯一输出。', { exact: true }).waitFor();
   assert.match(contextSent, /测试图片的函数定义/, 'the Agent turn receives the current CUE prompt');
   await widget.getByRole('button',{name:'收起 AI 悬浮窗'}).click();
   modelAvailable = false;
-  await page.locator('summary[aria-label="更多学习操作"]').click();
   await page.getByRole('button',{name:'打开 CUE 答题卡'}).click();
   const card=page.getByRole('complementary',{name:'CUE 答题卡'});
   await card.getByLabel('CUE 我的作答').fill('每个输入对应唯一输出');

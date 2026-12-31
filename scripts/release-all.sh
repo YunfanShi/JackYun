@@ -3,11 +3,12 @@ set -euo pipefail
 
 # JackYun 一键全平台发布与本机 MacBook 更新脚本
 # 用法：
-#   bash scripts/release-all.sh                # 校验单测 + 打包插件 + 推送双仓与 tag（触发 GitHub Actions & Vercel）
-#   bash scripts/release-all.sh --install-mac  # 推送后同步在本机构建 DMG 并自动安装更新 /Applications/JackYun Desktop.app
+#   bash scripts/release-all.sh                # 运行完整 release:gate + 打包插件 + 推送双仓与不可变 tag
+#   bash scripts/release-all.sh --install-mac  # 推送后同步在本机构建 Portal + Stable .app + DMG 并安装到 /Applications
 #   bash scripts/release-all.sh --dry-run      # 仅预览执行步骤，不推送也不修改应用
-#   bash scripts/release-all.sh --skip-tests   # 跳过单元测试（紧急发布用）
+#   bash scripts/release-all.sh --skip-tests   # 跳过质量门禁（仅限紧急调试）
 #   bash scripts/release-all.sh --skip-push    # 仅打包测试（搭配 --install-mac 可纯本地更新 MacBook）
+#   bash scripts/release-all.sh --force-tag    # 仅允许在非 stable (beta/dev) 标签上覆盖已存在标签
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH"
 
@@ -19,6 +20,7 @@ DRY_RUN=0
 SKIP_TESTS=0
 SKIP_PUSH=0
 INSTALL_MAC=0
+FORCE_TAG=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -26,8 +28,9 @@ for arg in "$@"; do
     --skip-tests) SKIP_TESTS=1 ;;
     --skip-push) SKIP_PUSH=1 ;;
     --install-mac) INSTALL_MAC=1 ;;
+    --force-tag) FORCE_TAG=1 ;;
     -h|--help)
-      sed -n '3,10p' "$0"
+      sed -n '3,11p' "$0"
       exit 0
       ;;
     *)
@@ -49,18 +52,47 @@ run_step() {
 
 VERSION="$(node -p "require('$DESKTOP_DIR/package.json').version")"
 TAG="v${VERSION}"
+CHANNEL="stable"
+if [[ "$TAG" == *-dev* || "$TAG" == *-nightly* ]]; then
+  CHANNEL="dev"
+elif [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+  CHANNEL="beta"
+fi
 
 echo "============================================================"
-echo "  JackYun 全平台一键发布器 · ${TAG}"
+echo "  JackYun 全平台一键发布器 · ${TAG} (${CHANNEL})"
 echo "  Desktop 仓库: ${DESKTOP_DIR}"
 echo "  Web 仓库:     ${WEB_DIR}"
 echo "============================================================"
 
 cd "$DESKTOP_DIR"
 
+# Immutable tag protection: refuse to overwrite existing local or remote tags
+LOCAL_TAG_EXISTS=0
+REMOTE_TAG_EXISTS=0
+if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+  LOCAL_TAG_EXISTS=1
+fi
+if [[ "$SKIP_PUSH" -eq 0 ]]; then
+  if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+    REMOTE_TAG_EXISTS=1
+  fi
+fi
+
+if [[ "$LOCAL_TAG_EXISTS" -eq 1 || "$REMOTE_TAG_EXISTS" -eq 1 ]]; then
+  if [[ "$CHANNEL" == "stable" ]]; then
+    echo "✗ 拒绝覆盖已存在的 Stable 标签 ${TAG}（local=${LOCAL_TAG_EXISTS}, origin=${REMOTE_TAG_EXISTS}）。Stable 标签必须不可变，请升级版本号后再发布。" >&2
+    exit 1
+  fi
+  if [[ "$FORCE_TAG" -eq 0 ]]; then
+    echo "✗ 标签 ${TAG} 已存在（local=${LOCAL_TAG_EXISTS}, origin=${REMOTE_TAG_EXISTS}）。如需在非 Stable 轨道覆盖，请显式传入 --force-tag。" >&2
+    exit 1
+  fi
+fi
+
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
-  run_step "运行核心单元测试（插件注册表 / Web 版 / 跨设备互通）" \
-    node --test tests/plugin-registry.test.mjs tests/web-edition.test.mjs tests/plugin-platform.test.mjs
+  run_step "运行完整发布质量门禁 (npm run release:gate -- --track=${CHANNEL})" \
+    npm run release:gate -- --track="$CHANNEL"
 fi
 
 run_step "重新打包 12 款官方插件与 plugins/registry.json" npm run pack:plugins
@@ -73,11 +105,20 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   fi
 fi
 
-run_step "更新本地发布标签 ${TAG}" git tag -f "$TAG"
+if [[ "$FORCE_TAG" -eq 1 && "$CHANNEL" != "stable" ]]; then
+  run_step "强制更新非 Stable 发布标签 ${TAG}" git tag -f -a "$TAG" -m "JackYun Desktop ${TAG} (${CHANNEL})"
+else
+  run_step "创建不可变发布标签 ${TAG}" git tag -a "$TAG" -m "JackYun Desktop ${TAG} (${CHANNEL})"
+fi
 
 if [[ "$SKIP_PUSH" -eq 0 ]]; then
-  run_step "推送 JackYun 主仓 main 与标签 ${TAG}（触发 macOS / Android / Web 三端 Release）" \
-    bash -c "git push origin main && git push -f origin '${TAG}'"
+  if [[ "$FORCE_TAG" -eq 1 && "$CHANNEL" != "stable" ]]; then
+    run_step "推送 JackYun 主仓 main 与非 Stable 标签 ${TAG}（--force-tag）" \
+      bash -c "git push origin main && git push -f origin '${TAG}'"
+  else
+    run_step "推送 JackYun 主仓 main 与不可变标签 ${TAG}（触发 macOS / Android / Web 三端 Release）" \
+      bash -c "git push origin main && git push origin '${TAG}'"
+  fi
 
   if [[ -e "$WEB_DIR/.git" ]]; then
     run_step "推送官网仓 main（触发 Vercel 自动部署 Portal /products / Companion）" \
@@ -90,9 +131,10 @@ fi
 if [[ "$INSTALL_MAC" -eq 1 ]]; then
   echo ""
   echo "▸ 开始为当前 MacBook 本机构建并安装 JackYun Desktop ${TAG}..."
-  run_step "准备内嵌 Portal" npm run prepare:portal
-  run_step "编译 Tauri 原生应用" npm run build
-  run_step "打包 macOS DMG" npm run pack:dmg
+  run_step "编译最新 Portal 产物 (build:portal)" npm run build:portal
+  run_step "准备内嵌 Portal (prepare:portal)" npm run prepare:portal
+  run_step "编译 Tauri Stable 原生应用 (build:stable)" npm run build:stable
+  run_step "打包 macOS DMG (pack:dmg)" npm run pack:dmg
 
   if [[ "$DRY_RUN" -eq 0 ]]; then
     DMG_PATH="$(ls -t "$DESKTOP_DIR"/dist/*.dmg "$DESKTOP_DIR"/src-tauri/target/release/bundle/dmg/*.dmg 2>/dev/null | head -n 1 || true)"

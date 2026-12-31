@@ -31,13 +31,15 @@ const server = spawn(join(root, 'src-tauri/resources/runtime/node'), ['--require
       document.cookie = 'jackyun_language=en; path=/';
       window.dispatchEvent(new CustomEvent('jackyun-language-change', { detail: { language: 'en' } }));
     });
-    await page.getByRole('heading', { name: /Every update/ }).waitFor({ timeout: 30000 });
-    const title = page.getByRole('heading', { name: /Every update/ });
-    const surface = title.locator('xpath=ancestor::div[contains(@class,"min-h-full")]').first();
+    await page.getByRole('button', { name: "What's New" }).waitFor({ timeout: 30000 });
+    await page.locator('h1').first().waitFor({ timeout: 10000 });
     const values = [];
     for (const theme of ['light', 'gray', 'dark']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      const result = await surface.evaluate(el => ({ background: getComputedStyle(el).backgroundColor, foreground: getComputedStyle(el).color }));
+      const result = await page.evaluate(() => ({
+        background: getComputedStyle(document.body).backgroundColor,
+        foreground: getComputedStyle(document.body).color,
+      }));
       const expected = await page.evaluate(() => {
         const probe = document.createElement('div');
         probe.style.backgroundColor = 'var(--background)';

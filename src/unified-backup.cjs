@@ -14,38 +14,120 @@ const EXTRA_SQLITE_STORES = [
   'epq-research.sqlite',
 ];
 
+function snapshotSqliteConsistent(srcPath, filename = 'database.sqlite') {
+  const safeFile = String(filename || 'database.sqlite').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const tmpPath = join(
+    os.tmpdir(),
+    `jy-bak-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeFile}`,
+  );
+  const escaped = tmpPath.replace(/'/g, "''");
+
+  const runVacuum = (readOnly) => {
+    let db = null;
+    try {
+      db = readOnly ? new DatabaseSync(srcPath, { readOnly: true }) : new DatabaseSync(srcPath);
+      if (!readOnly) {
+        db.exec('PRAGMA busy_timeout = 3000;');
+      }
+      db.exec(`VACUUM INTO '${escaped}'`);
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  };
+
+  try {
+    try {
+      runVacuum(true);
+    } catch {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      runVacuum(false);
+    }
+
+    const buf = fs.readFileSync(tmpPath);
+    if (buf.length < 16 || buf.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
+      throw new Error('快照文件头不是有效的 SQLite format 3');
+    }
+
+    let verifyDb = null;
+    try {
+      verifyDb = new DatabaseSync(tmpPath, { readOnly: true });
+      const row = verifyDb.prepare('PRAGMA quick_check').get();
+      const checkVal = row ? Object.values(row)[0] : null;
+      if (checkVal !== 'ok') {
+        throw new Error(`PRAGMA quick_check 返回异常: ${String(checkVal)}`);
+      }
+    } finally {
+      try { verifyDb?.close(); } catch {}
+    }
+
+    return buf;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`SQLite 一致性快照失败 (${filename}): ${msg}`);
+  } finally {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    try { fs.unlinkSync(`${tmpPath}-wal`); } catch {}
+    try { fs.unlinkSync(`${tmpPath}-shm`); } catch {}
+  }
+}
+
 function collectExtraSqliteDbs(dataDir) {
   const out = {};
   for (const filename of EXTRA_SQLITE_STORES) {
     const srcPath = join(dataDir, filename);
     if (!fs.existsSync(srcPath)) continue;
-    const tmpPath = join(os.tmpdir(), `jy-bak-${process.pid}-${Date.now()}-${filename}`);
-    let db = null;
-    try {
-      db = new DatabaseSync(srcPath, { readOnly: true });
-      const escaped = tmpPath.replace(/'/g, "''");
-      db.exec(`VACUUM INTO '${escaped}'`);
-      out[filename] = fs.readFileSync(tmpPath).toString('base64');
-    } catch {
-      try { out[filename] = fs.readFileSync(srcPath).toString('base64'); } catch {}
-    } finally {
-      try { db?.close(); } catch {}
-      try { fs.unlinkSync(tmpPath); } catch {}
-    }
+    const buf = snapshotSqliteConsistent(srcPath, filename);
+    out[filename] = buf.toString('base64');
   }
   return out;
 }
 
-function restoreExtraSqliteDbs(dataDir, extraMap) {
-  if (!extraMap || typeof extraMap !== 'object') return 0;
+function stageAndValidateExtraSqliteDbs(extraMap) {
+  const staged = new Map();
+  if (!extraMap || typeof extraMap !== 'object') return staged;
+  const stageDir = fs.mkdtempSync(join(os.tmpdir(), 'jy-restore-stage-'));
+  try {
+    for (const filename of EXTRA_SQLITE_STORES) {
+      if (!Object.hasOwn(extraMap, filename)) continue;
+      const b64 = extraMap[filename];
+      if (b64 === null || b64 === undefined || (typeof b64 === 'string' && !b64.trim())) continue;
+      if (typeof b64 !== 'string') {
+        throw new Error(`备份中的 SQLite 文件 (${filename}) 格式无效，已中止导入`);
+      }
+      const buf = Buffer.from(b64, 'base64');
+      if (buf.length < 16 || buf.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
+        throw new Error(`备份中的 SQLite 文件 (${filename}) 头校验失败，已中止导入`);
+      }
+      const stagedPath = join(stageDir, filename);
+      fs.writeFileSync(stagedPath, buf, { mode: 0o600 });
+      let verifyDb = null;
+      try {
+        verifyDb = new DatabaseSync(stagedPath, { readOnly: true });
+        const row = verifyDb.prepare('PRAGMA quick_check').get();
+        const checkVal = row ? Object.values(row)[0] : null;
+        if (checkVal !== 'ok') {
+          throw new Error(`PRAGMA quick_check 返回异常: ${String(checkVal)}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`备份中的 SQLite 文件 (${filename}) 完整性校验失败：${msg}，已中止导入`);
+      } finally {
+        try { verifyDb?.close(); } catch {}
+      }
+      staged.set(filename, buf);
+    }
+  } finally {
+    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+  }
+  return staged;
+}
+
+function restoreExtraSqliteBuffers(dataDir, bufferMap) {
+  if (!bufferMap || bufferMap.size === 0) return 0;
   let restored = 0;
-  for (const filename of EXTRA_SQLITE_STORES) {
-    const b64 = extraMap[filename];
-    if (typeof b64 !== 'string' || !b64.trim()) continue;
-    const buf = Buffer.from(b64, 'base64');
-    if (buf.length < 16 || buf.subarray(0, 15).toString('utf8') !== 'SQLite format 3') continue;
+  ensurePrivateDirSync(dataDir);
+  for (const [filename, buf] of bufferMap.entries()) {
     const dstPath = join(dataDir, filename);
-    ensurePrivateDirSync(dataDir);
     atomicWriteFileSync(dstPath, buf);
     try { fs.unlinkSync(`${dstPath}-wal`); } catch {}
     try { fs.unlinkSync(`${dstPath}-shm`); } catch {}
@@ -119,9 +201,14 @@ function exportUnifiedBackup(dataDir) {
   const aiChatsData = aiChatDb.exportAllJson();
   const offlineStudyData = collectOfflineStudyData(dataDir);
   const extraSqliteDbs = collectExtraSqliteDbs(dataDir);
+  const verifiedAt = new Date().toISOString();
   return {
     format: BACKUP_FORMAT,
-    createdAt: new Date().toISOString(),
+    createdAt: verifiedAt,
+    sqliteSnapshotsVerified: {
+      verifiedAt,
+      stores: Object.keys(extraSqliteDbs),
+    },
     cueImages: cueBackup,
     learningSnapshotRaw: latestSnapshotRaw,
     learningDbRaw,
@@ -309,7 +396,26 @@ function savePreRestoreUnifiedSnapshot(dataDir) {
   return { snapshot, snapshotPath };
 }
 
-function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
+function applyUnifiedImport(dataDir, archiveOrRaw, currentLearningRawOrOptions, maybeOptions) {
+  let archive = archiveOrRaw;
+  if (typeof archiveOrRaw === 'string') {
+    try {
+      archive = JSON.parse(archiveOrRaw);
+    } catch {
+      throw new Error('备份文件 JSON 解析失败');
+    }
+  }
+  let currentLearningRaw = '';
+  let options = {};
+  if (currentLearningRawOrOptions && typeof currentLearningRawOrOptions === 'object') {
+    options = currentLearningRawOrOptions;
+    currentLearningRaw = typeof options.currentLearningRaw === 'string' ? options.currentLearningRaw : '';
+  } else {
+    currentLearningRaw = typeof currentLearningRawOrOptions === 'string' ? currentLearningRawOrOptions : '';
+    options = maybeOptions && typeof maybeOptions === 'object' ? maybeOptions : {};
+  }
+
+  // ==================== STAGE 1: Staging & Validation (zero live writes) ====================
   const normalized = normalizeArchive(archive);
   const cueStore = openCueImages(dataDir);
   const workspaceStore = openWorkspace(dataDir);
@@ -317,10 +423,20 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
 
   const inboxRecords = normalized.companionInbox === undefined ? undefined : validateInbox(normalized.companionInbox);
 
-  // Full upfront pre-check BEFORE mutating any store
   const sqlSource = normalized.learningDbRaw || normalized.learningSnapshotRaw;
   if (sqlSource) {
     learningDb.validateWorkspacePayload(sqlSource);
+  }
+  if (normalized.learningSnapshotRaw) {
+    let snapParsed;
+    try {
+      snapParsed = JSON.parse(normalized.learningSnapshotRaw);
+    } catch {
+      throw new Error('备份中的学习数据快照 JSON 无法解析，已中止导入');
+    }
+    if (!snapParsed || snapParsed.schemaVersion !== 1 || (snapParsed.cues !== undefined && !Array.isArray(snapParsed.cues))) {
+      throw new Error('备份中的学习数据快照结构无效，已中止导入');
+    }
   }
   if (normalized.cueImages) {
     if (!Array.isArray(normalized.cueImages.images)) {
@@ -367,9 +483,61 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
       }
     }
   }
+  const offlineStudyPayload =
+    normalized.offlineStudyData ||
+    (archive.offlineStudyData && typeof archive.offlineStudyData === 'object' ? archive.offlineStudyData : null);
+  const stagedExtraSqlite = stageAndValidateExtraSqliteDbs(normalized.extraSqliteDbs);
 
-  // Create full pre-restore unified safety snapshot across all stores BEFORE writing
+  // ==================== STAGE 2: Reversible Checkpoints for ALL 9 Domains ====================
   const { snapshot: preRestoreSnapshot, snapshotPath: preRestoreSnapshotPath } = savePreRestoreUnifiedSnapshot(dataDir);
+
+  const preCueBackup = cueStore.backup();
+  const preCueIds = new Set(preCueBackup.images.map((item) => item.id));
+
+  const preSnapshotIds = new Set(workspaceStore.list().map((s) => s.id));
+  const preLearningDbRaw = learningDb.exportWorkspaceJson();
+
+  const focusDb = openFocusDb(dataDir);
+  const preFocus = {
+    timetable: focusDb.listTimetable(),
+    rules: focusDb.listRules(),
+    settings: focusDb.getSettings(),
+  };
+  const preFocusRuleIds = new Set(preFocus.rules.map((r) => r.id));
+
+  const aiDb = openAiChatDb(dataDir);
+  const preAiChats = aiDb.exportAllJson();
+  const preAiConvIds = new Set((preAiChats.conversations || []).map((c) => c.id));
+
+  const preModuleData = collectModuleData(dataDir);
+  const moduleRoot = join(dataDir, 'module-data');
+  const preModuleDirs = new Set();
+  if (fs.existsSync(moduleRoot)) {
+    for (const entry of fs.readdirSync(moduleRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) preModuleDirs.add(entry.name);
+    }
+  }
+
+  const preInbox = exportInbox(dataDir);
+
+  const offlineDir = join(dataDir, 'offline-study');
+  const preOfflineFiles = new Map();
+  if (fs.existsSync(offlineDir)) {
+    for (const entry of fs.readdirSync(offlineDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^[a-z0-9-]+\.json$/.test(entry.name)) continue;
+      preOfflineFiles.set(entry.name, fs.readFileSync(join(offlineDir, entry.name), 'utf8'));
+    }
+  }
+
+  const preExtraSqlite = new Map();
+  for (const filename of EXTRA_SQLITE_STORES) {
+    const srcPath = join(dataDir, filename);
+    if (fs.existsSync(srcPath)) {
+      preExtraSqlite.set(filename, snapshotSqliteConsistent(srcPath, filename));
+    } else {
+      preExtraSqlite.set(filename, null);
+    }
+  }
 
   let safetySnapshotId = null;
   if (typeof currentLearningRaw === 'string' && currentLearningRaw.trim()) {
@@ -381,7 +549,10 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
     }
   }
 
+  // ==================== STAGE 3: Apply + Fault-Injection + Reverse Rollback ====================
   const completedSteps = [];
+  const writtenOfflineFiles = new Set();
+  const touchedModuleIds = new Set();
   let currentStep = 'init';
   let restoredImages = { added: 0, skipped: 0 };
   let importedSnapshot = null;
@@ -389,29 +560,39 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
   let restoredFocus = null;
   let restoredAiChats = null;
   let restoredModuleKeys = 0;
+  let restoredExtraSqlite = 0;
+
+  const maybeFaultInject = (stepName) => {
+    if (options._faultInjectAtStep === stepName) {
+      throw new Error(`Injected fault at step ${stepName}`);
+    }
+  };
 
   try {
+    currentStep = 'cueImages';
+    maybeFaultInject('cueImages');
     if (normalized.cueImages) {
-      currentStep = 'cueImages';
       restoredImages = cueStore.restore(normalized.cueImages);
       completedSteps.push('cueImages');
     }
 
+    currentStep = 'learningSnapshot';
+    maybeFaultInject('learningSnapshot');
     if (normalized.learningSnapshotRaw) {
-      currentStep = 'learningSnapshot';
       importedSnapshot = workspaceStore.save(normalized.learningSnapshotRaw);
       completedSteps.push('learningSnapshot');
     }
 
+    currentStep = 'learningDb';
+    maybeFaultInject('learningDb');
     if (sqlSource) {
-      currentStep = 'learningDb';
       restoredLearningDb = learningDb.syncFromWorkspaceJson(sqlSource, { replaceTasks: true });
       completedSteps.push('learningDb');
     }
 
+    currentStep = 'focusData';
+    maybeFaultInject('focusData');
     if (normalized.focusData) {
-      currentStep = 'focusData';
-      const focusDb = openFocusDb(dataDir);
       let timetableCount = 0;
       let rulesCount = 0;
       if (Array.isArray(normalized.focusData.timetable)) {
@@ -430,16 +611,18 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
       completedSteps.push('focusData');
     }
 
+    currentStep = 'aiChats';
+    maybeFaultInject('aiChats');
     if (normalized.aiChatsData && Array.isArray(normalized.aiChatsData.conversations)) {
-      currentStep = 'aiChats';
-      const aiDb = openAiChatDb(dataDir);
       restoredAiChats = aiDb.importAllJson(normalized.aiChatsData, { createBackup: true, backupLabel: 'pre-unified-restore' });
       completedSteps.push('aiChats');
     }
 
+    currentStep = 'moduleData';
+    maybeFaultInject('moduleData');
     if (Object.keys(normalized.moduleData).length > 0) {
-      currentStep = 'moduleData';
       for (const [moduleId, items] of Object.entries(normalized.moduleData)) {
+        touchedModuleIds.add(moduleId);
         const kv = openModuleKv(dataDir, moduleId);
         for (const item of items) {
           kv.set(item.key, item.value);
@@ -448,62 +631,153 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
       }
       completedSteps.push('moduleData');
     }
+
+    currentStep = 'companionInbox';
+    maybeFaultInject('companionInbox');
     if (inboxRecords !== undefined) {
-      currentStep = 'companionInbox';
       replaceInbox(dataDir, inboxRecords);
       completedSteps.push('companionInbox');
     }
-    const offlineStudyPayload = normalized.offlineStudyData || (archive.offlineStudyData && typeof archive.offlineStudyData === 'object' ? archive.offlineStudyData : null);
+
+    currentStep = 'offlineStudyData';
+    maybeFaultInject('offlineStudyData');
     if (offlineStudyPayload) {
-      const dir = join(dataDir, 'offline-study');
-      ensurePrivateDirSync(dir);
+      ensurePrivateDirSync(offlineDir);
       for (const [name, payload] of Object.entries(offlineStudyPayload)) {
         if (/^[a-z0-9-]+\.json$/.test(name)) {
-          atomicWriteFileSync(join(dir, name), JSON.stringify(payload, null, 2), { encoding: 'utf8' });
+          writtenOfflineFiles.add(name);
+          atomicWriteFileSync(join(offlineDir, name), JSON.stringify(payload, null, 2), { encoding: 'utf8' });
         }
       }
       completedSteps.push('offlineStudyData');
     }
-    if (normalized.extraSqliteDbs) {
-      currentStep = 'extraSqliteDbs';
-      const restoredExtra = restoreExtraSqliteDbs(dataDir, normalized.extraSqliteDbs);
-      if (restoredExtra > 0) completedSteps.push('extraSqliteDbs');
+
+    currentStep = 'extraSqliteDbs';
+    maybeFaultInject('extraSqliteDbs');
+    if (stagedExtraSqlite.size > 0) {
+      restoredExtraSqlite = restoreExtraSqliteBuffers(dataDir, stagedExtraSqlite);
+      if (restoredExtraSqlite > 0) completedSteps.push('extraSqliteDbs');
     }
   } catch (err) {
     const rollbackNotes = [];
-    if (completedSteps.includes('companionInbox')) {
-      try {
-        replaceInbox(dataDir, preRestoreSnapshot.companionInbox);
-        rollbackNotes.push('companionInbox:已回滚');
-      } catch {
-        rollbackNotes.push('companionInbox:回滚失败');
-      }
-    }
-    if (completedSteps.includes('learningDb') && preRestoreSnapshot.learningDbRaw) {
-      try {
-        learningDb.syncFromWorkspaceJson(preRestoreSnapshot.learningDbRaw, { allowEmpty: true, replaceTasks: true });
-        rollbackNotes.push('learningDb:已回滚');
-      } catch {
-        rollbackNotes.push('learningDb:回滚失败');
-      }
-    }
-    if (completedSteps.includes('focusData') && preRestoreSnapshot.focusData) {
-      try {
-        const focusDb = openFocusDb(dataDir);
-        if (Array.isArray(preRestoreSnapshot.focusData.timetable)) {
-          focusDb.replaceTimetable(preRestoreSnapshot.focusData.timetable);
+    const rollbackHandlers = {
+      extraSqliteDbs() {
+        for (const filename of stagedExtraSqlite.keys()) {
+          const dstPath = join(dataDir, filename);
+          const prevBuf = preExtraSqlite.get(filename);
+          try { fs.unlinkSync(`${dstPath}-wal`); } catch {}
+          try { fs.unlinkSync(`${dstPath}-shm`); } catch {}
+          if (prevBuf) {
+            atomicWriteFileSync(dstPath, prevBuf);
+          } else {
+            try { fs.unlinkSync(dstPath); } catch {}
+          }
         }
-        rollbackNotes.push('focusData:已回滚');
+      },
+      offlineStudyData() {
+        for (const name of writtenOfflineFiles) {
+          const target = join(offlineDir, name);
+          if (preOfflineFiles.has(name)) {
+            atomicWriteFileSync(target, preOfflineFiles.get(name), { encoding: 'utf8' });
+          } else {
+            try { fs.unlinkSync(target); } catch {}
+          }
+        }
+      },
+      companionInbox() {
+        replaceInbox(dataDir, preInbox);
+      },
+      moduleData() {
+        for (const moduleId of touchedModuleIds) {
+          const kv = openModuleKv(dataDir, moduleId);
+          if (!preModuleDirs.has(moduleId)) {
+            for (const item of kv.list()) {
+              kv.remove(item.key);
+            }
+            kv.close();
+            try { fs.rmSync(join(moduleRoot, moduleId), { recursive: true, force: true }); } catch {}
+          } else {
+            const preItems = preModuleData[moduleId] || [];
+            const preMap = new Map(preItems.map((it) => [it.key, it.value]));
+            for (const item of kv.list()) {
+              if (!preMap.has(item.key)) kv.remove(item.key);
+            }
+            for (const [k, v] of preMap.entries()) {
+              kv.set(k, v);
+            }
+          }
+        }
+      },
+      aiChats() {
+        const currentConvs = aiDb.listConversations({ limit: 200, includeMessages: false });
+        for (const conv of currentConvs) {
+          if (!preAiConvIds.has(conv.id)) {
+            aiDb.deleteConversation(conv.id);
+          }
+        }
+        for (const conv of preAiChats.conversations || []) {
+          aiDb.upsertConversation(conv);
+          aiDb.replaceConversationMessages(conv.id, conv.messages || []);
+        }
+      },
+      focusData() {
+        focusDb.replaceTimetable(preFocus.timetable);
+        for (const rule of focusDb.listRules()) {
+          if (!preFocusRuleIds.has(rule.id)) {
+            focusDb.deleteRule(rule.id);
+          }
+        }
+        for (const rule of preFocus.rules) {
+          focusDb.upsertRule(rule);
+        }
+        focusDb.updateSettings(preFocus.settings);
+      },
+      learningDb() {
+        learningDb.syncFromWorkspaceJson(preLearningDbRaw, { allowEmpty: true, replaceTasks: true });
+      },
+      learningSnapshot() {
+        if (importedSnapshot && !importedSnapshot.existing && !preSnapshotIds.has(importedSnapshot.id)) {
+          let wsDb = null;
+          try {
+            wsDb = new DatabaseSync(join(dataDir, 'learning-workspace.sqlite'));
+            wsDb.exec('PRAGMA foreign_keys = ON;');
+            wsDb.prepare('DELETE FROM snapshots WHERE id = ?').run(importedSnapshot.id);
+          } finally {
+            try { wsDb?.close(); } catch {}
+          }
+        }
+      },
+      cueImages() {
+        const currentImages = cueStore.backup().images;
+        for (const img of currentImages) {
+          if (!preCueIds.has(img.id)) {
+            cueStore.remove(img.cueId, img.id);
+          }
+        }
+      },
+    };
+
+    for (const step of [...completedSteps].reverse()) {
+      const handler = rollbackHandlers[step];
+      if (!handler) continue;
+      try {
+        handler();
+        rollbackNotes.push(`${step}:已回滚`);
       } catch {
-        rollbackNotes.push('focusData:回滚失败');
+        rollbackNotes.push(`${step}:回滚失败`);
       }
     }
+
     const baseMsg = err instanceof Error ? err.message : String(err);
     const writtenList = completedSteps.length > 0 ? completedSteps.join(', ') : '无';
     const rbSummary = rollbackNotes.length > 0 ? `；自动回滚结果：${rollbackNotes.join(', ')}` : '';
-    throw new Error(
+    const wrapped = new Error(
       `统一恢复在步骤 [${currentStep}] 失败：${baseMsg}。此前已写入步骤：[${writtenList}]${rbSummary}。完整恢复前快照已保存于：${preRestoreSnapshotPath}`,
     );
+    wrapped.preRestoreSnapshotPath = preRestoreSnapshotPath;
+    wrapped.completedSteps = completedSteps;
+    wrapped.rollbackNotes = rollbackNotes;
+    throw wrapped;
   }
 
   return {
@@ -517,6 +791,7 @@ function applyUnifiedImport(dataDir, archive, currentLearningRaw) {
     restoredFocus,
     restoredAiChats,
     restoredModuleKeys,
+    restoredExtraSqlite,
   };
 }
 
@@ -748,7 +1023,9 @@ function restoreTimeMachineSnapshot(dataDir, id, currentLearningRaw) {
 
 module.exports = {
   BACKUP_FORMAT,
+  EXTRA_SQLITE_STORES,
   TIME_MACHINE_RETENTION,
+  snapshotSqliteConsistent,
   exportUnifiedBackup,
   previewUnifiedImport,
   applyUnifiedImport,

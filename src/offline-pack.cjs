@@ -38,25 +38,60 @@ function buildOfflinePack(dataDir, options = {}) {
     : localDateKey();
 
   let rawCues = [];
+  let totalCues = 0;
+  let totalKnown = false;
+  const subjectFilter = typeof options.subject === 'string' && options.subject.trim() && options.subject.trim() !== '全部'
+    ? options.subject.trim()
+    : '';
   const snapshot = typeof ldb.exportWorkspaceSnapshot === 'function' ? ldb.exportWorkspaceSnapshot() : null;
   if (snapshot && typeof snapshot.raw === 'string' && snapshot.raw.trim()) {
     try {
       const parsed = JSON.parse(snapshot.raw);
-      if (Array.isArray(parsed?.cues)) rawCues = parsed.cues;
-      else if (Array.isArray(parsed?.schedule?.cues)) rawCues = parsed.schedule.cues;
+      if (Array.isArray(parsed?.cues)) {
+        rawCues = parsed.cues;
+        totalKnown = true;
+      } else if (Array.isArray(parsed?.schedule?.cues)) {
+        rawCues = parsed.schedule.cues;
+        totalKnown = true;
+      }
     } catch {
       // Fall back to queryCues below
     }
   }
-  if (rawCues.length === 0 && typeof ldb.queryCues === 'function') {
+  if (!totalKnown && typeof ldb.queryCues === 'function') {
+    let firstPageTotal = null;
     for (let offset = 0; offset < 2000; offset += 200) {
-      const page = ldb.queryCues({ limit: 200, offset });
+      const page = ldb.queryCues({ limit: 200, offset, ...(subjectFilter ? { subject: subjectFilter } : {}) });
+      if (offset === 0 && Number.isFinite(Number(page?.total))) {
+        firstPageTotal = Number(page.total);
+      }
       const items = Array.isArray(page?.items) ? page.items : Array.isArray(page?.cues) ? page.cues : [];
       if (items.length === 0) break;
       rawCues.push(...items);
       if (items.length < 200) break;
     }
+    if (firstPageTotal !== null) {
+      totalCues = firstPageTotal;
+      totalKnown = true;
+    } else {
+      const probe = ldb.queryCues({ limit: 1, offset: 0, ...(subjectFilter ? { subject: subjectFilter } : {}) });
+      if (Number.isFinite(Number(probe?.total))) {
+        totalCues = Number(probe.total);
+        totalKnown = true;
+      }
+    }
   }
+  if (subjectFilter) {
+    rawCues = rawCues.filter((c) => String(c?.subjectName || '未分类').trim() === subjectFilter);
+    if (!totalKnown || totalCues < rawCues.length || snapshot) {
+      totalCues = rawCues.length;
+      totalKnown = true;
+    }
+  } else if (!totalKnown || snapshot) {
+    totalCues = rawCues.length;
+    totalKnown = true;
+  }
+  totalCues = Math.max(totalCues, rawCues.length);
 
   // Prioritize due & weak cards first so mobile flashcard runner starts with highest-value cards
   const sortedCues = [...rawCues].sort((a, b) => {
@@ -142,7 +177,10 @@ function buildOfflinePack(dataDir, options = {}) {
     packedAt: new Date().toISOString(),
     today,
     cues,
-    cuesOmitted: Math.max(0, rawCues.length - cues.length),
+    totalCues,
+    cachedCues: cues.length,
+    cuesOmitted: Math.max(0, totalCues - cues.length),
+    totalKnown: true,
     tasks,
     tasksOmitted: Math.max(0, Number(rawTasksRes?.total || rawTasks.length) - rawTasks.length),
     examTracks,
@@ -187,7 +225,12 @@ function applyOfflinePackPush(dataDir, body = {}) {
     if (typeof op?.opId === 'string' && op.opId) acknowledged[kind].push(op.opId);
   };
 
-  for (const rev of [...cueReviews].sort((a, b) => String(a?.reviewedAt || '').localeCompare(String(b?.reviewedAt || '')))) {
+  const sortedReviews = [...cueReviews].sort((a, b) => {
+    const tDiff = String(a?.reviewedAt || '').localeCompare(String(b?.reviewedAt || ''));
+    if (tDiff !== 0) return tDiff;
+    return Number(a?.seq || 0) - Number(b?.seq || 0);
+  });
+  for (const rev of sortedReviews) {
     const cueId = typeof rev?.cueId === 'string' ? rev.cueId.trim() : '';
     const status = ['stable', 'partial', 'unclear'].includes(rev?.status) ? rev.status : mapGradeToStatus(rev?.grade);
     if (!cueId || !status) { skipped++; reject('reviews', rev, 'invalid-review'); continue; }
@@ -227,10 +270,20 @@ function applyOfflinePackPush(dataDir, body = {}) {
     const hasBase = typeof upd.baseUpdatedAt === 'string' && Number.isFinite(Date.parse(upd.baseUpdatedAt));
     const snapshotChanged = hasBase ? upd.baseUpdatedAt !== existing.updatedAt :
       Date.parse(existing.updatedAt) > Date.parse(upd.updatedAt) + 1000;
-    if (snapshotChanged) {
+    if (snapshotChanged && upd.force !== true) {
       skipped += group.length;
-      conflicts.push({ taskId: id, title: existing.title, reason: 'Mac has a newer edit' });
-      group.forEach(op => ack('taskUpdates', op)); continue;
+      conflicts.push({
+        kind: 'taskUpdates',
+        opId: typeof upd.opId === 'string' ? upd.opId : '',
+        taskId: id,
+        title: existing.title,
+        localStatus: nextStatus,
+        remoteStatus: existing.status,
+        localUpdatedAt: upd.updatedAt,
+        remoteUpdatedAt: existing.updatedAt,
+        reason: 'Mac has a newer edit',
+      });
+      continue;
     }
     try {
       const receiptId = typeof upd.opId === 'string' && upd.opId ? 'offline-status:' + createHash('sha256').update(upd.opId).digest('hex') : undefined;

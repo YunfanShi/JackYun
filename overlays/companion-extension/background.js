@@ -63,27 +63,73 @@ const COMPANION_BRIDGE_HOSTS = new Set(['127.0.0.1', 'localhost', ...Object.valu
 const ADBLOCK_SESSION_ALLOW_RULE_START = 205000;
 const ADBLOCK_TEMP_ALLOW_KEY = 'adblockTempAllow';
 let DESKTOP_LOCAL_BASE = 'http://127.0.0.1:45817/__desktop/v1';
-const DESKTOP_PORT_CANDIDATES = [45817, 45818, 45819, 45820, 45821, 45822, 45823, 45824, 45825];
+const DESKTOP_PORT_CANDIDATES = [45817, 45818, 45819, 45822, 45823, 45824, 45827, 45828, 45829];
+const DESKTOP_CHANNEL_PRIORITY = { stable: 0, beta: 1, dev: 2 };
 let desktopPortProbeAt = 0;
+
+function inferChannelFromPort(port) {
+  if (port >= 45827 && port <= 45829) return 'dev';
+  if (port >= 45822 && port <= 45824) return 'beta';
+  return 'stable';
+}
 
 async function discoverDesktopLocalBase(force = false) {
   const now = Date.now();
   if (!force && now - desktopPortProbeAt < 8000) return DESKTOP_LOCAL_BASE;
   desktopPortProbeAt = now;
-  for (const port of DESKTOP_PORT_CANDIDATES) {
-    const candidate = `http://127.0.0.1:${port}/__desktop/v1`;
-    try {
-      const res = await fetch(`${candidate}/companion/overview`, {
-        method: 'GET',
-        headers: { 'X-JackYun-Companion': VERSION },
-        cache: 'no-store',
-        signal: AbortSignal.timeout(700),
-      });
-      if (res.ok) {
-        DESKTOP_LOCAL_BASE = candidate;
-        return candidate;
+  const prefs = await local.get(['boundHostId', 'preferredDesktopChannel']).catch(() => ({}));
+  const boundHostId = typeof prefs.boundHostId === 'string' ? prefs.boundHostId.trim() : '';
+  const preferredChannel = ['stable', 'beta', 'dev'].includes(prefs.preferredDesktopChannel)
+    ? prefs.preferredDesktopChannel
+    : '';
+
+  const probed = await Promise.all(
+    DESKTOP_PORT_CANDIDATES.map(async (port) => {
+      const candidate = `http://127.0.0.1:${port}/__desktop/v1`;
+      try {
+        const res = await fetch(`${candidate}/companion/overview`, {
+          method: 'GET',
+          headers: { 'X-JackYun-Companion': VERSION },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(700),
+        });
+        if (!res.ok) return null;
+        const data = await res.json().catch(() => ({}));
+        if (!data?.ok) return null;
+        const channel = ['stable', 'beta', 'dev'].includes(data.channel) ? data.channel : inferChannelFromPort(port);
+        return {
+          port,
+          candidate,
+          channel,
+          hostId: typeof data.hostId === 'string' ? data.hostId : '',
+          bundleId: typeof data.bundleId === 'string' ? data.bundleId : '',
+        };
+      } catch {
+        return null;
       }
-    } catch { /* try next fallback port */ }
+    }),
+  );
+
+  const live = probed.filter(Boolean);
+  if (live.length === 0) return DESKTOP_LOCAL_BASE;
+
+  let chosen = null;
+  if (boundHostId) {
+    chosen = live.find((item) => item.hostId === boundHostId) || null;
+  }
+  if (!chosen && preferredChannel) {
+    chosen = live.find((item) => item.channel === preferredChannel) || null;
+  }
+  if (!chosen) {
+    live.sort((a, b) => {
+      const pa = DESKTOP_CHANNEL_PRIORITY[a.channel] ?? 99;
+      const pb = DESKTOP_CHANNEL_PRIORITY[b.channel] ?? 99;
+      return pa !== pb ? pa - pb : a.port - b.port;
+    });
+    chosen = live[0];
+  }
+  if (chosen) {
+    DESKTOP_LOCAL_BASE = chosen.candidate;
   }
   return DESKTOP_LOCAL_BASE;
 }
