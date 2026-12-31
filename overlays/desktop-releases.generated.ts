@@ -34,11 +34,70 @@ export interface DesktopReleaseEntry {
   breaking: boolean;
 }
 
-export const DESKTOP_CURRENT_VERSION = "0.6.7";
+export const DESKTOP_CURRENT_VERSION = "0.6.8";
 export const DESKTOP_PORTAL_BASE_VERSION = "3.86.2";
-export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-29";
+export const DESKTOP_RELEASES_UPDATED_AT = "2026-12-31";
 
 export const DESKTOP_RELEASES: DesktopReleaseEntry[] = [
+  {
+    "version": "0.6.8",
+    "date": "2026-12-31",
+    "channel": "stable",
+    "breaking": false,
+    "user": {
+      "title": "独立质量审计 16 项全量加固（JY-01–JY-16）+ 全平台原子恢复 + 18/18 浏览器端到端验收全绿",
+      "summary": "围绕独立质量审计报告完成全链路可靠性加固：Rust 壳层升级归属校验端口回收与指数退避自愈状态机；统一备份强制 VACUUM INTO 校验并支持全 9 域可逆原子回滚；更新器改为流式落盘防内存峰值；Android 隔空快传升级校验后确认状态机与正式签名防覆盖；离线同步保留完整复习历史与冲突人工处理界面；全面修绿 18/18 套 Playwright 端到端测试并启用强制 Stable 发布门禁。",
+      "categories": [
+        "质量审计加固",
+        "备份与更新",
+        "Android 与离线同步",
+        "CI / 发布门禁"
+      ],
+      "highlights": [
+        {
+          "label": "Rust 壳层归属校验与自愈状态机（JY-02 / JY-08）",
+          "detail": "新增 sidecar 归属锁文件避免误杀其他进程或轨道，服务异常时自动指数退避重拉并提供交互式恢复界面。"
+        },
+        {
+          "label": "WAL 安全热备、全 9 域原子回滚与流式更新（JY-03 / JY-04 / JY-12）",
+          "detail": "备份强制 VACUUM INTO + quick_check，恢复失败全量逆序回滚；更新下载改为流式落盘与磁盘空间预检，彻底消除内存峰值。"
+        },
+        {
+          "label": "Android 校验确认、离线冲突 UI 与 18/18 E2E 全绿（JY-01 / JY-05–JY-16）",
+          "detail": "Android 隔空快传下载校验完成后才回传确认，离线同步不再丢失多条复习记录；修复 /schedule 重复组件与全部 18 套真实浏览器 E2E 测试，Stable 发布门禁零阻塞通过。"
+        }
+      ]
+    },
+    "developer": {
+      "title": "Independent Quality Audit Remediation (JY-01 to JY-16), Release Gate Hardening & 18/18 Playwright E2E",
+      "summary": "Remediated all 16 source-level findings from the independent quality audit, hardened Stable release gate & GitHub Actions provenance, fixed duplicate DesktopCueTransfer rendering, and achieved 18/18 Playwright E2E pass.",
+      "categories": [
+        "Reliability & Security",
+        "Backup & Updater",
+        "Android & Offline Sync",
+        "QA & Release Gate"
+      ],
+      "changes": {
+        "added": [
+          "tests/audit-jy01-jy16.test.mjs: dedicated regression suite covering JY-01 through JY-16.",
+          "src-tauri/src/main.rs: portal-sidecar-owner.json ownership lockfile, PortalLifecycle state machine, and interactive recovery HTML.",
+          "scripts/release-gate.mjs: mandatory L4 Playwright E2E & zero-skip enforcement with release-gate-receipt.json."
+        ],
+        "changed": [
+          "src/unified-backup.cjs: strict VACUUM INTO + PRAGMA quick_check snapshot and staged 9-domain reversible rollback.",
+          "src/remote-updater.cjs: streaming chunked download to disk with live maxBytes abort and free-space check.",
+          "android/app/build.gradle.kts & MainActivity.kt: verified Drop download acknowledgment state machine and release signing enforcement.",
+          ".github/workflows/release-desktop.yml & scripts/release-all.sh: immutable release-manifest.json, draft-staged Stable publishing, and immutable tag protection."
+        ],
+        "fixed": [
+          "src/offline-pack.cjs & overlays/desktop-lan-mobile-dock.tsx: preserved distinct opId CUE reviews, surfaced task conflict UI, and exact omitted counts.",
+          "overlays/desktop-ai-chatgpt-suite.tsx: per-file KB import report with retry for failed files.",
+          "schedule-control.tsx & desktop-legacy-theme.js: removed duplicate DesktopCueTransfer render and guarded HTMLSelectElement in non-DOM contexts.",
+          "tests/*.browser.cjs: updated selectors and hydration waits so all 18/18 Playwright E2E suites pass with 0 failures."
+        ]
+      }
+    }
+  },
   {
     "version": "0.6.7",
     "date": "2026-12-29",

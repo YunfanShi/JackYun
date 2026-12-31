@@ -2,9 +2,32 @@
 
 > 面向开发者的技术变更日志（由 `releases.json` 自动生成，请勿手工直接编辑）。面向用户的通俗更新说明见 [`RELEASE_NOTES.md`](./RELEASE_NOTES.md)。
 
-- **Current Desktop Version**: `v0.6.7`
+- **Current Desktop Version**: `v0.6.8`
 - **Portal Base Version**: `v3.86.2`
-- **Last Updated**: 2026-12-29
+- **Last Updated**: 2026-12-31
+
+## [v0.6.8] - 2026-12-31
+
+### Independent Quality Audit Remediation (JY-01 to JY-16), Release Gate Hardening & 18/18 Playwright E2E
+
+Remediated all 16 source-level findings from the independent quality audit, hardened Stable release gate & GitHub Actions provenance, fixed duplicate DesktopCueTransfer rendering, and achieved 18/18 Playwright E2E pass.
+
+#### Added
+- tests/audit-jy01-jy16.test.mjs: dedicated regression suite covering JY-01 through JY-16.
+- src-tauri/src/main.rs: portal-sidecar-owner.json ownership lockfile, PortalLifecycle state machine, and interactive recovery HTML.
+- scripts/release-gate.mjs: mandatory L4 Playwright E2E & zero-skip enforcement with release-gate-receipt.json.
+
+#### Changed
+- src/unified-backup.cjs: strict VACUUM INTO + PRAGMA quick_check snapshot and staged 9-domain reversible rollback.
+- src/remote-updater.cjs: streaming chunked download to disk with live maxBytes abort and free-space check.
+- android/app/build.gradle.kts & MainActivity.kt: verified Drop download acknowledgment state machine and release signing enforcement.
+- .github/workflows/release-desktop.yml & scripts/release-all.sh: immutable release-manifest.json, draft-staged Stable publishing, and immutable tag protection.
+
+#### Fixed
+- src/offline-pack.cjs & overlays/desktop-lan-mobile-dock.tsx: preserved distinct opId CUE reviews, surfaced task conflict UI, and exact omitted counts.
+- overlays/desktop-ai-chatgpt-suite.tsx: per-file KB import report with retry for failed files.
+- schedule-control.tsx & desktop-legacy-theme.js: removed duplicate DesktopCueTransfer render and guarded HTMLSelectElement in non-DOM contexts.
+- tests/*.browser.cjs: updated selectors and hydration waits so all 18/18 Playwright E2E suites pass with 0 failures.
 
 ## [v0.6.7] - 2026-12-29
 
